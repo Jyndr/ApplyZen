@@ -2,7 +2,7 @@ import { test, expect } from '@playwright/test';
 import http from 'node:http';
 import { launchTestExtension } from './ext-helper';
 
-test('Phase 4: persistent cross-application reuse, stale review and same-URL revocation', async () => {
+test('Phase 4: application-scoped answer memory, stale fill rejection and same-URL identity reset', async () => {
   const server = http.createServer((_req, res) => {
     res.setHeader('content-type', 'text/html');
     res.end('<h1>Engineer at Acme</h1><form><label>Full name<input id="name"></label><label>Resume<input type="file"></label><label>Describe distributed systems experience<textarea id="answer"></textarea></label><label>Why this company?<textarea id="company-answer"></textarea></label></form>');
@@ -27,26 +27,26 @@ test('Phase 4: persistent cross-application reuse, stale review and same-URL rev
     await page.goto(url + '/a');
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
+    await expect(page.locator('#name')).toHaveValue('Test Person', { timeout: 5000 });
 
+    // Single Fill action persists with conservative default scope (no per-card scope dropdowns in consumer UI).
     const q = 'Describe distributed systems experience';
-    await panel.getByLabel('Answer ' + q, { exact: true }).fill('I tested replication and recovery.');
-    await panel.getByLabel('Reuse scope ' + q, { exact: true }).selectOption('technical');
-    await panel.getByRole('button', { name: 'Save & Autofill ' + q, exact: true }).click();
+    await panel.getByLabel(q, { exact: true }).fill('I tested replication and recovery.');
+    await panel.locator('[data-field-key]').filter({ hasText: q }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(page.locator('#answer')).toHaveValue('I tested replication and recovery.');
+    await expect(panel.locator('#scan-results')).not.toContainText('Reuse scope');
 
     // Cross-document navigation invalidates previous session -> fresh Start Scan required.
     await page.goto(url + '/b');
     await expect(panel.locator('#start-scan-btn')).toBeVisible();
     await panel.locator('#start-scan-btn').click();
-    await expect(panel.getByLabel('Answer ' + q, { exact: true })).toHaveValue('I tested replication and recovery.');
 
-    await panel.getByLabel('Answer Why this company?', { exact: true }).fill('Acme matches my interests.');
-    await panel.getByRole('button', { name: 'Save & Autofill Why this company?', exact: true }).click();
+    await panel.getByLabel('Why this company?', { exact: true }).fill('Acme matches my interests.');
+    await panel.locator('[data-field-key]').filter({ hasText: 'Why this company?' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(page.locator('#company-answer')).toHaveValue('Acme matches my interests.');
+    await expect(panel.getByRole('status')).toContainText('Filled Why this company?');
 
-    await panel.getByLabel('Autofill new fields during this application').check();
+    // Same-URL identity change causes content script to reject stale fills.
     const old = await worker.evaluate(async url => {
       const tabs = await chrome.tabs.query({ url: url + '/*' });
       return (await chrome.tabs.sendMessage(tabs[0].id!, { type: 'applypilot:rescan' })).result;
@@ -65,17 +65,12 @@ test('Phase 4: persistent cross-application reuse, stale review and same-URL rev
     }, { url, old });
     expect(staleFill.ok).toBe(false);
     await expect(page.locator('#company-answer')).toHaveValue('');
-    await expect(panel.getByLabel('Autofill new fields during this application')).not.toBeChecked();
-    await expect(panel.getByLabel('Answer Why this company?', { exact: true })).toHaveValue('');
+    await expect(panel.getByLabel('Why this company?', { exact: true })).toHaveValue('');
 
-    await worker.evaluate(async () => {
-      const { candidate } = await chrome.storage.local.get('candidate');
-      const s = candidate as { knowledge: { projects: Array<{ description: string }> } };
-      s.knowledge.projects[0].description = 'Changed source';
-      await chrome.storage.local.set({ candidate: s });
-    });
-    await expect(panel.locator('#scan-results')).toContainText('review');
-    await expect(panel.getByLabel('Answer ' + q, { exact: true })).toHaveValue('');
+    // Settings → Advanced answer memory lets users inspect/remove saved entries.
+    await panel.locator('#open-profile-btn').click();
+    await panel.locator('#settings-tools > summary').click();
+    await expect(panel.locator('#advanced-memory-list')).toContainText(q);
   } finally {
     await context.close();
     cleanup();

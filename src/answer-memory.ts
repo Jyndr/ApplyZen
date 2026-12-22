@@ -4,6 +4,14 @@ export type ApplicationContext={identity:string;session:string;company?:string;r
 export type Memory={version:2;reuseScope:ReuseScope;context:string;approvedAt:string;expiresAt?:string;sources:Record<string,string>;snapshot:string};
 export type StoredAnswer={question:string;scope:string;value:string;savedAt:string;memory?:Memory};
 export const scopes:ReuseScope[]=['application','global-factual','preference','technical','project','role','company'];
+export function inferDefaultScope(question:string,canonical?:string):ReuseScope{
+ if(canonical&&['fullName','firstName','lastName','email','phone','phoneCountryCode','city','state','country','postalCode','street','linkedin','github','portfolio','codingProfile','institution','degree','specialization','graduationYear','gpa'].includes(canonical))return 'global-factual';
+ if(/\b(?:how\s+did\s+you\s+hear|referral|source\s+category|recruitment\s+source|where\s+did\s+you\s+(?:find|see|hear))\b/i.test(question))return 'application';
+ const r=restriction(question);
+ if(r)return r;
+ if(/\b(?:previously\s+(?:worked|employed|applied)\s+(?:at|for)|have\s+you\s+ever\s+worked\s+(?:at|for))\b/i.test(question))return 'company';
+ return 'application';
+}
 export function questionMeaning(q:string){
  const text=q.toLowerCase().trim().replace(/[?!.'’]/g,'').replace(/\s+/g,' ');
  // Only narrowly equivalent factual questions are canonicalized. Narrative similarity is insufficient.

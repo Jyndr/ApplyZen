@@ -1,15 +1,70 @@
 // Minimal MV3 service worker: stays completely inactive during normal browsing.
-// Badges reflect ONLY explicitly user-started scan sessions.
+// Clicking the toolbar icon IS the explicit user authorization to open the side panel
+// and immediately scan the clicked tab. Zero automatic background detection.
+
+interface PendingStepNav {
+  tabId: number;
+  sessionId: string;
+  origin: string;
+  isFinalSubmission: boolean;
+  expiresAt: number;
+}
+
+const pendingNavByTab = new Map<number, PendingStepNav>();
 
 function configureSidePanel() {
   void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  if (chrome.storage.session?.setAccessLevel) {
+    void chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(() => {});
+  }
   if (chrome.sidePanel?.setPanelBehavior) {
-    void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch(() => {
+    // Use action.onClicked instead of openPanelOnActionClick: true so clicking the
+    // toolbar icon reliably grants MV3 activeTab access on the clicked tab in Chrome & Brave.
+    void chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: false }).catch(() => {
       // Older Chromium builds may reject setPanelBehavior.
     });
   }
   void chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
 }
+
+function recordToolbarActivation(tabId: number, url?: string) {
+  if (!chrome.storage.session) return;
+  void chrome.storage.session
+    .set({
+      applypilotActivation: {
+        tabId,
+        url: url || '',
+        activatedAt: Date.now()
+      }
+    })
+    .catch(() => {});
+}
+
+chrome.action.onClicked.addListener(tab => {
+  const tabId = tab.id;
+  if (tabId === undefined) return;
+  // Record explicit user authorization before opening the panel.
+  recordToolbarActivation(tabId, tab.url);
+  // Call sidePanel.open synchronously inside the user gesture so Chrome/Brave preserves it.
+  if (chrome.sidePanel?.open) {
+    void chrome.sidePanel.open({ tabId }).catch(() => {
+      if (tab.windowId !== undefined) {
+        void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
+      }
+    });
+  }
+  // Preload the dormant content.js listener ONLY on the explicitly clicked tab
+  // (zero scanning, zero observers, zero popups until the panel sends applypilot:start-scan).
+  if (!tab.url || /^https?:\/\//i.test(tab.url)) {
+    void chrome.scripting
+      .executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
+      .catch(() =>
+        chrome.scripting
+          .executeScript({ target: { tabId, frameIds: [0] }, files: ['content.js'] })
+          .catch(() => {})
+      );
+  }
+});
 
 function clearBadge(tabId: number) {
   void chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
@@ -21,12 +76,43 @@ chrome.runtime.onStartup.addListener(configureSidePanel);
 configureSidePanel();
 
 chrome.tabs.onRemoved.addListener(tabId => {
+  pendingNavByTab.delete(tabId);
   clearBadge(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, info) => {
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (info.status === 'loading') {
     clearBadge(tabId);
+    return;
+  }
+  if (info.status === 'complete') {
+    const nav = pendingNavByTab.get(tabId);
+    if (!nav) return;
+    if (Date.now() > nav.expiresAt) {
+      pendingNavByTab.delete(tabId);
+      return;
+    }
+    let curOrigin = '';
+    try {
+      curOrigin = tab.url ? new URL(tab.url).origin : '';
+    } catch {
+      curOrigin = '';
+    }
+    // Preserve authorized session ONLY across same-origin step transitions triggered by the user clicking Next/Continue/Submit.
+    if (!curOrigin || curOrigin !== nav.origin) {
+      pendingNavByTab.delete(tabId);
+      return;
+    }
+    pendingNavByTab.delete(tabId);
+    void chrome.runtime
+      .sendMessage({
+        type: 'applypilot:step-navigation-complete',
+        tabId,
+        sessionId: nav.sessionId,
+        url: tab.url || '',
+        isFinalSubmission: nav.isFinalSubmission
+      })
+      .catch(() => {});
   }
 });
 
@@ -43,6 +129,21 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     } else {
       clearBadge(tabId);
     }
+  }
+  if (msg?.type === 'applypilot:expect-step-nav') {
+    const tabId = Number(msg.tabId);
+    if (!Number.isFinite(tabId) || typeof msg.origin !== 'string' || !msg.origin) return false;
+    pendingNavByTab.set(tabId, {
+      tabId,
+      sessionId: String(msg.sessionId || ''),
+      origin: msg.origin,
+      isFinalSubmission: !!msg.isFinalSubmission,
+      expiresAt: Date.now() + 20_000
+    });
+  }
+  if (msg?.type === 'applypilot:clear-step-nav') {
+    const tabId = Number(msg.tabId);
+    if (Number.isFinite(tabId)) pendingNavByTab.delete(tabId);
   }
   return false;
 });

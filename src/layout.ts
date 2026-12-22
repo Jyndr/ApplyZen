@@ -7,8 +7,20 @@ export function layoutText(items:Fragment[],width:number){
  const right=nonempty.filter(i=>i.transform[4]>split+8);
  const crossing=nonempty.filter(i=>i.transform[4]<split&&i.transform[4]+i.width>=split-8);
  const twoColumns=left.length>=4&&right.length>=4&&crossing.length<=2;
+ function shouldJoinWithoutSpace(prev:Fragment,item:Fragment,gap:number){
+  const p=prev.str.trim(),n=item.str.trim();
+  if(!p||!n)return false;
+  // Prevent PDF drop-caps / small-caps headers (e.g. larger "J" followed by "AYENDRA") from splitting a single word.
+  if(/^[A-Z]$/.test(p)&&/^[A-Za-z]{2,}/.test(n)){
+   const dropCap=prev.height>item.height*1.12;
+   const tightKerning=gap<=Math.max(2.8,Math.min(prev.height,item.height)*0.32);
+   if(dropCap&&gap<=Math.max(4,prev.height*0.45))return true;
+   if(tightKerning)return true;
+  }
+  return false;
+ }
  function rows(parts:Fragment[]){const sorted=[...parts].sort((a,b)=>Math.abs(b.transform[5]-a.transform[5])>3?b.transform[5]-a.transform[5]:a.transform[4]-b.transform[4]);let output='',prev:Fragment|undefined;
- for(const item of sorted){if(prev){const same=Math.abs(item.transform[5]-prev.transform[5])<=3;const gap=item.transform[4]-(prev.transform[4]+prev.width);if(!same)output+='\n';else if(/\s$/.test(output)||/^\s/.test(item.str))output+='';else if(endsWithUrl(prev.str)||gap>Math.max(1,Math.min(prev.height,item.height)*.12))output+=' ';}output+=item.str;prev=item;}return output;}
+ for(const item of sorted){if(prev){const same=Math.abs(item.transform[5]-prev.transform[5])<=3;const gap=item.transform[4]-(prev.transform[4]+prev.width);if(!same)output+='\n';else if(/\s$/.test(output)||/^\s/.test(item.str))output+='';else if(shouldJoinWithoutSpace(prev,item,gap))output+='';else if(endsWithUrl(prev.str)||gap>Math.max(1,Math.min(prev.height,item.height)*.12))output+=' ';}output+=item.str;prev=item;}return output;}
  if(!twoColumns)return {text:rows(nonempty),twoColumns:false};
  const bodyTop=Math.max(...right.map(i=>i.transform[5]));const header=nonempty.filter(i=>i.transform[5]>bodyTop+5);const body=nonempty.filter(i=>!header.includes(i));return {text:[rows(header),rows(body.filter(i=>i.transform[4]<split)),rows(body.filter(i=>i.transform[4]>=split))].filter(Boolean).join('\n\n'),twoColumns:true};
 }

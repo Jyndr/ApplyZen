@@ -1,22 +1,47 @@
-import { findAnswers, scopes, type ApplicationContext } from './answer-memory';
-import { answerKey, approvedAnswers, remember } from './answers';
+import { findAnswers, type ApplicationContext } from './answer-memory';
+import { approvedAnswers, remember } from './answers';
+import { pickPrimaryAndBackActions } from './app-actions';
 import type { DetectedField } from './fields';
 import { download, getOriginal } from './files';
 import type { Knowledge } from './knowledge';
 import { buildFillPlan, type FillPayloadItem, type FillPlanItem, type FillResultItem } from './match';
 import type { Source } from './model';
-import { prepareAnswerContext, type ReuseScope } from './retrieval';
 import { load } from './storage';
 import type {
+  ApplicationAction,
+  ApplicationHistoryEntry,
+  ApplicationRegionInfo,
   ExtractionDiagnostics,
+  SubmissionOutcome,
   UniversalExtractionResult,
-  UniversalQuestion
+  UniversalQuestion,
+  ValidationIssue
 } from './universal-schema';
 
 export interface ScannerContext {
   getKnowledge: () => Knowledge;
   getLatestDocument: () => Source | undefined;
+  targetTabId?: number;
+  autoActivate?: boolean;
+  isExpandedView?: boolean;
 }
+
+interface ApplyPilotSettings {
+  autoFillEnabled: boolean;
+  developerMode: boolean;
+}
+
+type WorkflowPhase =
+  | 'idle'
+  | 'scanning'
+  | 'active'
+  | 'navigating'
+  | 'validation-failed'
+  | 'confirm-submit'
+  | 'submitting'
+  | 'submitted'
+  | 'unconfirmed'
+  | 'stopped';
 
 function pill(text: string, cls: string): HTMLSpanElement {
   const s = document.createElement('span');
@@ -36,10 +61,10 @@ async function fileToBase64(file: File): Promise<string> {
 }
 
 function sanitizeLocation(url?: string): string {
-  if (!url) return 'this tab';
+  if (!url) return 'this page';
   try {
     const u = new URL(url);
-    if (u.protocol === 'file:') return 'this local file';
+    if (u.protocol === 'file:') return 'local file';
     if (u.protocol === 'chrome:' || u.protocol === 'chrome-extension:' || u.protocol === 'edge:') {
       return `${u.protocol}//`;
     }
@@ -60,14 +85,36 @@ function originPattern(url?: string): string | undefined {
   }
 }
 
-const AUTOFILL_LABELS: Record<UniversalQuestion['autofillStatus'], string> = {
-  supported: 'Autofillable',
-  'widget-adapter': 'Autofillable widget',
-  'manual-copy': 'Copy / manual',
-  'file-manual': 'Manual upload',
-  unsupported: 'Manual only',
-  'no-control': 'No control'
-};
+function urlOrigin(url?: string): string {
+  if (!url) return '';
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
+async function loadSettings(): Promise<ApplyPilotSettings> {
+  try {
+    const raw = (await chrome.storage.local.get('applypilotSettings')).applypilotSettings as Partial<ApplyPilotSettings> | undefined;
+    return {
+      autoFillEnabled: raw?.autoFillEnabled ?? true,
+      developerMode: raw?.developerMode ?? false
+    };
+  } catch {
+    return { autoFillEnabled: true, developerMode: false };
+  }
+}
+
+async function recordHistory(entry: ApplicationHistoryEntry): Promise<void> {
+  try {
+    const prev = ((await chrome.storage.local.get('applypilotHistory')).applypilotHistory as ApplicationHistoryEntry[] | undefined) || [];
+    const next = [entry, ...prev.filter(h => !(h.origin === entry.origin && h.title === entry.title && h.referenceNumber && h.referenceNumber === entry.referenceNumber))].slice(0, 100);
+    await chrome.storage.local.set({ applypilotHistory: next });
+  } catch {
+    // Non-fatal history persistence error.
+  }
+}
 
 export function mountScanner(
   container: HTMLElement,
@@ -76,75 +123,122 @@ export function mountScanner(
 ) {
   const drafts = new Map<string, string>();
   const validationErrors = new Map<string, string>();
-  const outcomes = new Map<string, { value: string; ok: boolean; reason?: string }>();
+  const outcomes = new Map<string, { value: string; ok: boolean; reason?: string; byApplyPilot: boolean }>();
   const attempted = new Set<string>();
   const activeFills = new Set<string>();
-  const reuseOptions = new Map<string, { scope: ReuseScope; project?: string; expiresAt?: string }>();
 
+  let settings: ApplyPilotSettings = { autoFillEnabled: true, developerMode: false };
+  let phase: WorkflowPhase = 'idle';
   let sessionActive = false;
-  let sessionStopped = false;
   let activeSessionId = '';
-  let activeTabId: number | undefined;
+  let activeTabId: number | undefined = ctx.targetTabId;
   let activeTabUrl = '';
-  let activeAppSession = '';
-  let continuous = false;
   let filling = false;
+  let pendingSubmitAction: ApplicationAction | undefined;
+  let lastActionNote = '';
+  let navTimer: ReturnType<typeof setTimeout> | undefined;
+  let submitLocked = false;
   let permissionBlockedOrigin: string | undefined;
+  let permissionCanRequest = false;
   let permissionMessage = '';
 
   const frameResults = new Map<number, UniversalExtractionResult>();
   const pendingUpdates = new Map<number, UniversalExtractionResult>();
   let allQuestions: UniversalQuestion[] = [];
   let allTextCandidates: UniversalQuestion[] = [];
+  let allSensitiveMeta: Array<{ label: string; kind: 'password' | 'verification' }> = [];
   let allDetectedFields: DetectedField[] = [];
+  let allActions: ApplicationAction[] = [];
+  let allValidationIssues: ValidationIssue[] = [];
+  let allRegions: ApplicationRegionInfo[] = [];
+  let activeRegionInfo: ApplicationRegionInfo | undefined;
+  let lastSubmissionOutcome: SubmissionOutcome = { status: 'none', evidence: [] };
   let fieldFrameMap = new Map<string, number>();
   let plan: FillPlanItem[] = [];
   let answers: Awaited<ReturnType<typeof approvedAnswers>> = {};
   let savedState: Awaited<ReturnType<typeof load>> | undefined;
+  let lastStepSignature = '';
+
+  void loadSettings().then(s => {
+    settings = s;
+  });
 
   function isBusy() {
     return filling || activeFills.size > 0;
   }
 
-  function scheduleContinuous() {
-    if (continuous && sessionActive && !isBusy()) {
-      setTimeout(() => {
-        if (continuous && sessionActive && !isBusy()) void runAutofill(true);
-      }, 250);
+  function stepSignature(): string {
+    return allQuestions.map(q => `${q.normalizedText}:${q.questionType}`).join('|');
+  }
+
+  function persistSessionMeta(suspended = false) {
+    if (!chrome.storage?.session || activeTabId === undefined) return;
+    const primary = primaryExtraction();
+    void chrome.storage.session
+      .set({
+        applypilotSessionMeta: {
+          tabId: activeTabId,
+          sessionId: activeSessionId,
+          url: activeTabUrl || primary?.url || '',
+          title: primary?.optionalContext?.jobTitle || primary?.title || '',
+          company: primary?.optionalContext?.company || '',
+          questionCount: allQuestions.length,
+          suspended,
+          updatedAt: Date.now()
+        }
+      })
+      .catch(() => {});
+  }
+
+  function clearNavTimer() {
+    if (navTimer) {
+      clearTimeout(navTimer);
+      navTimer = undefined;
     }
   }
 
-  function clearSessionState(keepStoppedNotice = false) {
+  function scheduleAutoFill() {
+    if (settings.autoFillEnabled && sessionActive && phase !== 'submitting' && phase !== 'submitted' && !isBusy()) {
+      setTimeout(() => {
+        if (settings.autoFillEnabled && sessionActive && phase !== 'submitting' && phase !== 'submitted' && !isBusy()) {
+          void runAutofill(true);
+        }
+      }, 220);
+    }
+  }
+
+  function clearSessionState(nextPhase: WorkflowPhase = 'idle') {
+    clearNavTimer();
     sessionActive = false;
-    sessionStopped = keepStoppedNotice;
+    phase = nextPhase;
     activeSessionId = '';
-    activeAppSession = '';
-    continuous = false;
+    pendingSubmitAction = undefined;
+    submitLocked = false;
+    lastActionNote = '';
+    lastStepSignature = '';
     frameResults.clear();
     pendingUpdates.clear();
     allQuestions = [];
     allTextCandidates = [];
+    allSensitiveMeta = [];
     allDetectedFields = [];
+    allActions = [];
+    allValidationIssues = [];
+    allRegions = [];
+    activeRegionInfo = undefined;
+    lastSubmissionOutcome = { status: 'none', evidence: [] };
     fieldFrameMap.clear();
     plan = [];
-    reuseOptions.clear();
     attempted.clear();
     outcomes.clear();
     drafts.clear();
     validationErrors.clear();
-    company.value = '';
-    role.value = '';
   }
 
   function updateBadge(active: boolean, count: number) {
     if (activeTabId === undefined) return;
     void chrome.runtime
-      .sendMessage({
-        type: 'applypilot:session-badge',
-        tabId: activeTabId,
-        active,
-        count
-      })
+      .sendMessage({ type: 'applypilot:session-badge', tabId: activeTabId, active, count })
       .catch(() => {});
   }
 
@@ -162,27 +256,102 @@ export function mountScanner(
     const sortedFrames = [...frameResults.entries()].sort(([a], [b]) => a - b);
     allQuestions = [];
     allTextCandidates = [];
+    allSensitiveMeta = [];
     allDetectedFields = [];
+    allActions = [];
+    allValidationIssues = [];
+    allRegions = [];
+    activeRegionInfo = undefined;
     fieldFrameMap = new Map();
     let order = 0;
 
     for (const [fId, res] of sortedFrames) {
       for (const q of res.questions) {
-        const mergedQ = { ...q, frameId: fId, order: order++ };
-        allQuestions.push(mergedQ);
+        allQuestions.push({ ...q, frameId: fId, order: order++ });
         if (q.controlKey) fieldFrameMap.set(q.controlKey, fId);
       }
       for (const tc of res.textCandidates) {
         allTextCandidates.push({ ...tc, frameId: fId });
       }
+      for (const sm of res.sensitiveMeta || []) {
+        if (sm.kind === 'verification' && allSensitiveMeta.some(x => x.kind === 'verification')) continue;
+        allSensitiveMeta.push(sm);
+      }
       for (const df of res.detectedFields) {
         allDetectedFields.push(df);
         fieldFrameMap.set(df.key, fId);
       }
+      for (const act of res.actions || []) {
+        allActions.push({ ...act, frameId: fId });
+      }
+      for (const issue of res.validationIssues || []) {
+        allValidationIssues.push(issue);
+      }
+      if (res.regions?.length && !allRegions.length) {
+        allRegions = res.regions;
+      }
+      if (res.activeRegion && !activeRegionInfo) {
+        activeRegionInfo = res.activeRegion;
+      }
     }
+
     const primary = primaryExtraction();
-    activeAppSession = primary?.application?.session || '';
+    if (primary?.regions?.length) allRegions = primary.regions;
+    if (primary?.activeRegion) activeRegionInfo = primary.activeRegion;
+
+    // Handle post-navigation or post-submission outcome transitions.
+    if (phase === 'submitting') {
+      const outcome = [...frameResults.values()]
+        .map(r => r.submissionOutcome)
+        .find(o => o?.status === 'verified');
+      if (outcome) {
+        clearNavTimer();
+        lastSubmissionOutcome = outcome;
+        const p = primaryExtraction();
+        const title = p?.optionalContext?.jobTitle || p?.title || sanitizeLocation(activeTabUrl);
+        const company = p?.optionalContext?.company || '';
+        void recordHistory({
+          id: crypto.randomUUID(),
+          title,
+          company,
+          origin: urlOrigin(activeTabUrl || p?.url),
+          submittedAt: new Date().toISOString(),
+          referenceNumber: outcome.referenceNumber,
+          status: 'verified'
+        });
+        void stopScan(true, 'submitted');
+        lastSubmissionOutcome = outcome;
+        onStatus('Application submitted successfully.');
+        return;
+      }
+      if (allValidationIssues.length > 0) {
+        clearNavTimer();
+        submitLocked = false;
+        phase = 'validation-failed';
+        lastActionNote = 'Fix the highlighted fields before submitting.';
+        onStatus(lastActionNote);
+      }
+    } else if (phase === 'navigating') {
+      const sig = stepSignature();
+      if (sig !== lastStepSignature && allQuestions.length > 0) {
+        clearNavTimer();
+        lastStepSignature = sig;
+        phase = 'active';
+        lastActionNote = '';
+        onStatus(`Next step ready — ${allQuestions.length} field${allQuestions.length === 1 ? '' : 's'} detected.`);
+      } else if (allValidationIssues.length > 0) {
+        clearNavTimer();
+        phase = 'validation-failed';
+        lastActionNote = 'Fix the highlighted fields to continue.';
+        onStatus(lastActionNote);
+      }
+    } else if (phase === 'validation-failed' && allValidationIssues.length === 0) {
+      phase = 'active';
+      lastActionNote = '';
+    }
+
     updateBadge(sessionActive, allQuestions.length);
+    persistSessionMeta(false);
   }
 
   function adoptFrameResult(fId: number, res: UniversalExtractionResult) {
@@ -190,14 +359,14 @@ export function mountScanner(
     const primary = primaryExtraction();
     const isPrimary = !primary || primary.diagnostics.frameId === fId;
     if (isPrimary && prev?.application?.session && prev.application.session !== res.application?.session) {
-      continuous = false;
-      company.value = '';
-      role.value = '';
       attempted.clear();
       outcomes.clear();
       drafts.clear();
       validationErrors.clear();
-      reuseOptions.clear();
+      pendingSubmitAction = undefined;
+      if (phase !== 'submitting' && phase !== 'submitted' && phase !== 'navigating') {
+        lastActionNote = '';
+      }
     }
     frameResults.set(fId, res);
   }
@@ -216,17 +385,89 @@ export function mountScanner(
   function application(): ApplicationContext {
     const primary = primaryExtraction();
     return {
-      ...(primary?.application || { identity: activeTabUrl || '', session: activeAppSession }),
-      company: company.value,
-      role: role.value
+      ...(primary?.application || { identity: activeTabUrl || '', session: '' }),
+      company: primary?.optionalContext?.company || '',
+      role: primary?.optionalContext?.jobTitle || ''
     };
   }
 
-  function reuse(key: string) {
-    return { app: application(), ...(reuseOptions.get(key) || { scope: 'application' as const }) };
+  function rebuildPlan() {
+    if (!allDetectedFields.length) {
+      plan = [];
+      return;
+    }
+    const doc = savedState?.documents.at(-1) || ctx.getLatestDocument();
+    const primary = primaryExtraction();
+    const primaryFrameId = primary?.diagnostics.frameId;
+    const scopeFields = frameResults.size > 1 && primaryFrameId !== undefined
+      ? allDetectedFields.filter(f => fieldFrameMap.get(f.key) === primaryFrameId)
+      : allDetectedFields;
+    const hasCountryCodeField = scopeFields.some(f => f.status !== 'ignored' && f.canonical === 'phoneCountryCode');
+
+    const fresh = buildFillPlan(allDetectedFields, savedState?.knowledge || ctx.getKnowledge(), {
+      resumeDocId: doc?.id,
+      resumeName: doc?.name,
+      jobTitle: primary?.optionalContext?.jobTitle,
+      hasCountryCodeField
+    });
+
+    plan = fresh.map(item => {
+      const field = allDetectedFields.find(f => f.key === item.key)!;
+      const itemFrameId = fieldFrameMap.get(item.key);
+      const isOtherFrame = frameResults.size > 1 && primaryFrameId !== undefined && itemFrameId !== primaryFrameId;
+
+      if (isOtherFrame) {
+        item.selected = false;
+        item.autoFillEligible = false;
+      }
+
+      const candidates = savedState ? findAnswers(field.label, application(), answers, savedState) : [];
+      const remembered = candidates.find(a => !a.stale)?.answer;
+      const outdated = candidates.find(a => a.stale);
+
+      if (!remembered && outdated && !field.existingValue) {
+        item.status = 'manual';
+        item.selected = false;
+        item.autoFillEligible = false;
+        item.value = outdated.answer.value;
+        item.displayValue = outdated.answer.value;
+        item.note = 'Review saved answer before filling';
+      }
+
+      if (remembered && !field.existingValue && field.status !== 'ignored' && field.canonical !== 'consent') {
+        item.value = remembered.value;
+        item.displayValue = remembered.value;
+        item.status =
+          field.status === 'unsupported'
+            ? 'manual'
+            : field.options?.length && !field.multiple && !field.options.includes(item.value)
+              ? 'manual'
+              : 'ready';
+        item.selected = item.status === 'ready' && !isOtherFrame;
+        item.autoFillEligible = item.status === 'ready' && !isOtherFrame;
+        if (field.options?.includes(item.value)) item.matchedOption = item.value;
+      }
+
+      const outcome = outcomes.get(item.key);
+      if (outcome) {
+        if (outcome.ok && (field.currentValue === outcome.value || (field.existingValue && !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))) {
+          drafts.delete(item.key);
+          return { ...item, value: outcome.value, displayValue: field.currentValue || outcome.value, status: 'filled', selected: false, autoFillEligible: false };
+        }
+        if (!outcome.ok && !field.existingValue) {
+          return { ...item, value: outcome.value, displayValue: outcome.value, status: 'failed', note: outcome.reason, selected: false, autoFillEligible: false };
+        }
+      }
+
+      const draft = drafts.get(item.key);
+      if (draft !== undefined && (draft === field.currentValue || draft === item.value)) {
+        drafts.delete(item.key);
+      }
+      return item;
+    });
   }
 
-  // Controls shared across views
+  // Permission banner (always visible when tab access is missing)
   const permBanner = document.createElement('div');
   permBanner.className = 'review-warning';
   permBanner.hidden = true;
@@ -235,19 +476,18 @@ export function mountScanner(
   const permBtn = document.createElement('button');
   permBtn.type = 'button';
   permBtn.className = 'btn-sm';
-  permBtn.textContent = 'Grant access to this site';
   permBtn.onclick = async () => {
-    const pattern = permissionBlockedOrigin;
-    if (!pattern) return;
+    const origins = permissionBlockedOrigin ? [permissionBlockedOrigin] : ['http://*/*', 'https://*/*'];
     try {
-      const granted = await chrome.permissions.request({ origins: [pattern] });
+      const granted = await chrome.permissions.request({ origins });
       if (granted) {
         permissionBlockedOrigin = undefined;
+        permissionCanRequest = false;
         permissionMessage = '';
         permBanner.hidden = true;
         void startScan();
       } else {
-        onStatus('Access was not granted. You can also click the ApplyPilot toolbar icon on that tab.');
+        onStatus('Access was not granted. Click the ApplyPilot toolbar icon on the tab you want to scan.');
       }
     } catch (e) {
       onStatus(e instanceof Error ? e.message : String(e));
@@ -257,60 +497,11 @@ export function mountScanner(
 
   const output = document.createElement('div');
   output.id = 'scan-results';
-
-  const company = document.createElement('input');
-  company.placeholder = 'Company (confirm for company-specific reuse)';
-  company.setAttribute('aria-label', 'Application company');
-  const role = document.createElement('input');
-  role.placeholder = 'Role (confirm for role-specific reuse)';
-  role.setAttribute('aria-label', 'Application role');
-  const contextDetails = document.createElement('details');
-  const contextTitle = document.createElement('summary');
-  contextTitle.textContent = 'Application context for saved answers';
-  contextDetails.append(contextTitle, company, role);
-  company.onchange = role.onchange = () => {
-    continuous = false;
-    rebuildPlan();
-    render();
-  };
-
-  const manual = document.createElement('details');
-  const manualTitle = document.createElement('summary');
-  manualTitle.textContent = 'Find supporting knowledge / manual question';
-  const questionInput = document.createElement('textarea');
-  questionInput.placeholder = 'Paste an application question';
-  const searchBtn = document.createElement('button');
-  searchBtn.type = 'button';
-  searchBtn.className = 'btn-secondary btn-sm';
-  searchBtn.textContent = 'Find knowledge';
-  const searchResults = document.createElement('div');
-  searchBtn.onclick = async () => {
-    const context = prepareAnswerContext(questionInput.value, await load());
-    searchResults.replaceChildren();
-    for (const hit of findAnswers(questionInput.value, application(), await approvedAnswers(), await load())) {
-      const row = document.createElement('p');
-      row.textContent = (hit.stale ? 'Review required: ' + hit.stale + ' · ' : 'Approved answer · ') + hit.answer.value;
-      if (!hit.stale) {
-        const copy = document.createElement('button');
-        copy.type = 'button';
-        copy.className = 'btn-ghost btn-sm';
-        copy.textContent = 'Copy answer';
-        copy.onclick = () => void copyText(hit.answer.value, copy);
-        row.append(copy);
-      }
-      searchResults.append(row);
-    }
-    for (const hit of [...context.knowledge, ...context.needsReview]) {
-      const row = document.createElement('p');
-      row.textContent = (hit.approved ? '' : 'Needs review · ') + hit.source + ' · ' + hit.text;
-      searchResults.append(row);
-    }
-    if (!searchResults.childNodes.length) {
-      searchResults.textContent = 'No supporting information found. Add or clarify candidate information.';
-    }
-  };
-  manual.append(manualTitle, questionInput, searchBtn, searchResults);
-  container.replaceChildren(permBanner, contextDetails, manual, output);
+  const footer = document.createElement('div');
+  footer.id = 'app-action-footer';
+  footer.className = 'ui-action-footer';
+  footer.hidden = true;
+  container.replaceChildren(permBanner, output, footer);
 
   async function copyText(text: string, btn: HTMLButtonElement) {
     try {
@@ -325,471 +516,267 @@ export function mountScanner(
     }
   }
 
-  function rebuildPlan() {
-    if (!allDetectedFields.length) {
-      plan = [];
+  function displayAnswer(val: string | undefined): string {
+    if (!val) return '';
+    if (val === 'true') return 'Yes';
+    if (val === 'false') return 'No';
+    return val;
+  }
+
+  function makeInputControl(q: UniversalQuestion, item: FillPlanItem, field: DetectedField) {
+    const options = field.type === 'checkbox' && !q.options.length ? ['true', 'false'] : q.options;
+    const isLong =
+      field.type === 'textarea' ||
+      q.questionType === 'textarea' ||
+      q.questionType === 'open-prompt' ||
+      q.questionType === 'contenteditable';
+    const input = document.createElement(
+      options.length && !q.multiple ? 'select' : isLong ? 'textarea' : 'input'
+    ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+    if (input instanceof HTMLSelectElement) {
+      for (const v of ['', ...options]) {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v === '' ? 'Choose an option' : v === 'true' ? 'Yes' : v === 'false' ? 'No' : v;
+        input.append(opt);
+      }
+    } else if (input instanceof HTMLInputElement) {
+      input.type =
+        field.type === 'tel'
+          ? 'tel'
+          : field.type === 'email'
+            ? 'email'
+            : field.type === 'date'
+              ? 'date'
+              : field.type === 'url' || ['portfolio', 'github', 'linkedin'].includes(field.canonical || '')
+                ? 'url'
+                : 'text';
+      input.placeholder = q.multiple ? 'Comma-separated options' : 'Enter your answer';
+    } else {
+      input.placeholder = 'Write your answer';
+    }
+
+    const baseValue = field.currentValue || item.value || '';
+    input.setAttribute('aria-label', item.label);
+    input.value = drafts.get(item.key) ?? baseValue;
+    return { input, options, baseValue };
+  }
+
+  async function fillSingleItem(
+    q: UniversalQuestion,
+    item: FillPlanItem,
+    field: DetectedField,
+    val: string,
+    input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+    options: string[],
+    persistAppOnly: boolean
+  ) {
+    if (!sessionActive || activeFills.has(item.key)) return;
+    if (!val.trim() || !input.checkValidity()) {
+      const msg = options.length
+        ? `Choose ${options.map(v => (v === 'true' ? 'Yes' : v === 'false' ? 'No' : v)).join(' or ')}.`
+        : input.validationMessage || 'Please enter a valid answer.';
+      validationErrors.set(item.key, msg);
+      onStatus(`${item.label}: ${msg}`);
+      render();
       return;
     }
-    const previous = new Map(plan.map(p => [p.key, p]));
-    const doc = savedState?.documents.at(-1) || ctx.getLatestDocument();
-    const primary = primaryExtraction();
-    const primaryFrameId = primary?.diagnostics.frameId;
-    const fresh = buildFillPlan(allDetectedFields, savedState?.knowledge || ctx.getKnowledge(), {
-      resumeDocId: doc?.id,
-      resumeName: doc?.name,
-      jobTitle: primary?.optionalContext?.jobTitle
-    });
 
-    plan = fresh.map(item => {
-      const field = allDetectedFields.find(f => f.key === item.key)!;
-      const itemFrameId = fieldFrameMap.get(item.key);
-      // Only auto-select autofill checkboxes for the primary application frame
-      // when multiple accessible frames exist (e.g. embedded ATS iframe inside a wrapper page).
-      if (frameResults.size > 1 && primaryFrameId !== undefined && itemFrameId !== primaryFrameId) {
-        item.selected = false;
+    validationErrors.delete(item.key);
+    activeFills.add(item.key);
+    if (persistAppOnly && field.canonical !== 'consent') {
+      const url = activeTabUrl || q.frameUrl;
+      const appCtx = application();
+      // Default inline fills conservatively to application-only scope so unverified hostnames never leak answers across jobs.
+      try {
+        await remember(field, val, url, true, { app: appCtx, scope: 'application' });
+        answers = await approvedAnswers();
+      } catch {
+        // Keep fill attempt even if scoped memory refuses.
       }
-      const candidates = savedState ? findAnswers(field.label, application(), answers, savedState) : [];
-      const remembered = candidates.find(a => !a.stale)?.answer;
-      const outdated = candidates.find(a => a.stale);
-      const memory = (remembered || outdated?.answer)?.memory;
-      if (memory && !reuseOptions.has(item.key)) {
-        reuseOptions.set(item.key, {
-          scope: memory.reuseScope,
-          project: memory.reuseScope === 'project' ? memory.context : undefined,
-          expiresAt: memory.expiresAt
-        });
-      }
-      if (!remembered && outdated && !field.existingValue) {
-        item.status = 'manual';
-        item.selected = false;
-        item.value = '';
-        item.displayValue = '';
-        item.note = 'Needs review: ' + outdated.stale + ' — saved answer: ' + outdated.answer.value;
-      }
-
-      if (remembered && !field.existingValue && field.status !== 'ignored') {
-        item.value = remembered.value;
-        item.displayValue = remembered.value;
-        item.status =
-          field.status === 'unsupported'
-            ? 'manual'
-            : field.options?.length && !field.options.includes(item.value)
-              ? 'manual'
-              : 'ready';
-        item.selected = item.status === 'ready';
-        if (field.options?.includes(item.value)) item.matchedOption = item.value;
-        if (frameResults.size > 1 && primaryFrameId !== undefined && itemFrameId !== primaryFrameId) {
-          item.selected = false;
-        }
-      }
-
-      const outcome = outcomes.get(item.key);
-      if (outcome) {
-        if (outcome.ok && field.currentValue === outcome.value) {
-          drafts.delete(item.key);
-          return { ...item, value: outcome.value, displayValue: outcome.value, status: 'filled', selected: false };
-        }
-        if (!outcome.ok && !field.existingValue) {
-          return { ...item, value: outcome.value, displayValue: outcome.value, status: 'failed', note: outcome.reason, selected: false };
-        }
-      }
-
-      const draft = drafts.get(item.key);
-      if (draft !== undefined && (draft === field.currentValue || draft === item.value)) {
+    }
+    try {
+      const targetFrameId = fieldFrameMap.get(item.key) ?? q.frameId ?? 0;
+      const response = await chrome.tabs.sendMessage(
+        activeTabId!,
+        {
+          type: 'applypilot:fill',
+          sessionId: activeSessionId,
+          applicationSession: frameResults.get(targetFrameId)?.application?.session,
+          items: [
+            {
+              key: item.key,
+              type: field.type,
+              value: val,
+              matchedOption: options.includes(val) ? val : undefined,
+              widgetAdapter: field.widgetAdapter
+            }
+          ]
+        },
+        { frameId: targetFrameId }
+      );
+      const result = response?.results?.[0];
+      outcomes.set(item.key, { value: val, ok: !!result?.ok, reason: result?.reason, byApplyPilot: true });
+      if (result?.ok) {
         drafts.delete(item.key);
       }
-      const prev = previous.get(item.key);
-      if (prev && item.status === 'ready' && prev.status === 'ready') {
-        return { ...item, selected: prev.selected };
+      if (response?.result) {
+        adoptFrameResult(targetFrameId, response.result as UniversalExtractionResult);
+        mergeFrameResults();
+        rebuildPlan();
       }
-      return item;
-    });
-  }
-
-  let fillBtn: HTMLButtonElement | undefined;
-  function updateFillButton() {
-    if (!fillBtn) return;
-    const count = plan.filter(p => p.status === 'ready' && p.selected).length;
-    fillBtn.textContent = count > 0 ? `Autofill ${count} supported field${count === 1 ? '' : 's'}` : 'Autofill selected';
-    fillBtn.disabled = count === 0;
-  }
-
-  function renderQuestionCard(q: UniversalQuestion, item?: FillPlanItem, field?: DetectedField): HTMLElement {
-    const row = document.createElement('div');
-    row.className = `af-row ux-q-card af-${item?.status || 'manual'}`;
-    if (q.controlKey) row.dataset.fieldKey = q.controlKey;
-
-    const left = document.createElement('div');
-    left.className = 'af-row-left';
-
-    if (item && item.status === 'ready') {
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.checked = item.selected;
-      check.setAttribute('aria-label', `Fill ${item.label}`);
-      check.onchange = () => {
-        item.selected = check.checked;
-        updateFillButton();
-      };
-      left.append(check);
+      onStatus(result?.ok ? `Filled ${item.label}.` : result?.reason || `Could not fill ${item.label} — complete it on the page.`);
+      render();
+    } catch (e) {
+      onStatus(e instanceof Error ? e.message : String(e));
+    } finally {
+      activeFills.delete(item.key);
+      applyPendingUpdates();
+      scheduleAutoFill();
     }
+  }
 
-    const textWrap = document.createElement('div');
-    textWrap.className = 'af-row-text';
+  function renderUnansweredCard(
+    q: UniversalQuestion,
+    item: FillPlanItem,
+    field: DetectedField,
+    serverError?: string
+  ): HTMLElement {
+    const card = document.createElement('div');
+    card.className = serverError || validationErrors.has(item.key) ? 'ui-q-card is-invalid' : 'ui-q-card';
+    card.dataset.fieldKey = item.key;
 
-    const labelLine = document.createElement('div');
-    labelLine.className = 'af-label-line';
-    const orderTag = document.createElement('span');
-    orderTag.className = 'ux-q-order';
-    orderTag.textContent = `Q${q.order + 1}`;
+    const head = document.createElement('div');
+    head.className = 'ui-q-head';
     const label = document.createElement('span');
-    label.className = 'af-label';
+    label.className = 'ui-q-label';
     label.textContent = q.originalText;
-    labelLine.append(orderTag, label);
-    if (q.required === 'required') labelLine.append(pill('Required', 'pill-req'));
-    else if (q.required === 'optional') labelLine.append(pill('Optional', 'pill-muted'));
-    if (q.certainty === 'uncertain') labelLine.append(pill('Uncertain', 'pill-review'));
-    else if (q.certainty === 'unresolved') labelLine.append(pill('Unresolved', 'pill-review'));
-    textWrap.append(labelLine);
+    head.append(label);
+    if (q.required === 'required') {
+      const req = document.createElement('span');
+      req.className = 'ui-req-mark';
+      req.textContent = '*';
+      req.title = 'Required';
+      head.append(req);
+    }
+    card.append(head);
 
-    const metaParts: string[] = [q.questionType, AUTOFILL_LABELS[q.autofillStatus]];
-    if (q.sectionContext) metaParts.push(q.isRepeatedGroup && q.repeatIndex ? `${q.sectionContext} #${q.repeatIndex}` : q.sectionContext);
-    if (q.limits.wordLimit) metaParts.push(`max ${q.limits.wordLimit} words`);
-    if (q.limits.charLimit) metaParts.push(`max ${q.limits.charLimit} chars`);
-    else if (q.limits.maxLength) metaParts.push(`max ${q.limits.maxLength} chars`);
-    if (q.validation.pattern) metaParts.push('pattern validation');
-    if (q.validation.accept) metaParts.push(`accept: ${q.validation.accept}`);
-    const meta = document.createElement('span');
-    meta.className = 'ux-q-meta';
-    meta.textContent = metaParts.join(' · ');
-    textWrap.append(meta);
-
-    if (q.instructions) {
-      const instr = document.createElement('p');
-      instr.className = 'af-note';
-      instr.style.margin = '2px 0';
-      instr.textContent = q.instructions;
-      textWrap.append(instr);
+    const errText = validationErrors.get(item.key) || serverError;
+    if (errText || item.status === 'failed' || (item.status === 'manual' && item.note && /review|check your name/i.test(item.note))) {
+      const note = document.createElement('p');
+      note.className = errText ? 'af-error-text ui-q-note' : 'ui-q-note';
+      note.textContent = errText || item.note || '';
+      card.append(note);
     }
 
-    if (q.options.length > 0) {
-      if (q.options.length <= 6) {
-        const optWrap = document.createElement('div');
-        optWrap.className = 'ux-options';
-        for (const o of q.options) optWrap.append(pill(o, 'ux-opt-chip'));
-        textWrap.append(optWrap);
-      } else {
-        const optDet = document.createElement('details');
-        optDet.className = 'ux-opt-details';
-        const optSum = document.createElement('summary');
-        optSum.textContent = `Options (${q.options.length})`;
-        const optWrap = document.createElement('div');
-        optWrap.className = 'ux-options';
-        for (const o of q.options.slice(0, 80)) optWrap.append(pill(o, 'ux-opt-chip'));
-        optDet.append(optSum, optWrap);
-        textWrap.append(optDet);
-      }
+    const { input, options, baseValue } = makeInputControl(q, item, field);
+    const body = document.createElement('div');
+    body.className = 'ui-q-row';
+    input.oninput = () => {
+      validationErrors.delete(item.key);
+      if (input.value === baseValue) drafts.delete(item.key);
+      else drafts.set(item.key, input.value);
+      updateFillEnteredButton();
+    };
+    body.append(input);
+
+    const action = document.createElement('button');
+    action.type = 'button';
+    action.className = 'btn-sm ui-q-btn';
+    const isUnsupported = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
+    if (isUnsupported && (drafts.get(item.key) || item.value)) {
+      action.textContent = 'Copy';
+      action.className = 'btn-secondary btn-sm ui-q-btn';
+      action.onclick = () => void copyText(drafts.get(item.key) || item.value, action);
+    } else if (item.status === 'manual' && item.value) {
+      action.textContent = 'Review & fill';
+      action.onclick = () => void fillSingleItem(q, item, field, input.value, input, options, true);
+    } else {
+      action.textContent = 'Fill';
+      action.onclick = () => void fillSingleItem(q, item, field, input.value, input, options, true);
     }
+    body.append(action);
+    card.append(body);
+    return card;
+  }
 
-    if (q.subFields?.length) {
-      const subDet = document.createElement('details');
-      subDet.className = 'ux-opt-details';
-      const subSum = document.createElement('summary');
-      subSum.textContent = q.questionType === 'matrix' ? `Matrix rows (${q.subFields.length})` : `Parts (${q.subFields.length})`;
-      const subList = document.createElement('ul');
-      subList.className = 'ux-sublist';
-      for (const sf of q.subFields) {
-        const li = document.createElement('li');
-        li.textContent = `${sf.label} (${sf.questionType}${sf.required === 'required' ? ', required' : ''})`;
-        subList.append(li);
-      }
-      subDet.append(subSum, subList);
-      textWrap.append(subDet);
-    }
+  let fillEnteredBtn: HTMLButtonElement | undefined;
+  function updateFillEnteredButton() {
+    if (!fillEnteredBtn) return;
+    const count = [...drafts.entries()].filter(([, v]) => v.trim().length > 0).length;
+    fillEnteredBtn.hidden = count < 2;
+    fillEnteredBtn.textContent = `Fill all entered (${count})`;
+  }
 
-    if (q.uncertainCandidates?.length) {
-      const alt = document.createElement('span');
-      alt.className = 'af-note';
-      alt.textContent = `Alternative label candidate(s): ${q.uncertainCandidates.join(' / ')}`;
-      textWrap.append(alt);
-    }
+  function renderCompletedRow(q: UniversalQuestion, item: FillPlanItem): HTMLElement {
+    const details = document.createElement('details');
+    details.className = 'ui-done-row';
+    const summary = document.createElement('summary');
+    const name = document.createElement('span');
+    name.className = 'ui-done-label';
+    name.textContent = q.originalText;
+    const val = document.createElement('span');
+    val.className = 'ui-done-val';
+    const formatted = displayAnswer(item.displayValue || q.currentValue);
+    val.textContent = formatted || 'Filled';
+    const check = document.createElement('span');
+    check.className = 'ui-done-check';
+    check.textContent = '✓';
+    const byBot = outcomes.get(item.key)?.ok && outcomes.get(item.key)?.byApplyPilot;
+    summary.title = byBot ? 'Filled by ApplyPilot' : 'Already on website';
+    summary.append(name, val, check);
 
-    const answerVal = item?.displayValue === 'true' ? 'Yes' : item?.displayValue === 'false' ? 'No' : item?.displayValue || q.currentValue || '';
-    if (item && (item.status === 'ready' || item.status === 'filled' || item.status === 'existing') && answerVal) {
-      const val = document.createElement('span');
-      val.className = 'af-value';
-      val.textContent = answerVal;
-      textWrap.append(val);
-    } else if (item?.note && item.status !== 'ready') {
-      const note = document.createElement('span');
-      note.className = 'af-note';
-      note.textContent = item.note;
-      textWrap.append(note);
-    }
-
-    const right = document.createElement('div');
-    right.className = 'af-row-right';
-
-    if (item && validationErrors.has(item.key)) {
-      right.append(pill('Invalid', 'pill-danger'));
-    } else if (item?.status === 'filled') {
-      right.append(pill('Filled', 'pill-ok'));
-    } else if (item?.status === 'existing') {
-      right.append(pill('On page', 'pill-muted'));
-      if (field && field.type !== 'file' && field.status !== 'ignored' && field.status !== 'unsupported') {
-        const val = field.currentValue || item.displayValue;
-        if (val.trim()) {
-          const saveExisting = document.createElement('button');
-          saveExisting.type = 'button';
-          saveExisting.className = 'btn-ghost btn-sm';
-          saveExisting.textContent = 'Save';
-          saveExisting.setAttribute('aria-label', `Save for future applications ${item.label}`);
-          saveExisting.onclick = async () => {
-            try {
-              const url = activeTabUrl || q.frameUrl;
-              let saved = await remember(field, val, url, false, reuse(item.key));
-              if (!saved) {
-                if (!confirm('This differs from your saved information. Replace the saved value? Cancel keeps the saved value.')) return;
-                saved = await remember(field, val, url, true, reuse(item.key));
-              }
-              answers = await approvedAnswers();
-              savedState = await load();
-              onStatus('Saved for future applications. Website value was preserved.');
-              render();
-            } catch (e) {
-              onStatus(String(e));
-            }
-          };
-          right.append(saveExisting);
-        }
-      }
-    } else if (item?.status === 'failed') {
-      right.append(pill(item.note || 'Manual', 'pill-review'));
-    }
-
-    if (item?.isFile && item.fileDocId && (item.status === 'ready' || item.status === 'failed' || item.status === 'manual')) {
-      const dl = document.createElement('button');
-      dl.type = 'button';
-      dl.className = 'btn-ghost btn-sm';
-      dl.textContent = 'Download';
-      dl.onclick = async () => {
-        const file = await getOriginal(item.fileDocId!);
-        if (file) download(file, item.fileName || file.name);
-        else onStatus('Original resume file is not saved yet.');
-      };
-      right.append(dl);
-    } else if (item?.value && item.status !== 'filled') {
+    const info = document.createElement('div');
+    info.className = 'ui-done-detail';
+    const origin = document.createElement('span');
+    origin.textContent = byBot ? 'Filled by ApplyPilot (verified on page)' : 'Already present on website (not saved to profile)';
+    info.append(origin);
+    if (formatted && item.type !== 'file') {
       const copy = document.createElement('button');
       copy.type = 'button';
       copy.className = 'btn-ghost btn-sm';
       copy.textContent = 'Copy';
-      copy.setAttribute('aria-label', `Copy ${item.label}`);
-      copy.onclick = () => void copyText(item.value, copy);
-      right.append(copy);
+      copy.onclick = () => void copyText(formatted, copy);
+      info.append(copy);
     }
+    details.append(summary, info);
+    return details;
+  }
 
-    const canEditInline =
-      !!field &&
-      !!item &&
-      q.hasControl &&
-      field.status !== 'ignored' &&
-      field.type !== 'file' &&
-      q.questionType !== 'matrix' &&
-      q.questionType !== 'composite-date' &&
-      item.status !== 'filled' &&
-      item.status !== 'existing' &&
-      (item.status === 'missing' ||
-        item.status === 'manual' ||
-        item.status === 'failed' ||
-        field.canonical === 'openQuestion' ||
-        !!answers[answerKey(field.label, activeTabUrl || q.frameUrl)]);
+  function renderWebsiteOnlyRow(label: string, note: string, fileDocId?: string, fileName?: string, copyVal?: string): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'ui-manual-row';
+    const text = document.createElement('div');
+    text.className = 'ui-manual-text';
+    const title = document.createElement('span');
+    title.className = 'ui-q-label';
+    title.textContent = label;
+    const sub = document.createElement('span');
+    sub.className = 'ui-q-note';
+    sub.textContent = note;
+    text.append(title, sub);
+    row.append(text);
 
-    if (canEditInline && field && item) {
-      const options = field.type === 'checkbox' && !field.options?.length ? ['true', 'false'] : field.options;
-      const input = document.createElement(
-        options?.length
-          ? 'select'
-          : field.type === 'textarea' || field.canonical === 'openQuestion' || q.questionType === 'textarea'
-            ? 'textarea'
-            : 'input'
-      ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-
-      if (input instanceof HTMLSelectElement) {
-        for (const v of ['', ...(options || [])]) {
-          const opt = document.createElement('option');
-          opt.value = v;
-          opt.textContent = v === '' ? 'Choose…' : v === 'true' ? 'Yes' : v === 'false' ? 'No' : v;
-          input.append(opt);
-        }
-      } else if (input instanceof HTMLInputElement) {
-        input.type =
-          field.type === 'tel'
-            ? 'tel'
-            : field.type === 'email'
-              ? 'email'
-              : field.type === 'date'
-                ? 'date'
-                : field.type === 'url' || ['portfolio', 'github', 'linkedin'].includes(field.canonical || '')
-                  ? 'url'
-                  : 'text';
-        input.placeholder = `Enter ${item.label.toLowerCase()}…`;
-      } else {
-        input.placeholder = 'Write your response…';
-      }
-
-      const baseValue = field.currentValue || item.value;
-      const baseLabel = item.value ? 'Saved or extracted suggestion' : '';
-      input.setAttribute('aria-label', 'Answer ' + item.label);
-      input.value = drafts.get(item.key) ?? baseValue;
-      const errText = validationErrors.get(item.key);
-      const stateLabel = document.createElement('small');
-      stateLabel.className = errText ? 'af-error-text' : 'af-state-label';
-      stateLabel.textContent = errText || (drafts.has(item.key) ? 'Unsaved edit' : baseLabel);
-      stateLabel.hidden = !stateLabel.textContent;
-      input.oninput = () => {
-        validationErrors.delete(item.key);
-        if (input.value === baseValue) drafts.delete(item.key);
-        else drafts.set(item.key, input.value);
-        stateLabel.className = 'af-state-label';
-        stateLabel.textContent = drafts.has(item.key) ? 'Unsaved edit' : baseLabel;
-        stateLabel.hidden = !stateLabel.textContent;
+    if (fileDocId) {
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.className = 'btn-secondary btn-sm';
+      dl.textContent = 'Download';
+      dl.onclick = async () => {
+        const file = await getOriginal(fileDocId);
+        if (file) download(file, fileName || file.name);
+        else onStatus('Original resume file is not saved yet.');
       };
-
-      const scope = document.createElement('select');
-      scope.setAttribute('aria-label', 'Reuse scope ' + item.label);
-      for (const value of scopes) {
-        const opt = document.createElement('option');
-        opt.value = value;
-        opt.textContent = value;
-        scope.append(opt);
-      }
-      scope.value = reuseOptions.get(item.key)?.scope || 'application';
-      const project = document.createElement('input');
-      project.placeholder = 'Project name for project scope';
-      project.setAttribute('aria-label', 'Project context ' + item.label);
-      project.value = reuseOptions.get(item.key)?.project || '';
-      const expiry = document.createElement('input');
-      expiry.type = 'date';
-      expiry.setAttribute('aria-label', 'Review date ' + item.label);
-      expiry.value = reuseOptions.get(item.key)?.expiresAt?.slice(0, 10) || '';
-      const updateReuse = () =>
-        reuseOptions.set(item.key, {
-          scope: scope.value as ReuseScope,
-          project: project.value,
-          expiresAt: expiry.value || undefined
-        });
-      scope.onchange = project.oninput = expiry.onchange = updateReuse;
-
-      const executeSingleFill = async (persist: boolean) => {
-        if (!sessionActive || filling || activeFills.has(item.key)) return;
-        try {
-          const val = input.value;
-          if (!input.checkValidity() || !val.trim()) {
-            const msg = `Invalid ${item.label}: ${
-              options?.length
-                ? 'Please select ' + options.map(v => (v === 'true' ? 'Yes' : v === 'false' ? 'No' : v)).join(' or ') + '.'
-                : input.validationMessage || 'Please enter an answer.'
-            }`;
-            validationErrors.set(item.key, msg);
-            onStatus(msg);
-            render();
-            return;
-          }
-          validationErrors.delete(item.key);
-          activeFills.add(item.key);
-          if (persist) {
-            const url = activeTabUrl || q.frameUrl;
-            let saved = await remember(field, val, url, false, reuse(item.key));
-            if (!saved) {
-              if (!confirm('This differs from your saved information. Replace the saved value? Cancel keeps the saved value.')) return;
-              saved = await remember(field, val, url, true, reuse(item.key));
-            }
-            answers = await approvedAnswers();
-            savedState = await load();
-          }
-          if (field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported') {
-            await copyText(val, saveBtn);
-            item.value = val;
-            item.displayValue = val;
-            item.status = 'manual';
-            item.note = 'Saved answer available to copy';
-            drafts.delete(item.key);
-            render();
-            return;
-          }
-          drafts.delete(item.key);
-          const targetFrameId = fieldFrameMap.get(item.key) ?? q.frameId ?? 0;
-          const response = await chrome.tabs.sendMessage(
-            activeTabId!,
-            {
-              type: 'applypilot:fill',
-              sessionId: activeSessionId,
-              applicationSession: frameResults.get(targetFrameId)?.application?.session,
-              items: [
-                {
-                  key: item.key,
-                  type: field.type,
-                  value: val,
-                  matchedOption: options?.includes(val) ? val : undefined,
-                  widgetAdapter: field.widgetAdapter
-                }
-              ]
-            },
-            { frameId: targetFrameId }
-          );
-          const result = response?.results?.[0];
-          outcomes.set(item.key, { value: val, ok: !!result?.ok, reason: result?.reason });
-          item.value = val;
-          item.displayValue = val === 'true' ? 'Yes' : val === 'false' ? 'No' : val;
-          item.status = result?.ok ? 'filled' : 'failed';
-          item.note = result?.ok
-            ? persist
-              ? 'Saved and filled'
-              : 'Filled for this application'
-            : result?.reason || 'Copy and paste manually';
-          if (result?.ok) drafts.delete(item.key);
-          if (response?.result) {
-            adoptFrameResult(targetFrameId, response.result as UniversalExtractionResult);
-            mergeFrameResults();
-            rebuildPlan();
-          }
-          onStatus(item.note!);
-          render();
-        } catch (e) {
-          onStatus(String(e));
-        } finally {
-          activeFills.delete(item.key);
-          applyPendingUpdates();
-          scheduleContinuous();
-        }
-      };
-
-      const btnRow = document.createElement('div');
-      btnRow.className = 'af-editor-actions';
-      const fillOnly = document.createElement('button');
-      fillOnly.type = 'button';
-      fillOnly.className = 'btn-secondary btn-sm';
-      fillOnly.textContent = 'Fill now';
-      fillOnly.setAttribute('aria-label', 'Fill now ' + item.label);
-      fillOnly.onclick = () => void executeSingleFill(false);
-
-      const saveBtn = document.createElement('button');
-      saveBtn.type = 'button';
-      saveBtn.className = 'btn-sm';
-      const manualOnly = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
-      saveBtn.textContent = manualOnly ? 'Save & Copy' : 'Save & Autofill';
-      saveBtn.setAttribute('aria-label', 'Save & Autofill ' + item.label);
-      saveBtn.onclick = () => void executeSingleFill(true);
-
-      btnRow.append(fillOnly, saveBtn);
-      const editorWrap = document.createElement('div');
-      editorWrap.className = 'af-editor';
-      editorWrap.append(stateLabel, input, scope, project, expiry, btnRow);
-      textWrap.append(editorWrap);
+      row.append(dl);
+    } else if (copyVal) {
+      const copy = document.createElement('button');
+      copy.type = 'button';
+      copy.className = 'btn-secondary btn-sm';
+      copy.textContent = 'Copy';
+      copy.onclick = () => void copyText(copyVal, copy);
+      row.append(copy);
     }
-
-    left.append(textWrap);
-    row.append(left, right);
     return row;
   }
 
@@ -822,26 +809,23 @@ export function mountScanner(
     const strategies = [...new Set(list.flatMap(d => d.strategiesUsed))];
     const inaccessible = [...new Set(list.flatMap(d => d.inaccessibleComponents))];
     const limitations = [...new Set(list.flatMap(d => d.limitations))];
-    const maxIncremental = Math.max(...list.map(d => d.incrementalRescans));
-    const lastMode = list[0]?.lastScanMode || 'full';
-
-    const rows: Array<[string, string]> = [
-      ['Documents / frames scanned', String(list.length)],
-      ['Native / custom controls', `${totalNative} native · ${totalCustom} custom`],
-      ['Open Shadow DOM roots', String(totalShadows)],
-      ['Sensitive controls excluded', String(totalSensitive)],
-      ['Question candidates', String(totalCandidates)],
-      ['Strategies used', strategies.join(', ') || 'none'],
-      ['Duplicate candidates merged', String(totalMerged)],
-      ['Unresolved associations', String(totalUnresolved)],
-      ['Text-first candidates', String(totalTextFallback)],
-      ['Inaccessible components', inaccessible.length ? inaccessible.join('; ') : 'none detected'],
-      ['Extraction duration', `${totalDuration} ms (${lastMode}, ${maxIncremental} incremental)`]
-    ];
 
     const dl = document.createElement('dl');
     dl.className = 'ux-diag-grid';
-    for (const [k, v] of rows) {
+    for (const [k, v] of [
+      ['Active region', activeRegionInfo ? `${activeRegionInfo.label} (${activeRegionInfo.kind})` : 'document'],
+      ['Frames scanned', String(list.length)],
+      ['Controls', `${totalNative} native · ${totalCustom} custom`],
+      ['Open Shadow DOM', String(totalShadows)],
+      ['Sensitive excluded', String(totalSensitive)],
+      ['Candidates / merged', `${totalCandidates} / ${totalMerged}`],
+      ['Actions discovered', allActions.map(a => `${a.label} [${a.category}${a.enabled ? '' : ':disabled'}]`).join(', ') || 'none'],
+      ['Validation issues', String(allValidationIssues.length)],
+      ['Strategies', strategies.join(', ') || 'none'],
+      ['Unresolved / text fallback', `${totalUnresolved} / ${totalTextFallback}`],
+      ['Inaccessible', inaccessible.length ? inaccessible.join('; ') : 'none'],
+      ['Duration', `${totalDuration} ms`]
+    ] as Array<[string, string]>) {
       const dt = document.createElement('dt');
       dt.textContent = k;
       const dd = document.createElement('dd');
@@ -850,10 +834,24 @@ export function mountScanner(
     }
     body.append(dl);
 
+    if (allTextCandidates.length) {
+      const p = document.createElement('p');
+      p.className = 'ux-diag-sub';
+      p.textContent = `Text prompts without controls (${allTextCandidates.length})`;
+      const ul = document.createElement('ul');
+      ul.className = 'ux-sublist';
+      for (const tc of allTextCandidates) {
+        const li = document.createElement('li');
+        li.textContent = tc.originalText;
+        ul.append(li);
+      }
+      body.append(p, ul);
+    }
+
     if (limitations.length) {
       const limTitle = document.createElement('p');
       limTitle.className = 'ux-diag-sub';
-      limTitle.textContent = 'Limitations & notes';
+      limTitle.textContent = 'Limitations';
       const ul = document.createElement('ul');
       ul.className = 'ux-sublist';
       for (const l of limitations) {
@@ -863,235 +861,697 @@ export function mountScanner(
       }
       body.append(limTitle, ul);
     }
-
     details.append(body);
     return details;
   }
 
-  async function locateSubmit() {
-    if (!activeTabId || !sessionActive) return;
-    const primaryFrame = primaryExtraction()?.diagnostics.frameId ?? 0;
+  async function executeAction(action: ApplicationAction, confirmedFinal = false) {
+    if (!sessionActive || activeTabId === undefined) return;
+    if (action.isFinalSubmission && !confirmedFinal) {
+      pendingSubmitAction = action;
+      phase = 'confirm-submit';
+      render();
+      return;
+    }
+    if (action.isFinalSubmission && submitLocked) return;
+    if (action.isFinalSubmission) submitLocked = true;
+
+    pendingSubmitAction = undefined;
+    lastStepSignature = stepSignature();
+    phase = action.isFinalSubmission ? 'submitting' : 'navigating';
+    lastActionNote = action.isFinalSubmission ? 'Submitting application…' : `Opening "${action.label}"…`;
+    onStatus(lastActionNote);
+    render();
+
+    const origin = urlOrigin(activeTabUrl);
+    if (origin) {
+      void chrome.runtime
+        .sendMessage({
+          type: 'applypilot:expect-step-nav',
+          tabId: activeTabId,
+          sessionId: activeSessionId,
+          origin,
+          isFinalSubmission: action.isFinalSubmission
+        })
+        .catch(() => {});
+    }
+
     try {
+      const targetFrameId = action.frameId ?? 0;
       const res = (await chrome.tabs.sendMessage(
         activeTabId,
-        { type: 'applypilot:focus-submit' },
+        {
+          type: 'applypilot:click-action',
+          sessionId: activeSessionId,
+          applicationSession: frameResults.get(targetFrameId)?.application?.session,
+          actionKey: action.key,
+          expectedLabel: action.label,
+          isFinalSubmission: action.isFinalSubmission
+        },
+        { frameId: targetFrameId }
+      )) as { ok?: boolean; reason?: string } | undefined;
+
+      if (!res?.ok) {
+        submitLocked = false;
+        void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId: activeTabId }).catch(() => {});
+        phase = 'active';
+        lastActionNote = res?.reason || 'Could not click that button — try directly on the page.';
+        onStatus(lastActionNote);
+        render();
+        return;
+      }
+
+      clearNavTimer();
+      navTimer = setTimeout(async () => {
+        if (phase === 'submitting') {
+          lastSubmissionOutcome = {
+            status: 'unconfirmed',
+            evidence: ['No explicit confirmation or thank-you message was detected after submitting.']
+          };
+          phase = 'unconfirmed';
+          lastActionNote = 'Submission status unconfirmed — check the webpage directly. Do not retry automatically.';
+          onStatus(lastActionNote);
+          render();
+        } else if (phase === 'navigating') {
+          await rescanActiveTab();
+          if (phase === 'navigating') {
+            if (allValidationIssues.length > 0) {
+              phase = 'validation-failed';
+              lastActionNote = 'Fix the highlighted fields to continue.';
+            } else {
+              phase = 'active';
+              lastActionNote = 'No step change detected — check the page or click Rescan.';
+            }
+            onStatus(lastActionNote);
+            render();
+          }
+        }
+      }, action.isFinalSubmission ? 2200 : 2000);
+    } catch {
+      // Tab may be navigating to a new document — let tabs.onUpdated / step-navigation-complete handle rescan.
+      clearNavTimer();
+      navTimer = setTimeout(() => {
+        if (phase === 'submitting') {
+          phase = 'unconfirmed';
+          lastSubmissionOutcome = {
+            status: 'unconfirmed',
+            evidence: ['Navigation occurred; verify confirmation directly on the webpage.']
+          };
+          render();
+        } else if (phase === 'navigating') {
+          phase = 'active';
+          render();
+        }
+      }, 4000);
+    }
+  }
+
+  async function selectRegion(regionId: string) {
+    if (!sessionActive || activeTabId === undefined) return;
+    const primaryFrame = primaryExtraction()?.diagnostics.frameId ?? 0;
+    try {
+      const resp = (await chrome.tabs.sendMessage(
+        activeTabId,
+        { type: 'applypilot:select-region', regionId },
         { frameId: primaryFrame }
-      )) as { ok?: boolean; label?: string } | undefined;
-      if (res?.ok) {
-        onStatus(`Highlighted "${res.label}" on the page — review everything and click to submit.`);
-      } else {
-        onStatus('No Submit button is visible yet — click Next on the page if there are more steps.');
+      )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
+      if (resp?.ok && resp.result) {
+        adoptFrameResult(primaryFrame, resp.result);
+        mergeFrameResults();
+        rebuildPlan();
+        render();
+        if (settings.autoFillEnabled) scheduleAutoFill();
       }
     } catch {
-      onStatus('Could not highlight Submit on this page.');
+      onStatus('Could not switch application region.');
+    }
+  }
+
+  function renderFooter(
+    requiredCount: number,
+    optionalCount: number,
+    manualCount: number,
+    completedCount: number
+  ) {
+    footer.replaceChildren();
+    if (!sessionActive || phase === 'submitted' || phase === 'unconfirmed') {
+      footer.hidden = true;
+      return;
+    }
+
+    if (phase === 'confirm-submit' && pendingSubmitAction) {
+      footer.hidden = false;
+      const box = document.createElement('div');
+      box.className = 'ui-confirm-box';
+      const title = document.createElement('strong');
+      title.textContent = `Confirm: ${pendingSubmitAction.label}`;
+      const summary = document.createElement('p');
+      summary.className = 'ui-confirm-summary';
+      const parts = [`${completedCount} completed`];
+      if (optionalCount) parts.push(`${optionalCount} optional unanswered`);
+      if (manualCount) parts.push(`${manualCount} manual on site`);
+      summary.textContent = parts.join(' · ');
+      box.append(title, summary);
+
+      if (requiredCount > 0) {
+        const warn = document.createElement('p');
+        warn.className = 'af-error-text';
+        warn.style.margin = '4px 0 0';
+        warn.textContent = `${requiredCount} required field${requiredCount === 1 ? '' : 's'} still look incomplete.`;
+        box.append(warn);
+      }
+
+      const row = document.createElement('div');
+      row.className = 'ui-footer-row';
+      const cancelBtn = document.createElement('button');
+      cancelBtn.type = 'button';
+      cancelBtn.className = 'btn-secondary btn-sm';
+      cancelBtn.textContent = 'Cancel';
+      cancelBtn.onclick = () => {
+        pendingSubmitAction = undefined;
+        phase = 'active';
+        render();
+      };
+      const confirmBtn = document.createElement('button');
+      confirmBtn.type = 'button';
+      confirmBtn.id = 'confirm-submit-btn';
+      confirmBtn.className = 'af-submit-btn';
+      confirmBtn.textContent = 'Confirm & Submit';
+      confirmBtn.disabled = submitLocked;
+      confirmBtn.onclick = () => void executeAction(pendingSubmitAction!, true);
+      row.append(cancelBtn, confirmBtn);
+      box.append(row);
+      footer.append(box);
+      return;
+    }
+
+    const { primary: primaryAction, back: backAction } = pickPrimaryAndBackActions(allActions);
+    if (!primaryAction && !backAction) {
+      footer.hidden = true;
+      return;
+    }
+
+    footer.hidden = false;
+    const row = document.createElement('div');
+    row.className = 'ui-footer-row';
+
+    if (backAction) {
+      const backBtn = document.createElement('button');
+      backBtn.type = 'button';
+      backBtn.id = 'action-back-btn';
+      backBtn.className = 'btn-secondary ui-footer-back';
+      backBtn.textContent = backAction.label;
+      backBtn.disabled = !backAction.enabled || phase === 'navigating' || phase === 'submitting';
+      backBtn.onclick = () => void executeAction(backAction, false);
+      row.append(backBtn);
+    }
+
+    if (primaryAction) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.id = 'action-primary-btn';
+      btn.className = primaryAction.isFinalSubmission ? 'af-submit-btn ui-footer-primary' : 'af-primary-btn ui-footer-primary';
+      btn.textContent =
+        phase === 'navigating'
+          ? 'Continuing…'
+          : phase === 'submitting'
+            ? 'Submitting…'
+            : primaryAction.label;
+      btn.disabled = !primaryAction.enabled || phase === 'navigating' || phase === 'submitting';
+      if (!primaryAction.enabled && primaryAction.disabledReason) {
+        btn.title = primaryAction.disabledReason;
+      }
+      btn.onclick = () => void executeAction(primaryAction, false);
+      row.append(btn);
+    }
+    footer.append(row);
+  }
+
+  function statusBadgeForPhase(): { text: string; cls: string } {
+    switch (phase) {
+      case 'scanning':
+        return { text: 'Scanning…', cls: 'pill-info' };
+      case 'navigating':
+        return { text: 'Navigating…', cls: 'pill-info' };
+      case 'validation-failed':
+        return { text: 'Needs attention', cls: 'pill-danger' };
+      case 'submitting':
+        return { text: 'Submitting…', cls: 'pill-info' };
+      case 'submitted':
+        return { text: 'Submitted', cls: 'pill-ok' };
+      case 'unconfirmed':
+        return { text: 'Unconfirmed', cls: 'pill-warn' };
+      case 'stopped':
+        return { text: 'Stopped', cls: 'pill-muted' };
+      default:
+        return { text: 'Active', cls: 'pill-ok' };
     }
   }
 
   function render() {
     output.replaceChildren();
-    fillBtn = undefined;
+    fillEnteredBtn = undefined;
 
     if (permissionMessage) {
       permText.textContent = permissionMessage;
       permBanner.hidden = false;
-      permBtn.hidden = !permissionBlockedOrigin;
+      permBtn.hidden = !permissionCanRequest;
+      permBtn.textContent = permissionBlockedOrigin ? 'Grant access to this site' : 'Allow scanning on click';
     } else {
       permBanner.hidden = true;
     }
 
+    if (phase === 'submitted') {
+      footer.hidden = true;
+      const card = document.createElement('div');
+      card.className = 'ui-submitted-card';
+      card.id = 'submitted-card';
+      const heading = document.createElement('h2');
+      heading.textContent = 'Application submitted successfully';
+      const sub = document.createElement('p');
+      sub.textContent = lastSubmissionOutcome.message || 'Confirmed on the webpage. Active scanning has stopped.';
+      card.append(heading, sub);
+      if (lastSubmissionOutcome.referenceNumber) {
+        const ref = document.createElement('p');
+        ref.className = 'ui-ref-badge';
+        ref.textContent = `Reference: ${lastSubmissionOutcome.referenceNumber}`;
+        card.append(ref);
+      }
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'af-primary-btn';
+      doneBtn.textContent = 'Done';
+      doneBtn.onclick = () => {
+        clearSessionState('stopped');
+        render();
+      };
+      card.append(doneBtn);
+      output.append(card);
+      return;
+    }
+
+    if (phase === 'unconfirmed') {
+      footer.hidden = true;
+      const card = document.createElement('div');
+      card.className = 'ui-unconfirmed-card';
+      card.id = 'unconfirmed-card';
+      const heading = document.createElement('h2');
+      heading.textContent = 'Submission status unconfirmed';
+      const sub = document.createElement('p');
+      sub.textContent = 'ApplyPilot could not verify an explicit confirmation message. Check the webpage directly — ApplyPilot will not retry automatically.';
+      const row = document.createElement('div');
+      row.className = 'ux-session-actions';
+      const checkBtn = document.createElement('button');
+      checkBtn.type = 'button';
+      checkBtn.className = 'btn-secondary btn-sm';
+      checkBtn.textContent = 'Check page again';
+      checkBtn.onclick = () => void rescanActiveTab();
+      const doneBtn = document.createElement('button');
+      doneBtn.type = 'button';
+      doneBtn.className = 'btn-ghost btn-sm';
+      doneBtn.textContent = 'Done';
+      doneBtn.onclick = () => void stopScan();
+      row.append(checkBtn, doneBtn);
+      card.append(heading, sub, row);
+      output.append(card);
+      return;
+    }
+
+    if (phase === 'scanning') {
+      footer.hidden = true;
+      const box = document.createElement('div');
+      box.className = 'ui-scanning';
+      const title = document.createElement('p');
+      title.className = 'ux-idle-title';
+      title.textContent = 'Reading this application…';
+      const bar = document.createElement('progress');
+      bar.setAttribute('aria-label', 'Scanning page');
+      box.append(title, bar);
+      output.append(box);
+      return;
+    }
+
     if (!sessionActive) {
+      footer.hidden = true;
       const empty = document.createElement('div');
       empty.className = 'af-empty';
-      const statusBadge = pill(sessionStopped ? 'Stopped' : 'Inactive', 'pill-muted');
       const heading = document.createElement('p');
       heading.className = 'ux-idle-title';
-      heading.textContent = sessionStopped
-        ? 'Scan stopped — ApplyPilot is inactive on this page.'
-        : 'ApplyPilot stays inactive until you activate scanning.';
+      heading.textContent = phase === 'stopped'
+        ? 'Stopped — ApplyPilot is inactive on this page.'
+        : 'Ready to scan this page';
       const hint = document.createElement('p');
       hint.className = 'af-note';
-      hint.textContent = 'Works on any website — click Start Scan to read questions from the current page without modifying or submitting it.';
+      hint.textContent = 'ApplyPilot extracts questions from any webpage and safely auto-fills verified details.';
       const startBtn = document.createElement('button');
       startBtn.type = 'button';
       startBtn.id = 'start-scan-btn';
       startBtn.className = 'af-primary-btn';
-      startBtn.textContent = 'Start Scan';
+      startBtn.textContent = phase === 'stopped' ? 'Scan again' : 'Start Scan';
       startBtn.onclick = () => void startScan();
-      empty.append(statusBadge, heading, hint, startBtn);
+      empty.append(heading, hint, startBtn);
       output.append(empty);
       return;
     }
 
     const primary = primaryExtraction();
-    const readyItems = plan.filter(p => p.status === 'ready');
-    const filledItems = plan.filter(p => p.status === 'filled');
-    const failedItems = plan.filter(p => p.status === 'failed');
-    const unresolvedCount = allQuestions.filter(q => q.certainty === 'unresolved').length;
-    const requiredLeft = allQuestions.filter(q => {
-      if (q.required !== 'required') return false;
+    const issueByField = new Map<string, string>();
+    const generalIssues: ValidationIssue[] = [];
+    for (const issue of allValidationIssues) {
+      if (issue.fieldKey) {
+        if (!issueByField.has(issue.fieldKey)) issueByField.set(issue.fieldKey, issue.message);
+      } else {
+        generalIssues.push(issue);
+      }
+    }
+
+    const completedRows: Array<{ q: UniversalQuestion; item: FillPlanItem }> = [];
+    const requiredNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string }> = [];
+    const optionalNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string }> = [];
+    const manualWebsiteRows: Array<{ label: string; note: string; fileDocId?: string; fileName?: string; copyVal?: string }> = [];
+
+    for (const q of allQuestions) {
       const item = q.controlKey ? plan.find(p => p.key === q.controlKey) : undefined;
-      return !item || (item.status !== 'filled' && item.status !== 'existing');
-    }).length;
+      const field = q.controlKey ? allDetectedFields.find(f => f.key === q.controlKey) : undefined;
+      const serverErr = q.controlKey ? issueByField.get(q.controlKey) : undefined;
 
+      if (item && !serverErr && (item.status === 'filled' || item.status === 'existing')) {
+        completedRows.push({ q, item });
+        continue;
+      }
+
+      if (q.isConsent || field?.canonical === 'consent') {
+        manualWebsiteRows.push({
+          label: q.originalText,
+          note: serverErr || 'Review and accept on the website'
+        });
+        continue;
+      }
+
+      if (q.questionType === 'file' || field?.type === 'file') {
+        if (item?.status === 'ready') {
+          requiredNeeds.push({ q, item, field: field!, serverError: serverErr });
+        } else {
+          manualWebsiteRows.push({
+            label: q.originalText,
+            note: serverErr || (item?.fileDocId ? 'Upload using the page file dialog' : 'Upload directly on the website'),
+            fileDocId: item?.fileDocId,
+            fileName: item?.fileName
+          });
+        }
+        continue;
+      }
+
+      if (q.questionType === 'matrix' || q.questionType === 'composite-date' || !field || !item) {
+        manualWebsiteRows.push({
+          label: q.originalText,
+          note: serverErr || 'Complete directly on the website',
+          copyVal: item?.value || undefined
+        });
+        continue;
+      }
+
+      if (field.status === 'unsupported' && !item.value && q.autofillStatus !== 'widget-adapter') {
+        manualWebsiteRows.push({ label: q.originalText, note: serverErr || 'Select directly on the website' });
+        continue;
+      }
+
+      if (q.required === 'required' || serverErr || item.status === 'failed' || validationErrors.has(item.key)) {
+        requiredNeeds.push({ q, item, field, serverError: serverErr });
+      } else {
+        optionalNeeds.push({ q, item, field, serverError: serverErr });
+      }
+    }
+
+    // Prioritize invalid fields to the top of Needs your input.
+    requiredNeeds.sort((a, b) => Number(!!b.serverError) - Number(!!a.serverError));
+
+    for (const sm of allSensitiveMeta) {
+      manualWebsiteRows.push({
+        label: sm.label,
+        note: sm.kind === 'password' ? 'Enter directly on the website' : 'Complete verification on the website'
+      });
+    }
+
+    const totalTrackable = completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
+    const pct = totalTrackable > 0 ? Math.round((completedRows.length / totalTrackable) * 100) : 0;
+
+    // Compact hero header
     const hero = document.createElement('div');
-    hero.className = 'af-hero';
-    const head = document.createElement('div');
-    head.className = 'af-head';
-    const titleWrap = document.createElement('div');
-    titleWrap.style.minWidth = '0';
-
-    const topMeta = document.createElement('div');
-    topMeta.className = 'ux-top-meta';
-    topMeta.append(pill('Active scan', 'pill-ok'));
-    const siteTag = document.createElement('span');
-    siteTag.className = 'af-site-tag';
-    siteTag.textContent = sanitizeLocation(activeTabUrl || primary?.url);
-    topMeta.append(siteTag);
-
+    hero.className = 'ui-hero';
+    const top = document.createElement('div');
+    top.className = 'ui-hero-top';
+    const info = document.createElement('div');
+    info.style.minWidth = '0';
     const title = document.createElement('h2');
     title.className = 'af-title';
-    title.textContent = primary?.title || 'Current webpage';
-
-    const subtitle = document.createElement('p');
-    subtitle.className = 'af-subtitle';
-    const parts: string[] = [
-      `${allQuestions.length} question${allQuestions.length === 1 ? '' : 's'} extracted`
+    title.textContent = primary?.optionalContext?.jobTitle || primary?.title || sanitizeLocation(activeTabUrl || primary?.url);
+    info.append(title);
+    if (primary?.optionalContext?.company) {
+      const co = document.createElement('p');
+      co.className = 'ui-hero-company';
+      co.textContent = primary.optionalContext.company;
+      info.append(co);
+    }
+    const meta = document.createElement('p');
+    meta.className = 'ui-hero-meta';
+    const badgeInfo = statusBadgeForPhase();
+    const badge = pill(badgeInfo.text, badgeInfo.cls);
+    const summaryParts = [
+      `${completedRows.length} done`,
+      `${requiredNeeds.length + optionalNeeds.length} left`
     ];
-    if (allTextCandidates.length) parts.push(`${allTextCandidates.length} text prompt${allTextCandidates.length === 1 ? '' : 's'}`);
-    if (unresolvedCount) parts.push(`${unresolvedCount} unresolved`);
-    subtitle.textContent = parts.join(' · ');
-    titleWrap.append(topMeta, title, subtitle);
+    if (manualWebsiteRows.length) summaryParts.push(`${manualWebsiteRows.length} manual`);
+    const summaryTxt = document.createElement('span');
+    summaryTxt.textContent = summaryParts.join(' · ');
+    meta.append(badge, summaryTxt);
+    info.append(meta);
 
-    const actionWrap = document.createElement('div');
-    actionWrap.className = 'ux-session-actions';
+    const actionsRow = document.createElement('div');
+    actionsRow.className = 'ux-session-actions';
     const rescanBtn = document.createElement('button');
     rescanBtn.type = 'button';
     rescanBtn.id = 'rescan-btn';
     rescanBtn.className = 'btn-secondary btn-sm';
     rescanBtn.textContent = 'Rescan';
     rescanBtn.onclick = () => void rescanActiveTab();
-
     const stopBtn = document.createElement('button');
     stopBtn.type = 'button';
     stopBtn.id = 'stop-scan-btn';
     stopBtn.className = 'btn-ghost btn-sm danger-text';
-    stopBtn.textContent = 'Stop Scan';
+    stopBtn.textContent = 'Stop';
     stopBtn.onclick = () => void stopScan();
-    actionWrap.append(rescanBtn, stopBtn);
+    actionsRow.append(rescanBtn, stopBtn);
 
-    head.append(titleWrap, actionWrap);
-    hero.append(head);
+    top.append(info, actionsRow);
+    const bar = document.createElement('div');
+    bar.className = 'ui-progress';
+    const barFill = document.createElement('div');
+    barFill.className = 'ui-progress-fill';
+    barFill.style.width = `${pct}%`;
+    bar.append(barFill);
+    hero.append(top, bar);
+    output.append(hero);
+
+    // Optional region picker ONLY when multiple competing regions exist on the page
+    if (allRegions.length > 1) {
+      const rWrap = document.createElement('div');
+      rWrap.className = 'ui-region-picker';
+      const rLabel = document.createElement('label');
+      rLabel.textContent = 'Active form';
+      const rSelect = document.createElement('select');
+      rSelect.setAttribute('aria-label', 'Active application region');
+      for (const r of allRegions) {
+        const opt = document.createElement('option');
+        opt.value = r.id;
+        opt.textContent = `${r.label} (${r.controlCount})`;
+        if (r.id === activeRegionInfo?.id) opt.selected = true;
+        rSelect.append(opt);
+      }
+      rSelect.onchange = () => void selectRegion(rSelect.value);
+      rLabel.append(rSelect);
+      rWrap.append(rLabel);
+      output.append(rWrap);
+    }
+
+    if (lastActionNote && (phase === 'validation-failed' || generalIssues.length > 0 || /could not|disabled|no step change|changed/i.test(lastActionNote))) {
+      const note = document.createElement('div');
+      note.className = phase === 'validation-failed' || generalIssues.length ? 'ui-alert-banner' : 'review-warning';
+      note.textContent = lastActionNote;
+      if (generalIssues.length) {
+        const ul = document.createElement('ul');
+        ul.className = 'ui-alert-list';
+        for (const gi of generalIssues.slice(0, 4)) {
+          const li = document.createElement('li');
+          li.textContent = gi.message;
+          ul.append(li);
+        }
+        note.append(ul);
+      }
+      output.append(note);
+    }
 
     if (primary?.optionalContext?.pageKind === 'listing' && allQuestions.length === 0) {
       const note = document.createElement('p');
       note.className = 'af-note';
-      note.style.margin = '8px 0 0';
+      note.style.margin = '8px 0';
       note.textContent = primary.optionalContext.applyCtaText
-        ? `Job posting text detected — open "${primary.optionalContext.applyCtaText}" on the page to reveal questions (scanning updates automatically while active).`
-        : 'Job posting text detected — open the application form on the page to reveal questions.';
-      hero.append(note);
+        ? `Open "${primary.optionalContext.applyCtaText}" on the page to start filling.`
+        : 'Open the application form on the page to start filling.';
+      output.append(note);
     }
 
-    const consent = document.createElement('label');
-    consent.className = 'af-switch-row';
-    const switchText = document.createElement('span');
-    switchText.textContent = 'Autofill new fields during this application';
-    const toggle = document.createElement('input');
-    toggle.type = 'checkbox';
-    toggle.className = 'af-switch';
-    toggle.checked = continuous;
-    toggle.onchange = () => {
-      continuous = toggle.checked;
-      if (continuous) scheduleContinuous();
-    };
-    consent.append(switchText, toggle);
-    hero.append(consent);
-    output.append(hero);
+    // Fill all entered button (only when user typed 2+ drafts)
+    fillEnteredBtn = document.createElement('button');
+    fillEnteredBtn.type = 'button';
+    fillEnteredBtn.id = 'fill-entered-btn';
+    fillEnteredBtn.className = 'af-primary-btn ui-fill-entered';
+    fillEnteredBtn.hidden = true;
+    fillEnteredBtn.onclick = () => void fillAllEntered();
+    updateFillEnteredButton();
+    output.append(fillEnteredBtn);
 
-    if (readyItems.length > 0) {
-      const ctaBar = document.createElement('div');
-      ctaBar.className = 'af-cta-bar';
-      fillBtn = document.createElement('button');
-      fillBtn.type = 'button';
-      fillBtn.id = 'autofill-btn';
-      fillBtn.className = 'af-primary-btn';
-      fillBtn.onclick = () => void runAutofill();
-      updateFillButton();
-      ctaBar.append(fillBtn);
-      output.append(ctaBar);
-    }
-
-    const readyToSubmit =
-      allQuestions.length > 0 &&
-      readyItems.length === 0 &&
-      failedItems.length === 0 &&
-      requiredLeft === 0 &&
-      filledItems.length > 0;
-    if (readyToSubmit) {
-      const submitCard = document.createElement('div');
-      submitCard.className = 'af-submit-card';
-      const info = document.createElement('div');
-      const h = document.createElement('strong');
-      h.textContent = 'Required fields completed';
-      const sub = document.createElement('p');
-      sub.textContent = 'Review every question and answer on the page before submitting manually.';
-      info.append(h, sub);
-      const locateBtn = document.createElement('button');
-      locateBtn.type = 'button';
-      locateBtn.id = 'locate-submit-btn';
-      locateBtn.className = 'af-submit-btn';
-      locateBtn.textContent = 'Review & locate Submit ↗';
-      locateBtn.onclick = () => void locateSubmit();
-      submitCard.append(info, locateBtn);
-      output.append(submitCard);
-    }
-
-    // Main ordered list: EVERY extracted question stays visible regardless of autofill support.
-    if (allQuestions.length > 0) {
+    // Needs your input (required / invalid first)
+    if (requiredNeeds.length > 0) {
       const group = document.createElement('div');
-      group.className = 'af-group';
-      const gTitle = document.createElement('div');
-      gTitle.className = 'af-group-title';
-      gTitle.textContent = `Extracted questions (${allQuestions.length})`;
-      group.append(gTitle);
-      const list = document.createElement('div');
-      list.className = 'af-list';
-      for (const q of allQuestions) {
-        const item = q.controlKey ? plan.find(p => p.key === q.controlKey) : undefined;
-        const field = q.controlKey ? allDetectedFields.find(f => f.key === q.controlKey) : undefined;
-        list.append(renderQuestionCard(q, item, field));
+      group.className = 'ui-section';
+      const gHead = document.createElement('h3');
+      gHead.className = 'ui-section-title';
+      gHead.textContent = `Needs your input (${requiredNeeds.length})`;
+      group.append(gHead);
+      for (const entry of requiredNeeds) {
+        group.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError));
       }
-      group.append(list);
       output.append(group);
-    } else {
-      const noQ = document.createElement('div');
-      noQ.className = 'af-group';
-      const p = document.createElement('p');
-      p.className = 'af-note';
-      p.style.margin = '0';
-      p.textContent = 'No form controls detected in the accessible DOM yet. If questions appear dynamically or inside another step, ApplyPilot will detect them while scanning remains active.';
-      noQ.append(p);
-      output.append(noQ);
     }
 
-    if (allTextCandidates.length > 0) {
-      const tcDet = document.createElement('details');
-      tcDet.className = 'af-existing-details';
-      const tcSum = document.createElement('summary');
-      tcSum.textContent = `Possible text prompts without controls (${allTextCandidates.length})`;
-      const tcList = document.createElement('div');
-      tcList.className = 'af-list';
-      for (const tc of allTextCandidates) {
-        tcList.append(renderQuestionCard(tc));
+    // Optional unanswered fields collapsed by default when required items exist
+    if (optionalNeeds.length > 0) {
+      const det = document.createElement('details');
+      det.className = 'af-existing-details ui-collapse';
+      if (requiredNeeds.length === 0) det.open = true;
+      const sum = document.createElement('summary');
+      sum.textContent = `Optional questions (${optionalNeeds.length})`;
+      det.append(sum);
+      const list = document.createElement('div');
+      list.className = 'ui-collapse-list';
+      for (const entry of optionalNeeds) {
+        list.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError));
       }
-      tcDet.append(tcSum, tcList);
-      output.append(tcDet);
+      det.append(list);
+      output.append(det);
     }
 
-    output.append(renderDiagnostics());
+    // Complete on website (consent, manual uploads, unsupported controls, safe password metadata)
+    if (manualWebsiteRows.length > 0) {
+      const det = document.createElement('details');
+      det.className = 'af-existing-details ui-collapse';
+      det.open = requiredNeeds.length === 0;
+      const sum = document.createElement('summary');
+      sum.textContent = `Complete on website (${manualWebsiteRows.length})`;
+      det.append(sum);
+      const list = document.createElement('div');
+      list.className = 'ui-collapse-list';
+      for (const m of manualWebsiteRows) {
+        list.append(renderWebsiteOnlyRow(m.label, m.note, m.fileDocId, m.fileName, m.copyVal));
+      }
+      det.append(list);
+      output.append(det);
+    }
+
+    // Completed fields — ALWAYS collapsed by default, compact 1-line rows
+    if (completedRows.length > 0) {
+      const det = document.createElement('details');
+      det.id = 'completed-section';
+      det.className = 'af-completed-details ui-collapse';
+      const sum = document.createElement('summary');
+      sum.textContent = `Completed fields (${completedRows.length})`;
+      det.append(sum);
+      const list = document.createElement('div');
+      list.className = 'ui-done-list';
+      for (const entry of completedRows) {
+        list.append(renderCompletedRow(entry.q, entry.item));
+      }
+      det.append(list);
+      output.append(det);
+    }
+
+    // Developer diagnostics ONLY shown when Developer mode is enabled in Profile → Settings
+    if (settings.developerMode) {
+      output.append(renderDiagnostics());
+    }
+
+    renderFooter(requiredNeeds.length, optionalNeeds.length, manualWebsiteRows.length, completedRows.length);
+  }
+
+  async function fillAllEntered() {
+    if (!sessionActive || activeTabId === undefined || isBusy()) return;
+    const entries = [...drafts.entries()].filter(([, v]) => v.trim().length > 0);
+    if (!entries.length) return;
+    filling = true;
+    try {
+      const byFrame = new Map<number, FillPayloadItem[]>();
+      const sentMeta = new Map<string, { val: string; field: DetectedField }>();
+      for (const [key, val] of entries) {
+        const field = allDetectedFields.find(f => f.key === key);
+        if (!field || field.status === 'ignored' || field.canonical === 'consent' || field.type === 'file') continue;
+        const fId = fieldFrameMap.get(key) ?? 0;
+        const list = byFrame.get(fId) || [];
+        list.push({
+          key,
+          type: field.type,
+          value: val,
+          matchedOption: field.options?.includes(val) ? val : undefined,
+          widgetAdapter: field.widgetAdapter
+        });
+        byFrame.set(fId, list);
+        sentMeta.set(key, { val, field });
+      }
+      let okCount = 0;
+      for (const [fId, payload] of byFrame) {
+        const res = (await chrome.tabs.sendMessage(
+          activeTabId,
+          {
+            type: 'applypilot:fill',
+            sessionId: activeSessionId,
+            applicationSession: frameResults.get(fId)?.application?.session,
+            items: payload
+          },
+          { frameId: fId }
+        )) as { ok?: boolean; results?: FillResultItem[]; result?: UniversalExtractionResult } | undefined;
+        if (res?.ok && Array.isArray(res.results)) {
+          for (const r of res.results) {
+            const m = sentMeta.get(r.key);
+            if (m) {
+              outcomes.set(r.key, { value: m.val, ok: r.ok, reason: r.reason, byApplyPilot: true });
+              if (r.ok) {
+                drafts.delete(r.key);
+                okCount++;
+              }
+            }
+          }
+          if (res.result) adoptFrameResult(fId, res.result);
+        }
+      }
+      mergeFrameResults();
+      rebuildPlan();
+      onStatus(okCount > 0 ? `Filled ${okCount} entered answer${okCount === 1 ? '' : 's'}.` : 'Could not fill entered answers automatically.');
+      render();
+    } finally {
+      filling = false;
+      applyPendingUpdates();
+    }
   }
 
   async function resolveTargetTab(): Promise<chrome.tabs.Tab | undefined> {
+    if (ctx.targetTabId !== undefined) {
+      try {
+        const t = await chrome.tabs.get(ctx.targetTabId);
+        if (t?.id !== undefined) return t;
+      } catch {
+        ctx.targetTabId = undefined;
+      }
+    }
     const [active] = await chrome.tabs.query({ active: true, currentWindow: true });
     if (active?.id && (!active.url || /^https?:\/\//i.test(active.url))) {
       return active;
@@ -1103,22 +1563,32 @@ export function mountScanner(
     return webTabs[0] || active;
   }
 
-  async function startScan() {
+  async function startScan(opts?: { keepPhase?: WorkflowPhase; isStepTransition?: boolean }) {
     permissionBlockedOrigin = undefined;
+    permissionCanRequest = false;
     permissionMessage = '';
+    if (!opts?.isStepTransition) {
+      phase = 'scanning';
+      render();
+    }
     try {
+      settings = await loadSettings();
       const tab = await resolveTargetTab();
       if (!tab?.id) {
-        onStatus('Switch to a webpage tab and click Start Scan.');
+        phase = 'idle';
+        onStatus('Open a webpage tab to scan.');
+        render();
         return;
       }
       if (tab.url?.startsWith('file:')) {
-        permissionMessage = 'Enable "Allow access to file URLs" in chrome://extensions → ApplyPilot → Details, then click Start Scan.';
+        phase = 'idle';
+        permissionMessage = 'Enable "Allow access to file URLs" in browser extension settings, then retry.';
         onStatus(permissionMessage);
         render();
         return;
       }
       if (tab.url && !/^https?:\/\//i.test(tab.url)) {
+        phase = 'idle';
         permissionMessage = `Browser pages (${sanitizeLocation(tab.url)}) cannot be scanned.`;
         onStatus(permissionMessage);
         render();
@@ -1144,7 +1614,6 @@ export function mountScanner(
         });
         frameIds = frames.map(f => f.frameId);
       } catch (e) {
-        // Retry main frame only if a cross-origin iframe caused allFrames injection to fail.
         try {
           await chrome.scripting.executeScript({
             target: { tabId: tab.id, frameIds: [0] },
@@ -1153,21 +1622,35 @@ export function mountScanner(
           frameIds = [0];
           deniedFrames.push('one or more embedded frames denied script access');
         } catch (mainErr) {
-          const msg = mainErr instanceof Error ? mainErr.message : String(mainErr || e);
-          permissionBlockedOrigin = originPattern(tab.url);
-          permissionMessage =
-            'Access to this tab has not been granted yet. Click the ApplyPilot toolbar icon on this tab, or grant site access below, then click Start Scan.';
-          onStatus(msg);
-          clearSessionState(false);
-          render();
-          return;
+          let preloaded = false;
+          try {
+            const ping = (await chrome.tabs.sendMessage(tab.id, { type: 'applypilot:ping' }, { frameId: 0 })) as { ok?: boolean } | undefined;
+            if (ping?.ok) {
+              preloaded = true;
+              frameIds = [0];
+            }
+          } catch {
+            preloaded = false;
+          }
+          if (!preloaded) {
+            const msg = mainErr instanceof Error ? mainErr.message : String(mainErr || e);
+            permissionBlockedOrigin = originPattern(tab.url);
+            permissionCanRequest = true;
+            permissionMessage = permissionBlockedOrigin
+              ? 'Grant access to this site to scan it, or click the ApplyPilot toolbar icon on the page.'
+              : 'Access to this tab has not been granted yet. Click "Allow scanning on click" below, or click the ApplyPilot toolbar icon on that page.';
+            onStatus(msg);
+            clearSessionState('idle');
+            render();
+            return;
+          }
         }
       }
 
       frameResults.clear();
       pendingUpdates.clear();
       sessionActive = true;
-      sessionStopped = false;
+      phase = opts?.keepPhase || 'active';
 
       await Promise.all(
         frameIds.map(async fId => {
@@ -1190,18 +1673,27 @@ export function mountScanner(
       );
 
       if (!frameResults.size) {
-        clearSessionState(false);
-        onStatus('Could not read this page. Refresh it and click Start Scan again.');
+        clearSessionState('idle');
+        onStatus('Could not read this page. Refresh it and retry.');
         render();
         return;
       }
 
       mergeFrameResults();
+      lastStepSignature = stepSignature();
       rebuildPlan();
-      onStatus(`Extracted ${allQuestions.length} question${allQuestions.length === 1 ? '' : 's'} from ${frameResults.size} accessible frame${frameResults.size === 1 ? '' : 's'}.`);
       render();
+
+      const eligible = plan.filter(p => p.autoFillEligible && p.status === 'ready');
+      if (settings.autoFillEnabled && eligible.length > 0 && phase === 'active') {
+        await runAutofill(true);
+      } else if (phase === 'active') {
+        onStatus(`Found ${allQuestions.length} field${allQuestions.length === 1 ? '' : 's'}.`);
+      }
     } catch (e) {
+      phase = 'idle';
       onStatus(e instanceof Error ? e.message : String(e));
+      render();
     }
   }
 
@@ -1210,6 +1702,7 @@ export function mountScanner(
       void startScan();
       return;
     }
+    settings = await loadSettings();
     savedState = await load();
     answers = await approvedAnswers();
     const frameIds = [...frameResults.keys()];
@@ -1221,7 +1714,7 @@ export function mountScanner(
             { type: 'applypilot:rescan', sessionId: activeSessionId },
             { frameId: fId }
           )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
-          if (resp?.ok && resp.result) frameResults.set(fId, resp.result);
+          if (resp?.ok && resp.result) adoptFrameResult(fId, resp.result);
         } catch {
           frameResults.delete(fId);
         }
@@ -1229,15 +1722,16 @@ export function mountScanner(
     );
     mergeFrameResults();
     rebuildPlan();
-    onStatus(`Rescanned: ${allQuestions.length} question${allQuestions.length === 1 ? '' : 's'}.`);
     render();
+    if (settings.autoFillEnabled && phase === 'active') scheduleAutoFill();
   }
 
-  async function stopScan(silent = false) {
+  async function stopScan(silent = false, nextPhase: WorkflowPhase = 'stopped') {
     const tabId = activeTabId;
     const fIds = [...frameResults.keys()];
-    clearSessionState(true);
+    clearSessionState(nextPhase);
     if (tabId !== undefined) {
+      void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId }).catch(() => {});
       await Promise.all(
         (fIds.length ? fIds : [0]).map(fId =>
           chrome.tabs.sendMessage(tabId, { type: 'applypilot:stop-scan' }, { frameId: fId }).catch(() => {})
@@ -1247,25 +1741,31 @@ export function mountScanner(
         .sendMessage({ type: 'applypilot:session-badge', tabId, active: false, count: 0 })
         .catch(() => {});
     }
-    if (!silent) onStatus('Scan stopped. ApplyPilot is inactive on this page.');
+    persistSessionMeta(true);
+    if (!silent) onStatus('Stopped. ApplyPilot is inactive on this page.');
     render();
   }
 
+  async function suspendForCollapse() {
+    await stopScan(true, 'stopped');
+  }
+
   async function runAutofill(automatic = false) {
-    if (!sessionActive || activeTabId === undefined || filling || (automatic && !continuous)) return;
+    if (!sessionActive || activeTabId === undefined || filling || (automatic && !settings.autoFillEnabled)) return;
+    if (phase === 'submitting' || phase === 'submitted' || phase === 'unconfirmed') return;
     savedState = await load();
     answers = await approvedAnswers();
     rebuildPlan();
     const selected = plan.filter(
-      p => p.status === 'ready' && p.selected && !drafts.has(p.key) && (!automatic || !attempted.has(p.key + ':' + p.value))
+      p =>
+        p.status === 'ready' &&
+        p.autoFillEligible &&
+        !drafts.has(p.key) &&
+        (!automatic || !attempted.has(p.key + ':' + p.value))
     );
     if (!selected.length) return;
     filling = true;
     for (const p of selected) attempted.add(p.key + ':' + p.value);
-    if (fillBtn) {
-      fillBtn.disabled = true;
-      fillBtn.textContent = 'Filling…';
-    }
     try {
       const byFrame = new Map<number, FillPayloadItem[]>();
       for (const item of selected) {
@@ -1278,12 +1778,7 @@ export function mountScanner(
           } catch {
             original = undefined;
           }
-          if (!original) {
-            item.status = 'failed';
-            item.note = 'Upload manually';
-            item.selected = false;
-            continue;
-          }
+          if (!original) continue;
           list.push({
             key: item.key,
             type: item.type,
@@ -1306,7 +1801,6 @@ export function mountScanner(
         byFrame.set(fId, list);
       }
 
-      if (automatic && !continuous) return;
       let count = 0;
       for (const [fId, payload] of byFrame) {
         if (!payload.length) continue;
@@ -1324,7 +1818,7 @@ export function mountScanner(
         for (const r of res.results) {
           const sent = selected.find(p => p.key === r.key);
           if (sent) {
-            outcomes.set(r.key, { value: sent.value, ok: r.ok, reason: r.reason });
+            outcomes.set(r.key, { value: sent.value, ok: r.ok, reason: r.reason, byApplyPilot: true });
             if (r.ok) {
               drafts.delete(r.key);
               count++;
@@ -1335,11 +1829,9 @@ export function mountScanner(
       }
       mergeFrameResults();
       rebuildPlan();
-      onStatus(
-        count > 0
-          ? `Filled ${count} field${count === 1 ? '' : 's'}. Review everything before submitting.`
-          : 'No fields could be filled automatically. Extracted answers remain available to copy.'
-      );
+      if (count > 0) {
+        onStatus(`Auto-filled ${count} field${count === 1 ? '' : 's'}. Review before submitting.`);
+      }
       render();
     } catch (e) {
       onStatus(e instanceof Error ? e.message : String(e));
@@ -1347,7 +1839,6 @@ export function mountScanner(
     } finally {
       filling = false;
       applyPendingUpdates();
-      scheduleContinuous();
     }
   }
 
@@ -1363,32 +1854,61 @@ export function mountScanner(
       mergeFrameResults();
       rebuildPlan();
       render();
-      scheduleContinuous();
+      scheduleAutoFill();
     }
     if (msg?.type === 'applypilot:session-navigated' && msg.sessionId === activeSessionId && sender.tab?.id === activeTabId) {
-      // SPA navigation revokes continuous autofill consent and resets application context.
-      continuous = false;
-      company.value = '';
-      role.value = '';
+      attempted.clear();
       activeTabUrl = msg.toUrl || activeTabUrl;
+    }
+    if (msg?.type === 'applypilot:step-navigation-complete' && msg.tabId === activeTabId && sessionActive) {
+      clearNavTimer();
+      activeTabUrl = msg.url || activeTabUrl;
+      attempted.clear();
+      outcomes.clear();
+      drafts.clear();
+      validationErrors.clear();
+      if (msg.isFinalSubmission) {
+        void startScan({ keepPhase: 'submitting', isStepTransition: true }).then(async () => {
+          const outcome = [...frameResults.values()]
+            .map(r => r.submissionOutcome)
+            .find(o => o?.status === 'verified');
+          if (!outcome && phase === 'submitting') {
+            lastSubmissionOutcome = {
+              status: 'unconfirmed',
+              evidence: ['No explicit confirmation or thank-you message was detected on the resulting page.']
+            };
+            phase = 'unconfirmed';
+            render();
+          }
+        });
+      } else {
+        void startScan({ keepPhase: 'active', isStepTransition: true });
+      }
     }
   });
 
   chrome.tabs.onUpdated.addListener((id, change) => {
-    if (id === activeTabId && change.status === 'loading' && sessionActive) {
-      void stopScan(true);
-      onStatus('Navigation detected — click Start Scan to scan the new page.');
+    if (id === activeTabId && change.status === 'loading' && sessionActive && phase !== 'navigating' && phase !== 'submitting') {
+      void stopScan(true, 'stopped');
+      onStatus('New page loaded — click Scan again to continue.');
     }
   });
   chrome.tabs.onRemoved.addListener(id => {
     if (id === activeTabId && sessionActive) {
-      clearSessionState(false);
+      clearSessionState('idle');
       activeTabId = undefined;
       render();
     }
   });
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area === 'local' && (changes.candidate || changes.approvedAnswers) && sessionActive) {
+    if (area !== 'local') return;
+    if (changes.applypilotSettings) {
+      void loadSettings().then(s => {
+        settings = s;
+        render();
+      });
+    }
+    if ((changes.candidate || changes.approvedAnswers) && sessionActive) {
       void Promise.all([load(), approvedAnswers()]).then(([s, a]) => {
         savedState = s;
         answers = a;
@@ -1399,10 +1919,18 @@ export function mountScanner(
     }
   });
 
-  render();
+  if (ctx.autoActivate) {
+    void startScan();
+  } else {
+    render();
+  }
+
   return {
-    scan: startScan,
-    stop: stopScan,
+    scan: () => startScan(),
+    stop: () => stopScan(),
+    suspendForCollapse,
+    getTargetTabId: () => activeTabId,
+    isActive: () => sessionActive,
     refresh: () => {
       rebuildPlan();
       render();

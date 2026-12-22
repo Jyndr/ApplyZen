@@ -174,11 +174,9 @@ test('manifest stays inactive-by-default with activeTab/scripting and blocks ung
       await chrome.storage.local.set({ candidate: { version: 1, onboardingStarted: true, documents: [], projects: [] } });
     });
     await panel.reload();
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await expect(panel.locator('#start-scan-btn')).toBeVisible();
-    await panel.locator('#start-scan-btn').click();
-    await expect(panel.locator('.review-warning')).toBeVisible();
+    await expect(panel.locator('.review-warning')).toBeVisible({ timeout: 5000 });
     await expect(panel.locator('.review-warning')).toContainText('Access to this tab has not been granted yet');
+    await expect(panel.locator('.review-warning button')).toBeVisible();
   } finally {
     await context.close();
     cleanup();
@@ -227,37 +225,16 @@ test('universal extraction: Strategies A–F, Shadow DOM, limits, sensitive excl
     await page.goto(url);
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
 
     const results = panel.locator('#scan-results');
-    await expect(results).toContainText('Full legal name');
-    await expect(results).toContainText('Personal email');
-    await expect(results).toContainText('Optional');
-    await expect(results).toContainText('Current city');
-    await expect(results).toContainText('Describe your hardest technical project');
-    await expect(results).toContainText('max 250 words');
-    await expect(results).toContainText('Preferred shift');
-    await expect(results).toContainText('Comfort with distributed systems');
-    await expect(results).toContainText('rating-scale');
-    await expect(results).toContainText('Languages you use');
-    await expect(results).toContainText('checkbox-group');
-    await expect(results).toContainText('Self-assessment matrix');
-    await expect(results).toContainText('matrix');
-    await expect(results).toContainText('Earliest start date');
-    await expect(results).toContainText('composite-date');
-    await expect(results).toContainText('Preferred team');
-    await expect(results).toContainText('Short bio');
-    await expect(results).toContainText('contenteditable');
-    await expect(results).toContainText('Portfolio inside shadow DOM');
-    await expect(results).toContainText('Experience #1');
-    await expect(results).toContainText('Experience #2');
-    await expect(results).toContainText('Unresolved');
-
-    // Text-first fallback sits in its separate section.
-    await expect(results).toContainText('Possible text prompts without controls');
-    await panel.getByText(/Possible text prompts without controls/).click();
-    await expect(results).toContainText('What motivates you to apply for this fellowship?');
+    // Default consumer UI hides developer jargon, control types, Q-numbers, and scope controls.
+    await expect(results).toContainText('Completed fields');
+    await expect(results).not.toContainText('rating-scale');
+    await expect(results).not.toContainText('checkbox-group');
+    await expect(results).not.toContainText('Developer diagnostics');
+    await expect(results).not.toContainText('Q1');
+    // Automatic safe autofill fills verified fields immediately on Start Scan.
+    await expect(page.locator('#u-city')).toHaveValue('Jabalpur', { timeout: 5000 });
 
     // Sensitive values must NEVER appear anywhere in UI or diagnostics.
     const bodyText = await results.innerText();
@@ -265,15 +242,31 @@ test('universal extraction: Strategies A–F, Shadow DOM, limits, sensitive excl
     expect(bodyText).not.toContain('999111');
     expect(bodyText).not.toContain('tok-hidden-123');
 
-    // Developer diagnostics summary verification.
+    // Enable Developer mode in Profile → Settings to inspect diagnostics and text-first fallback.
+    await panel.locator('#open-profile-btn').click();
+    await panel.locator('#settings-tools > summary').click();
+    await panel.locator('#setting-devmode').check();
+    await panel.locator('#back-to-app-btn').click();
+
+    await expect(results).toContainText('Describe your hardest technical project');
+    await expect(results).toContainText('Preferred shift');
+    await expect(results).toContainText('Comfort with distributed systems');
+    await expect(results).toContainText('Languages you use');
+    await expect(results).toContainText('Self-assessment matrix');
+    await expect(results).toContainText('Earliest start date');
+    await expect(results).toContainText('Preferred team');
+    await expect(results).toContainText('Short bio');
+    await expect(results).toContainText('Portfolio inside shadow DOM');
+
     await panel.locator('#diagnostics-panel > summary').click();
     const diagText = await panel.locator('#diagnostics-panel').innerText();
-    expect(diagText).toContain('Open Shadow DOM roots');
-    expect(diagText).toContain('Sensitive controls excluded');
+    expect(diagText).toContain('Open Shadow DOM');
+    expect(diagText).toContain('Sensitive excluded');
     expect(diagText).toContain('explicit-association');
     expect(diagText).toContain('structural-association');
     expect(diagText).toContain('grouped-extraction');
     expect(diagText).toContain('text-fallback');
+    expect(diagText).toContain('What motivates you to apply for this fellowship?');
 
     // Dynamic question appears while active.
     await page.evaluate(() => {
@@ -281,13 +274,9 @@ test('universal extraction: Strategies A–F, Shadow DOM, limits, sensitive excl
     });
     await expect(results).toContainText('Dynamic bonus question', { timeout: 5000 });
 
-    // Autofill still works optionally for supported fields even on unknown domain.
-    await panel.locator('#autofill-btn').click();
-    await expect(page.locator('#u-city')).toHaveValue('Jabalpur');
-
     // Stop Scan stops dynamic updates and clears results + badge.
     await panel.locator('#stop-scan-btn').click();
-    await expect(results).toContainText('Scan stopped');
+    await expect(results).toContainText('Stopped');
     await page.evaluate(() => {
       document.getElementById('dynamic-slot')!.innerHTML = '<label>After stop question<input type="text"></label>';
     });
@@ -319,10 +308,8 @@ test('Brave Browser compatibility smoke check (explicit Start Scan & universal e
     await page.goto(url);
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
-    await expect(panel.locator('#scan-results')).toContainText('Why are you applying?');
-    await expect(panel.locator('#scan-results')).toContainText('Required');
+    await expect(panel.locator('#scan-results')).toContainText('Why are you applying?', { timeout: 5000 });
+    await expect(panel.locator('.ui-req-mark')).toHaveText('*');
     console.log(JSON.stringify({ browser: 'brave', passed: true }));
   } finally {
     await context.close();

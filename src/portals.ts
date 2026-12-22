@@ -207,10 +207,12 @@ export function extractJobContext(
   if (!company && urlStr) {
     try {
       const host = new URL(urlStr).hostname.replace(/^www\./, '');
+      const isIpOrLocal = host === 'localhost' || /^\d+(?:\.\d+){3}$/.test(host) || host.includes(':');
       const parts = host.split('.');
       if (
+        !isIpOrLocal &&
         parts.length >= 2 &&
-        !/^(docs|forms|boards|jobs|apply|careers|zohorecruit|myworkdayjobs)$/i.test(parts[0])
+        !/^(docs|forms|boards|jobs|apply|careers|zohorecruit|myworkdayjobs|jobsearch|job-boards)$/i.test(parts[0])
       ) {
         company = parts[0].charAt(0).toUpperCase() + parts[0].slice(1);
       }

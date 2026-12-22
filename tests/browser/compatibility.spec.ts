@@ -366,16 +366,11 @@ test('Phase D: Zoho Recruit listing -> application -> dropdown/skills/tabular/hi
     await page.goto(url);
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
 
     await expect(panel.locator('#scan-results')).toContainText('I\'m interested');
 
     await page.locator('#interest-btn').click();
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await panel.locator('#autofill-btn').click();
-
-    await expect(page.locator('input[name="rec-form_101"]')).toHaveValue('Ada');
+    await expect(page.locator('input[name="rec-form_101"]')).toHaveValue('Ada', { timeout: 5000 });
     await expect(page.locator('input[name="rec-form_102"]')).toHaveValue('Lovelace');
     await expect(page.locator('input[name="rec-form_103"]')).toHaveValue('ada@example.test');
     await expect(page.locator('input[name="rec-form_104"]')).toHaveValue('+91 9876543210');
@@ -387,12 +382,9 @@ test('Phase D: Zoho Recruit listing -> application -> dropdown/skills/tabular/hi
     expect(await page.locator('#photo-upload').evaluate((el: HTMLInputElement) => el.files?.length || 0)).toBe(0);
     await expect(page.locator('#captcha-box')).toHaveValue('');
 
-    // Expanding Educational tabular row auto-detects Institute/Major/Degree.
-    await expect(panel.getByRole('status')).toContainText('Filled');
+    // Expanding Educational tabular row auto-detects and auto-fills Institute/Major/Degree.
     await page.locator('#add-edu-btn').click();
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await panel.locator('#autofill-btn').click();
-    await expect(page.locator('#edu-school')).toHaveValue('National Institute');
+    await expect(page.locator('#edu-school')).toHaveValue('National Institute', { timeout: 5000 });
     await expect(page.locator('#edu-major')).toHaveValue('Computer Science');
     await expect(page.locator('#edu-degree')).toHaveValue('B.Tech');
     console.log(JSON.stringify({ fixture: 'zoho-recruit-e2e', passed: true }));
@@ -418,29 +410,21 @@ test('Phase D: Google Forms ARIA radio/checkbox/listbox, multi-section Next, man
     await page.goto(url);
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
 
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await panel.locator('#autofill-btn').click();
-
-    await expect(page.locator('#gf-name')).toHaveValue('Ada Lovelace');
+    await expect(page.locator('#gf-name')).toHaveValue('Ada Lovelace', { timeout: 5000 });
     await expect(page.locator('#gf-email')).toHaveValue('ada@example.test');
     await expect(page.locator('[role="radio"][aria-label="Remote"]')).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('[role="checkbox"]')).toHaveAttribute('aria-checked', 'true');
     await expect(page.locator('#gf-listbox [role="option"][aria-selected="true"]')).toHaveText('Immediate');
-    await expect(panel.getByRole('status')).toContainText('Filled');
 
-    await panel.getByLabel('Answer Why do you want to join?', { exact: true }).fill('I enjoy backend engineering.');
-    await panel.getByRole('button', { name: 'Save & Autofill Why do you want to join?', exact: true }).click();
+    await panel.getByLabel('Why do you want to join?', { exact: true }).fill('I enjoy backend engineering.');
+    await panel.locator('[data-field-key]').filter({ hasText: 'Why do you want to join?' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(page.locator('#gf-why')).toHaveValue('I enjoy backend engineering.');
 
     await page.locator('#gf-next').click();
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await expect(panel.locator('#scan-results')).toContainText('Resume (PDF via Drive)');
+    await expect(panel.locator('#scan-results')).toContainText('Resume (PDF via Drive)', { timeout: 5000 });
     await expect(panel.getByRole('button', { name: 'Download', exact: true })).toBeVisible();
-    await panel.locator('#autofill-btn').click();
-    await expect(page.locator('#gf-port')).toHaveValue('https://ada.example.test');
+    await expect(page.locator('#gf-port')).toHaveValue('https://ada.example.test', { timeout: 5000 });
     console.log(JSON.stringify({ fixture: 'google-forms-e2e', passed: true }));
   } finally {
     await context.close();
@@ -464,25 +448,17 @@ test('Phase D: Webflow Cognivance-style 2-slide form with sibling labels, Turnst
     await page.goto(url);
     const panel = await context.newPage();
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-    await panel.getByRole('button', { name: 'This application', exact: true }).click();
-    await panel.locator('#start-scan-btn').click();
 
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await panel.locator('#autofill-btn').click();
-
-    await expect(page.locator('#fn')).toHaveValue('Ada');
+    await expect(page.locator('#fn')).toHaveValue('Ada', { timeout: 5000 });
     await expect(page.locator('#ln')).toHaveValue('Lovelace');
     await expect(page.locator('#em')).toHaveValue('ada@example.test');
     await expect(page.locator('#ph')).toHaveValue('+91 9876543210');
     await expect(page.locator('#addr')).toHaveValue('Jabalpur, MP, India');
     await expect(page.locator('#pos')).toHaveValue('');
 
-    // Advance slide to reveal Resume & Cover Letter file inputs.
-    await expect(panel.getByRole('status')).toContainText('Filled');
+    // Advance slide to reveal Resume & Cover Letter file inputs (auto-filled when active).
     await page.locator('#wf-next').click();
-    await expect(panel.locator('#autofill-btn')).toBeVisible({ timeout: 5000 });
-    await panel.locator('#autofill-btn').click();
-    await expect.poll(() => page.locator('#wf-resume').evaluate((el: HTMLInputElement) => el.files?.[0]?.name || '')).toBe('Candidate_Resume.pdf');
+    await expect.poll(() => page.locator('#wf-resume').evaluate((el: HTMLInputElement) => el.files?.[0]?.name || ''), { timeout: 5000 }).toBe('Candidate_Resume.pdf');
     expect(await page.locator('#wf-cl').evaluate((el: HTMLInputElement) => el.files?.length || 0)).toBe(0);
     await expect(page.locator('input[name="cf-turnstile-response"]')).toHaveValue('');
     console.log(JSON.stringify({ fixture: 'webflow-cognivance-e2e', passed: true }));

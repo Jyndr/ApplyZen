@@ -5,6 +5,9 @@ export type WidgetAdapter =
   | 'aria-checkbox'
   | 'aria-checkbox-group'
   | 'aria-listbox'
+  | 'generic-combobox'
+  | 'contenteditable'
+  | 'select2'
   | 'zoho-dropdown'
   | 'zoho-autocomplete'
   | 'zoho-skills';
@@ -20,6 +23,7 @@ export interface DiscoveredWidget {
   name: string;
   id: string;
   required: boolean;
+  multiple?: boolean;
   options?: string[];
   existingValue: boolean;
   currentValue?: string;
@@ -233,6 +237,55 @@ export function discoverWidgets(
 ): { widgets: DiscoveredWidget[]; claimedElements: Set<Element> } {
   const widgets: DiscoveredWidget[] = [];
   const claimedElements = new Set<Element>();
+
+  // 0. Select2 widgets: consolidate hidden backing <select> + .select2-container + rendered [role="combobox"]
+  for (const sel of querySelectorAllDeep(doc, 'select.select2-hidden-accessible, select[data-select2-id]')) {
+    if (!(sel instanceof HTMLSelectElement) || sel.disabled) continue;
+    const next = sel.nextElementSibling;
+    const container =
+      (next?.classList?.contains('select2-container') ? next : null) ||
+      (sel.id ? doc.querySelector(`[id^="select2-${CSS.escape(sel.id)}"]`)?.closest('.select2-container') : null);
+    if (!container) continue;
+    if (!isVisibleFn(container, win)) continue;
+
+    const form = sel.closest('form');
+    const formIndex = form ? forms.indexOf(form) : -1;
+    const { label, source } = resolveWrapperLabel(sel, doc, portal) || getLabelFn(sel, doc);
+    const options = Array.from(sel.options)
+      .filter(o => !o.disabled && o.value.trim() !== '' && !/^(?:select\s+an?\s+option|choose\s+an?\s+option|please\s+select|select\s+one\.{0,3}|--\s*select|-?none-?)$/i.test(clean(o.textContent)))
+      .map(o => clean(o.textContent || o.value))
+      .filter(Boolean);
+    const selectedOpts = Array.from(sel.selectedOptions).filter(
+      o => !o.disabled && o.value.trim() !== '' && !/^(?:select\s+an?\s+option|choose\s+an?\s+option|please\s+select|select\s+one\.{0,3}|--\s*select|-?none-?)$/i.test(clean(o.textContent))
+    );
+    const cur = selectedOpts.map(o => clean(o.textContent || o.value)).filter(Boolean).join(', ');
+    const required = sel.required || sel.getAttribute('aria-required') === 'true' || !!container.querySelector('[aria-required="true"]');
+
+    claimedElements.add(sel);
+    claimedElements.add(container);
+    for (const inner of container.querySelectorAll('input, select, textarea, [role="combobox"], [role="listbox"], [role="textbox"]')) {
+      claimedElements.add(inner);
+    }
+
+    widgets.push({
+      element: sel,
+      targets: [sel, container],
+      tag: 'select',
+      type: 'select',
+      role: 'combobox',
+      label,
+      labelSource: source,
+      name: sel.name || '',
+      id: sel.id || '',
+      required,
+      multiple: sel.multiple || undefined,
+      options,
+      existingValue: cur.length > 0,
+      currentValue: cur || undefined,
+      adapter: 'select2',
+      formIndex
+    });
+  }
 
   // 1. Custom <lyte-dropdown> widgets (framework-based, independent of domain)
   for (const dd of querySelectorAllDeep(doc, 'lyte-dropdown')) {
@@ -576,6 +629,140 @@ export async function applyWidgetFill(
     const tagCount = skillWrap?.querySelectorAll('.skillset-chip, .skills-chip, .tag, [class*="chip"], [class*="selected-skill"]').length || 0;
     const ok = tagCount > 0 || first.value.trim().length > 0;
     return { ok, reason: ok ? undefined : 'Skill entry rejected' };
+  }
+
+  if (adapter === 'select2') {
+    const select = first instanceof HTMLSelectElement ? first : null;
+    const container =
+      els.find(e => e.classList?.contains('select2-container')) ||
+      (select?.nextElementSibling?.classList?.contains('select2-container') ? select.nextElementSibling : null) ||
+      first.closest('.select2-container');
+
+    const desiredItems = select?.multiple
+      ? value.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean)
+      : [matchedOption || value].filter(Boolean);
+    if (!desiredItems.length) return { ok: false, reason: 'No value to select' };
+
+    if (select) {
+      let changed = false;
+      const availableOpts = Array.from(select.options).filter(o => !o.disabled && o.value.trim() !== '');
+      for (const desired of desiredItems) {
+        const wantNorm = norm(desired);
+        const matchOpt = availableOpts.find(
+          o => norm(o.textContent || '') === wantNorm || norm(o.value) === wantNorm
+        );
+        if (!matchOpt) continue;
+        if (select.multiple) {
+          if (!matchOpt.selected) {
+            matchOpt.selected = true;
+            changed = true;
+          }
+        } else {
+          select.value = matchOpt.value;
+          changed = true;
+        }
+      }
+      if (changed) {
+        select.dispatchEvent(new Event('input', { bubbles: true }));
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        // Notify Select2 UI if it listens via custom events.
+        select.dispatchEvent(new CustomEvent('select2:select', { bubbles: true }));
+        await wait(80);
+        const rendered = norm(container?.querySelector('.select2-selection__rendered')?.textContent || '');
+        if (select.multiple) {
+          const selectedCount = Array.from(select.selectedOptions).filter(o => o.value.trim() !== '').length;
+          return { ok: selectedCount > 0, reason: selectedCount > 0 ? undefined : 'Selection was rejected' };
+        }
+        const ok =
+          Array.from(select.selectedOptions).some(o => norm(o.textContent || '') === targetText || norm(o.value) === targetText) ||
+          rendered.includes(targetText);
+        if (ok) return { ok: true };
+      }
+    }
+
+    // Fallback: drive visible Select2 trigger + search box + results list.
+    const trigger = container?.querySelector('.select2-selection, [role="combobox"]');
+    if (!trigger) return { ok: false, reason: 'Select option directly on page' };
+    let matchedCount = 0;
+    for (const desired of desiredItems.slice(0, 12)) {
+      const wantNorm = norm(desired);
+      dispatchClick(trigger);
+      await wait(120);
+      const search = doc.querySelector('.select2-container--open .select2-search__field, .select2-search--dropdown .select2-search__field');
+      if (search instanceof HTMLInputElement || search instanceof HTMLTextAreaElement) {
+        setNativeValueFn(search, desired);
+        await wait(150);
+      }
+      const results = Array.from(doc.querySelectorAll('.select2-results__option:not([aria-disabled="true"]):not(.select2-results__option--load-more)'));
+      const exact = results.find(r => norm(r.textContent || '') === wantNorm);
+      if (exact) {
+        dispatchClick(exact);
+        matchedCount++;
+        await wait(90);
+      } else {
+        // Close dropdown cleanly if no exact match
+        dispatchClick(doc.body);
+        await wait(40);
+      }
+    }
+    return {
+      ok: matchedCount > 0,
+      reason: matchedCount > 0 ? undefined : 'Matching option not found — select manually'
+    };
+  }
+
+  if (adapter === 'generic-combobox') {
+    const trigger = first;
+    const currentText = norm(
+      first instanceof HTMLInputElement ? first.value : clean(first.textContent)
+    );
+    if (currentText && !/^(choose|select|select one|select an option|choose an option)$/.test(currentText)) {
+      return { ok: false, reason: 'Already filled' };
+    }
+    const controlsId = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns') || '';
+    dispatchClick(trigger);
+    await wait(120);
+    if (trigger instanceof HTMLInputElement) {
+      setNativeValueFn(trigger, matchedOption || value);
+      await wait(140);
+    }
+    const controlled = controlsId
+      ? controlsId.split(/\s+/).map(id => doc.getElementById(id)).filter(Boolean) as Element[]
+      : [];
+    const optionPool = controlled.length
+      ? controlled.flatMap(c => Array.from(c.querySelectorAll('[role="option"], li')))
+      : Array.from(doc.querySelectorAll('[role="listbox"] [role="option"]'));
+    const match = optionPool.find(o => {
+      if (o.getAttribute('aria-disabled') === 'true') return false;
+      return norm(ariaOptionText(o)) === targetText;
+    });
+    if (!match) {
+      if (trigger instanceof HTMLInputElement) {
+        trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+      }
+      return { ok: false, reason: 'Matching option not found — select manually' };
+    }
+    dispatchClick(match);
+    await wait(90);
+    const afterText = norm(
+      trigger instanceof HTMLInputElement ? trigger.value : clean(trigger.textContent)
+    );
+    const ok = match.getAttribute('aria-selected') === 'true' || afterText.includes(targetText);
+    return { ok, reason: ok ? undefined : 'Option selection did not persist' };
+  }
+
+  if (adapter === 'contenteditable' && first instanceof HTMLElement && first.isContentEditable) {
+    if (clean(first.textContent).length > 0) {
+      return { ok: false, reason: 'Already filled' };
+    }
+    first.focus();
+    first.textContent = value;
+    first.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: value }));
+    first.dispatchEvent(new Event('change', { bubbles: true }));
+    first.dispatchEvent(new Event('blur', { bubbles: true }));
+    await wait(60);
+    const ok = clean(first.textContent) === clean(value);
+    return { ok, reason: ok ? undefined : 'Page did not accept text entry' };
   }
 
   return { ok: false, reason: 'Unsupported widget adapter' };

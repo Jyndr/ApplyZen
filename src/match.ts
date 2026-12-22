@@ -17,6 +17,8 @@ export interface FillPlanItem {
   fileName?: string;
   fileDocId?: string;
   selected: boolean;
+  /** True only when the answer is verified, unambiguous, non-consent, non-password and supported. */
+  autoFillEligible?: boolean;
   note?: string;
 }
 
@@ -39,6 +41,66 @@ export interface MatchOptions {
   resumeDocId?: string;
   resumeName?: string;
   jobTitle?: string;
+  hasCountryCodeField?: boolean;
+}
+
+const TWO_DIGIT_CC = new Set([
+  '20', '27', '30', '31', '32', '33', '34', '36', '39', '40', '41', '43', '44', '45', '46', '47', '48', '49',
+  '51', '52', '53', '54', '55', '56', '57', '58', '60', '61', '62', '63', '64', '65', '66', '81', '82', '84',
+  '86', '90', '91', '92', '93', '94', '95', '98'
+]);
+
+/** Splits an explicit international phone number (`+<cc>...`) without guessing country codes. */
+export function splitInternationalPhone(raw: string): { callingCode: string; national: string } {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('+')) {
+    return { callingCode: '', national: trimmed };
+  }
+  const sepMatch = trimmed.match(/^\+(\d{1,3})[\s\-()]+(.+)$/);
+  if (sepMatch) {
+    return { callingCode: `+${sepMatch[1]}`, national: sepMatch[2].trim() };
+  }
+  const digits = trimmed.slice(1).replace(/\D/g, '');
+  if (digits.startsWith('1') || digits.startsWith('7')) {
+    return { callingCode: `+${digits.slice(0, 1)}`, national: digits.slice(1) };
+  }
+  if (digits.length >= 11 && TWO_DIGIT_CC.has(digits.slice(0, 2))) {
+    return { callingCode: `+${digits.slice(0, 2)}`, national: digits.slice(2) };
+  }
+  return { callingCode: '', national: trimmed };
+}
+
+function matchCallingCodeOption(options: string[] | undefined, callingCode: string, country: string): string | undefined {
+  if (!options?.length || !callingCode) return undefined;
+  const digits = callingCode.slice(1);
+  const re = new RegExp(`(?:^|[^0-9])\\+${digits}(?![0-9])`);
+  const matches = options.filter(o => re.test(o));
+  if (matches.length === 1) return matches[0];
+  if (matches.length > 1 && country.trim()) {
+    const cNorm = normalizeOption(country);
+    const narrowed = matches.filter(o => normalizeOption(o).includes(cNorm));
+    if (narrowed.length === 1) return narrowed[0];
+  }
+  return undefined;
+}
+
+/** Splits a full name conservatively, refusing to auto-fill a likely broken 1-letter initial split like "J" + "Ayendra". */
+export function resolveNameParts(knowledge: Knowledge): { firstName: string; lastName: string; uncertain: boolean } {
+  const explicitFirst = (knowledge.firstName || '').trim();
+  const explicitLast = (knowledge.lastName || '').trim();
+  if (explicitFirst && explicitLast) {
+    return { firstName: explicitFirst, lastName: explicitLast, uncertain: false };
+  }
+  const parts = knowledge.name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length < 2) {
+    return { firstName: '', lastName: '', uncertain: false };
+  }
+  const looksSplitInitial = parts[0].length === 1 && !parts[0].endsWith('.') && /^[A-Za-z]$/.test(parts[0]);
+  return {
+    firstName: parts[0],
+    lastName: parts.slice(1).join(' '),
+    uncertain: looksSplitInitial
+  };
 }
 
 function normalizeOption(text: string): string {
@@ -84,20 +146,38 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
   const canonical = field.canonical;
   if (!canonical) return null;
 
-  const nameParts = knowledge.name.trim().split(/\s+/).filter(Boolean);
+  const nameInfo = resolveNameParts(knowledge);
+  const phoneParts = splitInternationalPhone(knowledge.phone);
   const fullLocation = knowledge.legacy.location || [knowledge.location.city, knowledge.location.state, knowledge.location.country].filter(Boolean).join(', ');
 
   switch (canonical) {
     case 'fullName':
       return knowledge.name.trim() ? { value: knowledge.name.trim(), displayValue: knowledge.name.trim() } : null;
     case 'firstName':
-      return nameParts.length >= 2 ? { value: nameParts[0], displayValue: nameParts[0] } : null;
+      return nameInfo.firstName ? { value: nameInfo.firstName, displayValue: nameInfo.firstName } : null;
     case 'lastName':
-      return nameParts.length >= 2 ? { value: nameParts.slice(1).join(' '), displayValue: nameParts.slice(1).join(' ') } : null;
+      return nameInfo.lastName ? { value: nameInfo.lastName, displayValue: nameInfo.lastName } : null;
     case 'email':
       return knowledge.email.trim() ? { value: knowledge.email.trim(), displayValue: knowledge.email.trim() } : null;
-    case 'phone':
-      return knowledge.phone.trim() ? { value: knowledge.phone.trim(), displayValue: knowledge.phone.trim() } : null;
+    case 'phoneCountryCode': {
+      if (!phoneParts.callingCode) return null;
+      const opt = matchCallingCodeOption(field.options, phoneParts.callingCode, knowledge.location.country);
+      return {
+        value: opt || phoneParts.callingCode,
+        displayValue: opt || phoneParts.callingCode,
+        matchedOption: opt
+      };
+    }
+    case 'phoneExtension':
+      return null;
+    case 'consent':
+      return null;
+    case 'phone': {
+      const raw = knowledge.phone.trim();
+      if (!raw) return null;
+      const val = opts.hasCountryCodeField && phoneParts.callingCode && phoneParts.national ? phoneParts.national : raw;
+      return { value: val, displayValue: val };
+    }
     case 'city': {
       const v = knowledge.location.city.trim();
       return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
@@ -257,6 +337,8 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
     }
     case 'skills': {
       if (!knowledge.skills.length) return null;
+      // Never dump every skill as one comma-separated string into a single-choice select control.
+      if (field.type === 'select' && !field.multiple && field.widgetAdapter !== 'zoho-skills') return null;
       const v = knowledge.skills.join(', ');
       return { value: v, displayValue: v };
     }
@@ -267,6 +349,10 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
 
 export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opts: MatchOptions = {}): FillPlanItem[] {
   const items: FillPlanItem[] = [];
+  const hasCountryCodeField =
+    opts.hasCountryCodeField ?? fields.some(f => f.status !== 'ignored' && f.canonical === 'phoneCountryCode');
+  const effOpts: MatchOptions = { ...opts, hasCountryCodeField };
+  const nameCheck = resolveNameParts(knowledge);
   for (const field of fields) {
     // Never surface passwords, hidden inputs, buttons or CAPTCHAs in the user UI.
     if (field.status === 'ignored') continue;
@@ -274,6 +360,31 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
     const label = field.label || 'Untitled question';
 
     if (field.existingValue) {
+      // Multi-select skills fields preserve existing selections and only propose missing verified skills.
+      if (field.multiple && field.canonical === 'skills' && knowledge.skills.length) {
+        const skillsUnreviewed = Object.entries(knowledge.provenance).some(
+          ([p, e]) => (p === 'skills' || p.startsWith('skills.')) && ['resume-extracted', 'ai-generated'].includes(e?.origin)
+        );
+        const existingSet = new Set(
+          (field.currentValue || '').split(/[,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean)
+        );
+        const missingSkills = knowledge.skills.filter(s => s.trim() && !existingSet.has(s.trim().toLowerCase()));
+        if (!skillsUnreviewed && missingSkills.length) {
+          const val = missingSkills.join(', ');
+          items.push({
+            key: field.key,
+            label,
+            type: field.role || field.type,
+            status: 'ready',
+            value: val,
+            displayValue: val,
+            widgetAdapter: field.widgetAdapter,
+            selected: true,
+            autoFillEligible: true
+          });
+          continue;
+        }
+      }
       items.push({
         key: field.key,
         label,
@@ -283,21 +394,54 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         displayValue: field.currentValue||'',
         widgetAdapter: field.widgetAdapter,
         selected: false,
+        autoFillEligible: false,
         note: 'Completed on website'
       });
       continue;
     }
 
-    const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',experienceSummary:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
-    const resolvedPreview = resolveCandidateValue(field, knowledge, opts);
+    if (field.canonical === 'consent') {
+      items.push({
+        key: field.key,
+        label,
+        type: field.type,
+        status: 'manual',
+        value: '',
+        displayValue: '',
+        widgetAdapter: field.widgetAdapter,
+        selected: false,
+        autoFillEligible: false,
+        note: 'Review and accept directly on the website'
+      });
+      continue;
+    }
+
+    if ((field.canonical === 'firstName' || field.canonical === 'lastName') && nameCheck.uncertain) {
+      items.push({
+        key: field.key,
+        label,
+        type: field.type,
+        status: 'manual',
+        value: '',
+        displayValue: '',
+        widgetAdapter: field.widgetAdapter,
+        selected: false,
+        autoFillEligible: false,
+        note: 'Check your name in Profile before filling'
+      });
+      continue;
+    }
+
+    const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',phoneCountryCode:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',experienceSummary:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
+    const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts);
     let path=paths[field.canonical||''];if(path==='links'){const index=knowledge.links.findIndex(l=>l.url===resolvedPreview?.value);path=index>=0?'links.'+index:path;}
     const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
     const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role','experienceSummary'].includes(field.canonical||'')&&knowledge.experience.length>1);
-    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
-    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,note:'Question is ambiguous — answer manually'});continue;}
-    if(field.canonical==='photo'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,note:'Upload photo manually if requested'});continue;}
+    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
+    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Question is ambiguous — answer manually'});continue;}
+    if(field.canonical==='photo'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Upload photo manually if requested'});continue;}
     if (field.status === 'unsupported') {
-      const match = resolveCandidateValue(field, knowledge, opts);
+      const match = resolveCandidateValue(field, knowledge, effOpts);
       items.push({
         key: field.key,
         label,
@@ -310,18 +454,22 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         fileDocId: match?.fileDocId,
         widgetAdapter: field.widgetAdapter,
         selected: false,
+        autoFillEligible: false,
         note: match?.isFile ? 'Upload via page file picker (download copy here)' : 'Select directly on page'
       });
       continue;
     }
 
-    const match = resolveCandidateValue(field, knowledge, opts);
-    if(match&&field.options?.length&&!match.matchedOption)match.matchedOption=matchOption(field.options,[match.value]);
-    if(match&&field.widgetAdapter==='zoho-dropdown'&&!field.options?.length){
-      items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,note:'Saved answer available — choose matching option on page'});continue;
+    const match = resolveCandidateValue(field, knowledge, effOpts);
+    if(match&&field.options?.length&&!match.matchedOption&&!field.multiple)match.matchedOption=matchOption(field.options,[match.value]);
+    if(match&&(field.widgetAdapter==='zoho-dropdown'||field.widgetAdapter==='select2')&&!field.options?.length){
+      items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Saved answer available — choose matching option on page'});continue;
     }
-    if(match&&field.options?.length&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,note:'Saved answer available — select the matching option manually'});continue;}
-    if (match && (!field.options?.length || match.matchedOption)) {
+    if(match&&field.options?.length&&!field.multiple&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Saved answer available — select the matching option manually'});continue;}
+    if (match && (!field.options?.length || field.multiple || match.matchedOption)) {
+      const autoFillEligible =
+        field.canonical !== 'openQuestion' &&
+        field.canonical !== 'positionApplied';
       items.push({
         key: field.key,
         label,
@@ -334,7 +482,8 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         isFile: match.isFile,
         fileName: match.fileName,
         fileDocId: match.fileDocId,
-        selected: true
+        selected: true,
+        autoFillEligible
       });
       continue;
     }
@@ -348,6 +497,7 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
       displayValue: '',
       widgetAdapter: field.widgetAdapter,
       selected: false,
+      autoFillEligible: false,
       note: 'No saved answer yet'
     });
   }

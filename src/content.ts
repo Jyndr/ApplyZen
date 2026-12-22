@@ -1,3 +1,4 @@
+import { clickApplicationAction } from './app-actions';
 import { applicationContext, applyFill, focusSubmitButton } from './detect';
 import {
   clearUniversalLocators,
@@ -15,19 +16,25 @@ if (!globalObj[FLAG]) {
   let sessionId = '';
   let frameId = 0;
   let incrementalRescans = 0;
+  let preferredRegionId: string | undefined;
+  let checkSubmissionPending = false;
   let observer: MutationObserver | undefined;
   let mutationTimer: ReturnType<typeof setTimeout> | undefined;
   let inputTimer: ReturnType<typeof setTimeout> | undefined;
   let clickTimer: ReturnType<typeof setTimeout> | undefined;
+  let actionTimers: Array<ReturnType<typeof setTimeout>> = [];
   let lastUrl = '';
 
   const RELEVANT_NODE_RE =
-    'input, textarea, select, form, fieldset, [role="dialog"], [role="listitem"], [role="radiogroup"], [role="listbox"], [role="combobox"], [role="checkbox"], [contenteditable="true"], lyte-dropdown, rec-form-component';
+    'input, textarea, select, form, fieldset, dialog, h1, h2, [data-job-id], [data-application-id], [role="dialog"], [role="alert"], [aria-live], [aria-invalid], [role="listitem"], [role="radiogroup"], [role="listbox"], [role="combobox"], [role="checkbox"], [contenteditable="true"], lyte-dropdown, rec-form-component';
 
   function isRelevantMutation(mutation: MutationRecord): boolean {
     const target = mutation.target;
     if (target instanceof Element && target.closest('[data-applypilot-indicator]')) return false;
     if (mutation.type === 'childList') {
+      if (target instanceof Element && target.matches('h1, h2, label, legend, [role="heading"], [data-job-id], [data-application-id]')) {
+        return true;
+      }
       for (const n of [...mutation.addedNodes, ...mutation.removedNodes]) {
         if (n instanceof Element) {
           if (n.matches(RELEVANT_NODE_RE) || n.querySelector(RELEVANT_NODE_RE) || n.shadowRoot) {
@@ -46,7 +53,7 @@ if (!globalObj[FLAG]) {
       );
     }
     if (mutation.type === 'characterData' && target.parentElement) {
-      return !!target.parentElement.closest('label, legend, [role="heading"], [role="listitem"], form, [role="dialog"], main');
+      return !!target.parentElement.closest('h1, h2, [data-job-id], [data-application-id], label, legend, [role="heading"], [role="listitem"], form, [role="dialog"], main');
     }
     return false;
   }
@@ -58,7 +65,9 @@ if (!globalObj[FLAG]) {
       sessionId,
       frameId,
       scanMode,
-      incrementalRescans
+      incrementalRescans,
+      preferredRegionId,
+      checkSubmission: checkSubmissionPending
     });
     lastUrl = location.href;
     return result;
@@ -159,6 +168,10 @@ if (!globalObj[FLAG]) {
     active = false;
     sessionId = '';
     incrementalRescans = 0;
+    preferredRegionId = undefined;
+    checkSubmissionPending = false;
+    for (const t of actionTimers) clearTimeout(t);
+    actionTimers = [];
     if (observer) {
       observer.disconnect();
       observer = undefined;
@@ -244,6 +257,46 @@ if (!globalObj[FLAG]) {
         })
         .catch(() => sendResponse({ ok: false, reason: 'Autofill failed on this page.' }));
       return true;
+    }
+
+    if (msg?.type === 'applypilot:click-action') {
+      if (!active || (msg.sessionId && msg.sessionId !== sessionId)) {
+        sendResponse({ ok: false, reason: 'Session changed — rescan before clicking.' });
+        return false;
+      }
+      if (msg.applicationSession && msg.applicationSession !== applicationContext(document).session) {
+        sendResponse({ ok: false, reason: 'Application changed — rescan before clicking.' });
+        return false;
+      }
+      const clickRes = clickApplicationAction(String(msg.actionKey || ''), String(msg.expectedLabel || ''));
+      if (clickRes.ok) {
+        if (msg.isFinalSubmission) {
+          checkSubmissionPending = true;
+        } else {
+          // Reset preferredRegionId when advancing to a new step so the new dialog/form wins.
+          preferredRegionId = undefined;
+          checkSubmissionPending = false;
+        }
+        for (const t of actionTimers) clearTimeout(t);
+        actionTimers = [250, 700, 1400].map(delay =>
+          setTimeout(() => {
+            if (active) emitUpdate('full');
+          }, delay)
+        );
+      }
+      sendResponse(clickRes);
+      return false;
+    }
+
+    if (msg?.type === 'applypilot:select-region') {
+      if (!active) {
+        sendResponse({ ok: false });
+        return false;
+      }
+      preferredRegionId = typeof msg.regionId === 'string' && msg.regionId ? msg.regionId : undefined;
+      const result = runExtraction('full');
+      sendResponse({ ok: true, result });
+      return false;
     }
 
     if (msg?.type === 'applypilot:focus-submit') {

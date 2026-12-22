@@ -1,3 +1,10 @@
+import {
+  clearActionAndRegionLocators,
+  detectSubmissionOutcome,
+  detectValidationIssues,
+  discoverApplicationActions,
+  discoverApplicationRegions
+} from './app-actions';
 import { applicationContext } from './detect';
 import { classifyField, type DetectedField, type RawFieldDescriptor } from './fields';
 import { extractJobContext } from './portals';
@@ -48,18 +55,31 @@ export function getUniversalLocators(): {
 export function clearUniversalLocators(): void {
   elementLocators.clear();
   widgetAdapters.clear();
+  clearActionAndRegionLocators();
 }
 
 const SENSITIVE_NAME_RE =
   /\b(?:password|passwd|passcode|current-password|new-password|one-time-code|otp|pin\s*number|card\s*number|credit\s*card(?:\s*type|\s*number)?|debit\s*card|card\s*verification(?:\s*code)?|card\s*expir(?:ation|y)(?:\s*date)?|card\s*user\s*name|card\s*issuing\s*bank|card\s*customer\s*service|cvv|cvc|iban|routing\s*number|bank\s*account|social\s*security(?:\s*number)?|ssn|aadhaar|passport\s*number|driver'?s?\s*license(?:\s*number)?|session\s*token|auth\s*token|access\s*token|csrf|xsrf|api\s*key|secret|captcha|recaptcha|hcaptcha|turnstile|cf-turnstile|type\s+below\s+image\s+text)\b/i;
 const SENSITIVE_AUTOCOMPLETE_RE =
   /\b(?:current-password|new-password|one-time-code|cc-[a-z-]+|transaction-[a-z-]+)\b/i;
+const PLACEHOLDER_OPTION_RE =
+  /^(?:select\s+an?\s+option|choose\s+an?\s+option|please\s+select(?:\s+an?\s+option)?|select\s+one\.{0,3}|choose\.{0,3}|select\.{0,3}|--\s*select.*|--\s*choose.*|-?none-?)$/i;
 const NON_LABEL_UI_RE =
-  /^(?:submit|next|previous|back|continue|cancel|clear|reset|close|dismiss|skip|save|edit|delete|remove|add|done|ok|apply|sign in|log in|loading|no results found|choose|select|select one\.{0,3}|browse|upload file|choose file|select file|attach file|add file|required|optional|\*)$/i;
+  /^(?:submit|next|previous|back|continue|cancel|clear|reset|close|dismiss|skip|save|edit|delete|remove|add|done|ok|apply|sign in|log in|loading|no results found|choose|select|select one\.{0,3}|select an? option|choose an? option|please select|browse|upload file|choose file|select file|attach file|add file|required|optional|\*)$/i;
 const GENERIC_UPLOAD_BTN_RE =
   /^(?:upload\s*file|choose\s*file|browse|select\s*file|attach\s*file|add\s*file|drag\s*and\s*drop)$/i;
 const TECHNICAL_ID_RE =
-  /^(?:field[\s_-]*\d+|input[\s_-]*\d*|q[\s_-]*\d+|entry[\s._-]*\d+|rec[\s_-]*form[\s_-]*\d+|\d+[\s_-]*\d*|text[\s_-]*\d+|select[\s_-]*\d+|untitled|control[\s_-]*\d+|checkbox[\s_-]*\d*|radio[\s_-]*\d*)$/i;
+  /^(?:select2[\s_-].*|.*[\s_-]container$|.*[\s_-]wrapper$|.*[\s_-]dropdown$|file[\s_-]*\d+(?:[\s_-]*\d+)*|field[\s_-]*\d+(?:[\s_-]*\d+)*|input[\s_-]*\d*(?:[\s_-]*\d+)*|q[\s_-]*\d+|question[\s_-]*\d+|entry[\s._-]*\d+|rec[\s_-]*form[\s_-]*\d+|\d+(?:[\s_-]+\d+)*|text[\s_-]*\d+|select[\s_-]*\d+|untitled|control[\s_-]*\d+|checkbox[\s_-]*\d*|radio[\s_-]*\d*|[a-f0-9]{16,})$/i;
+
+function isGeneratedIdLabel(raw: string): boolean {
+  const cleaned = stripTrailingMarkers(raw);
+  if (!cleaned) return true;
+  if (/^select2[\s_-]/i.test(cleaned)) return true;
+  if (/\b(?:container|wrapper|rendered|results|selection|listbox|dropdown)\b/i.test(cleaned) && /\d/.test(cleaned)) return true;
+  if (TECHNICAL_ID_RE.test(cleaned)) return true;
+  if (PLACEHOLDER_OPTION_RE.test(cleaned)) return true;
+  return false;
+}
 
 const TEXT_PROMPT_CUE_RE =
   /^(?:full\s+name|first\s+name|last\s+name|your\s+name|email(?:\s+address)?|phone(?:\s+number)?|mobile(?:\s+number)?|current\s+location|address|city|country|linked\s*-?\s*in(?:\s+url|\s+profile)?|git\s*-?\s*hub(?:\s+url|\s+profile)?|portfolio(?:\s+url|\s+website)?|expected\s+(?:salary|ctc|compensation|lpa)|current\s+(?:salary|ctc|compensation|lpa)|notice\s+period|expected\s+graduation(?:\s+year)?|graduation\s+year|cgpa|gpa|university|college|institution|degree|skills?|work\s+authori[sz]ation|visa\s+sponsorship|willing\s+to\s+relocate|earliest\s+start\s+date|availability|cover\s+letter|resume|upload\s+(?:your\s+)?(?:resume|cv|cover\s+letter)|tell\s+us\s+(?:about|more)|describe\s+your|explain\s+(?:your|how|why)|share\s+(?:your|a\s+link)|why\s+(?:do\s+you|should\s+we|are\s+you|this)|what\s+(?:is|are|makes|projects?|motivates?)|how\s+many\s+years|are\s+you\s+(?:available|authorized|eligible|willing|legally))/i;
@@ -92,7 +112,7 @@ function isUsableLabel(text: string): boolean {
   const cleaned = stripTrailingMarkers(text);
   if (!cleaned || cleaned.length < 2 || cleaned.length > 220) return false;
   if (NON_LABEL_UI_RE.test(cleaned)) return false;
-  if (TECHNICAL_ID_RE.test(cleaned)) return false;
+  if (isGeneratedIdLabel(cleaned)) return false;
   if (/^\d+$/.test(cleaned)) return false;
   return true;
 }
@@ -228,6 +248,9 @@ function isExcludedUiControl(el: Element): boolean {
     }
   }
   if (el.closest('[data-applypilot-indicator]')) return true;
+  // Never emit Select2 visual mirror/search elements as standalone controls.
+  if (el.closest('.select2-container, .select2-dropdown, .select2-search')) return true;
+  if (/^select2-.*-container$/i.test(el.id || '')) return true;
   if (isInternalWidgetControl(el)) return true;
   return false;
 }
@@ -509,7 +532,8 @@ function structuralLabelCandidates(el: Element, doc: Document): {
   }
   const rawAttr = el.getAttribute('name') || el.id || '';
   const humanized = cleanText(rawAttr.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_.\-[\]]+/g, ' '));
-  if (humanized && isUsableLabel(humanized) && !/^rec form/i.test(humanized)) {
+  // Never invent a user-facing question from generated implementation IDs (e.g. select2-1250-container, file-2023).
+  if (humanized && !isGeneratedIdLabel(humanized) && isUsableLabel(humanized) && !/^rec form/i.test(humanized)) {
     candidates.push({
       text: humanized,
       strategy: 'structural-association',
@@ -622,10 +646,18 @@ function detectRequired(el: Element, container: Element | null, labelText: strin
     if (el.required) return 'required';
   }
   if (el.getAttribute('aria-required') === 'true') return 'required';
+  // Only check container-level required markers when the container owns a single logical field/group.
+  // Never let one required field (or a form-wide "Required fields" header) taint optional siblings like Preferred Name or LinkedIn.
   if (container) {
-    if (container.querySelector('.crc-form-mandatory, [aria-label*="Required" i], .vnumgf')) return 'required';
-    if (container.querySelector('[aria-required="true"], input[required], select[required], textarea[required]')) {
-      return 'required';
+    const isSingleFieldContainer =
+      container.matches('.crc-form-row, [role="listitem"], [data-question-id]') ||
+      ownControlCount(container) <= 1 ||
+      (container.tagName === 'FIELDSET' && container.querySelectorAll('input[type="radio"], input[type="checkbox"]').length >= 2 && container.querySelectorAll('input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]), textarea, select').length === 0);
+    if (isSingleFieldContainer) {
+      if (container.querySelector('.crc-form-mandatory, [aria-label*="Required" i], .vnumgf')) return 'required';
+      if (container.querySelector('[aria-required="true"], input[required], select[required], textarea[required]')) {
+        return 'required';
+      }
     }
   }
   if (
@@ -784,9 +816,16 @@ function answerStateForControl(el: Element, targets: Element[], adapter?: Widget
     return el.value.trim() ? { state: 'has-value', currentValue: el.value } : { state: 'empty' };
   }
   if (el instanceof HTMLSelectElement) {
+    if (el.multiple) {
+      const vals = Array.from(el.selectedOptions)
+        .filter(o => o.value.trim().length > 0 && !o.disabled && !PLACEHOLDER_OPTION_RE.test(cleanText(o.textContent)))
+        .map(o => cleanText(o.textContent || o.value, 80));
+      return vals.length ? { state: 'has-value', currentValue: vals.join(', ') } : { state: 'empty' };
+    }
     const opt = el.selectedOptions[0];
-    const ok = !!opt && opt.value.trim().length > 0 && !opt.disabled && !/^(select|choose|please select)(\b|$)/i.test(opt.textContent?.trim() || '');
-    return ok ? { state: 'has-value', currentValue: opt.textContent?.trim() || opt.value } : { state: 'empty' };
+    const txt = cleanText(opt?.textContent || opt?.value);
+    const ok = !!opt && opt.value.trim().length > 0 && !opt.disabled && !PLACEHOLDER_OPTION_RE.test(txt);
+    return ok ? { state: 'has-value', currentValue: txt } : { state: 'empty' };
   }
   if (adapter === 'aria-radiogroup') {
     const c = targets.find(r => r.getAttribute('aria-checked') === 'true');
@@ -808,6 +847,16 @@ function answerStateForControl(el: Element, targets: Element[], adapter?: Widget
     return txt && !/^(choose|select|select one\.{0,3})$/i.test(txt)
       ? { state: 'has-value', currentValue: txt }
       : { state: 'empty' };
+  }
+  if (adapter === 'generic-combobox') {
+    const raw = el instanceof HTMLInputElement ? el.value : cleanText(el.textContent);
+    return raw && !PLACEHOLDER_OPTION_RE.test(raw)
+      ? { state: 'has-value', currentValue: raw }
+      : { state: 'empty' };
+  }
+  if (adapter === 'contenteditable' && el instanceof HTMLElement && el.isContentEditable) {
+    const raw = cleanText(el.textContent);
+    return raw ? { state: 'has-value', currentValue: raw } : { state: 'empty' };
   }
   return { state: 'unknown' };
 }
@@ -972,6 +1021,8 @@ export interface UniversalExtractOptions {
   frameId?: number;
   scanMode?: 'full' | 'incremental';
   incrementalRescans?: number;
+  preferredRegionId?: string;
+  checkSubmission?: boolean;
 }
 
 /**
@@ -991,10 +1042,21 @@ export function extractUniversalDocument(
 
   clearUniversalLocators();
   const { roots, shadowRootsTraversed, inaccessibleComponents } = walkDocumentRoots(doc);
+  const { activeRegion, regions, activeElement: activeRegionEl } = discoverApplicationRegions(
+    doc,
+    win,
+    roots,
+    opts.preferredRegionId
+  );
+  const isInActiveRegion = (el: Element): boolean => {
+    if (!activeRegionEl) return true;
+    return activeRegionEl.contains(el);
+  };
   const strategiesUsed = new Set<ExtractionStrategy>();
   const limitations: string[] = [];
   let duplicatesMerged = 0;
   let sensitiveControlsExcluded = 0;
+  const sensitiveMeta: Array<{ label: string; kind: 'password' | 'verification' }> = [];
   let nativeControlsDiscovered = 0;
   let customControlsDiscovered = 0;
 
@@ -1114,6 +1176,7 @@ export function extractUniversalDocument(
         sensitiveControlsExcluded++;
         continue;
       }
+      if (!isInActiveRegion(w.element)) continue;
       const exp = explicitLabelCandidates(w.element, doc);
       const str = structuralLabelCandidates(w.element, doc);
       const sp = spatialLabelCandidates(w.element, win);
@@ -1128,7 +1191,7 @@ export function extractUniversalDocument(
       customControlsDiscovered++;
       duplicatesMerged += cons.duplicatesMerged;
 
-      const options = (w.options || []).slice(0, MAX_OPTIONS);
+      const options = (w.options || []).filter(o => !PLACEHOLDER_OPTION_RE.test(o)).slice(0, MAX_OPTIONS);
       const qType = inferQuestionType(w.tag, w.type, w.role, options, w.adapter, false);
       const instructions = exp.instructions || str.instructions;
       const req = detectRequired(w.element, w.element.closest('[role="listitem"], .crc-form-row, fieldset'), cons.rawText || w.label, instructions);
@@ -1148,6 +1211,7 @@ export function extractUniversalDocument(
         autocomplete: '',
         placeholder: '',
         required: req === 'required',
+        multiple: w.multiple,
         options,
         currentValue: ans.currentValue,
         existingValue: ans.state === 'has-value',
@@ -1163,11 +1227,13 @@ export function extractUniversalDocument(
         {
           id: `${documentId}:${key}`,
           order: rawRecords.length,
-          originalText: cons.text || w.label || 'Untitled question',
+          originalText: cons.text || w.label || 'Unlabeled field',
           normalizedText: normalizeQuestionText(cons.text || w.label),
           questionType: qType,
           options,
           required: req,
+          multiple: w.multiple,
+          isConsent: detected.canonical === 'consent' || undefined,
           instructions,
           sectionContext: extractSectionContext(w.element),
           validation: {},
@@ -1276,12 +1342,21 @@ export function extractUniversalDocument(
       if (isExcludedUiControl(el)) continue;
       if (isSensitiveControl(el)) {
         sensitiveControlsExcluded++;
+        if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'password' && isRenderedVisible(el, win)) {
+          const lbl = cleanText(explicitLabelCandidates(el, doc).candidates[0]?.text || 'Password', 80);
+          sensitiveMeta.push({ label: isGeneratedIdLabel(lbl) ? 'Password' : stripTrailingMarkers(lbl), kind: 'password' });
+        } else if (el.closest('rec-captcha-component, .g-recaptcha, .h-captcha, .cf-turnstile') && isRenderedVisible(el, win)) {
+          if (!sensitiveMeta.some(m => m.kind === 'verification')) {
+            sensitiveMeta.push({ label: 'Verification check', kind: 'verification' });
+          }
+        }
         continue;
       }
       if (el instanceof HTMLInputElement && el.disabled) continue;
       if (el instanceof HTMLTextAreaElement && el.disabled) continue;
       if (el instanceof HTMLSelectElement && el.disabled) continue;
       if (!isRenderedVisible(el, win)) continue;
+      if (!isInActiveRegion(el)) continue;
 
       const isNative = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement;
       if (isNative) nativeControlsDiscovered++;
@@ -1333,6 +1408,15 @@ export function extractUniversalDocument(
       let adapter: WidgetAdapter | undefined;
       if (el instanceof HTMLInputElement && el.closest('lyte-autocomplete')) adapter = 'zoho-autocomplete';
       else if (el instanceof HTMLInputElement && el.closest('rec-skills-component, skills-tag')) adapter = 'zoho-skills';
+      else if (
+        role === 'combobox' &&
+        !el.closest('.select2-container, lyte-dropdown') &&
+        (el.hasAttribute('aria-controls') || el.hasAttribute('aria-owns'))
+      ) {
+        adapter = 'generic-combobox';
+      } else if (isCE) {
+        adapter = 'contenteditable';
+      }
 
       const isCustomUnadapted = !adapter && !isNative && (!!role || isCE);
       const exp = explicitLabelCandidates(el, doc);
@@ -1349,11 +1433,12 @@ export function extractUniversalDocument(
       const options =
         el instanceof HTMLSelectElement
           ? Array.from(el.options)
-              .filter(o => !o.disabled)
+              .filter(o => !o.disabled && o.value.trim() !== '')
               .map(o => cleanText(o.textContent || o.value, 120))
-              .filter(Boolean)
+              .filter(t => t && !PLACEHOLDER_OPTION_RE.test(t))
               .slice(0, MAX_OPTIONS)
           : [];
+      const isMultiple = el instanceof HTMLSelectElement ? el.multiple : false;
       const instructions = exp.instructions || str.instructions;
       const req = detectRequired(el, el.closest('.crc-form-row, .form-group, [role="listitem"], fieldset'), cons.rawText, instructions);
       const qType = inferQuestionType(tag, type, role, options, adapter, isCE);
@@ -1373,6 +1458,7 @@ export function extractUniversalDocument(
         autocomplete: el.getAttribute('autocomplete') || '',
         placeholder: el.getAttribute('placeholder') || '',
         required: req === 'required',
+        multiple: isMultiple || undefined,
         accept: el instanceof HTMLInputElement && type === 'file' ? el.accept || undefined : undefined,
         maxLength: (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0 ? el.maxLength : undefined,
         options: options.length ? options : undefined,
@@ -1390,11 +1476,13 @@ export function extractUniversalDocument(
         {
           id: `${documentId}:${key}`,
           order: rawRecords.length,
-          originalText: cons.text || 'Unresolved field',
+          originalText: cons.text || 'Unlabeled field',
           normalizedText: normalizeQuestionText(cons.text),
           questionType: qType,
           options,
           required: req,
+          multiple: isMultiple || undefined,
+          isConsent: detected.canonical === 'consent' || undefined,
           instructions,
           sectionContext: extractSectionContext(el),
           validation: extractValidation(el),
@@ -1741,6 +1829,29 @@ export function extractUniversalDocument(
     lastScanMode: opts.scanMode ?? 'full'
   };
 
+  const actions = discoverApplicationActions(
+    doc,
+    win,
+    roots,
+    activeRegionEl,
+    activeRegion.id,
+    frameId,
+    documentId,
+    stableKey
+  );
+  const validationIssues = detectValidationIssues(
+    doc,
+    win,
+    activeRegionEl,
+    questions,
+    elementLocators
+  );
+  const submissionOutcome = detectSubmissionOutcome(
+    doc,
+    win,
+    !!opts.checkSubmission
+  );
+
   const optionalJob = extractJobContext(doc, questions.length > 0, frameUrl);
   return {
     sessionId,
@@ -1750,7 +1861,13 @@ export function extractUniversalDocument(
     extractedAt: new Date().toISOString(),
     questions,
     textCandidates,
+    sensitiveMeta,
     detectedFields,
+    activeRegion,
+    regions,
+    actions,
+    validationIssues,
+    submissionOutcome,
     diagnostics,
     optionalContext: {
       portalLabel: optionalJob.portalLabel,

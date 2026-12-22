@@ -45,6 +45,63 @@ export type AutofillCompatibility =
   | 'unsupported'
   | 'no-control';
 
+export interface ApplicationRegionInfo {
+  id: string;
+  label: string;
+  kind: 'dialog' | 'form' | 'main' | 'document';
+  controlCount: number;
+  isActive: boolean;
+}
+
+export type ActionCategory =
+  | 'next'
+  | 'continue'
+  | 'review'
+  | 'back'
+  | 'submit'
+  | 'save'
+  | 'ambiguous';
+
+export interface ApplicationAction {
+  id: string;
+  key: string;
+  label: string;
+  category: ActionCategory;
+  regionId: string;
+  frameId: number;
+  documentId: string;
+  enabled: boolean;
+  disabledReason?: string;
+  evidence: string[];
+  isFinalSubmission: boolean;
+  isNavigation: boolean;
+}
+
+export interface ValidationIssue {
+  id: string;
+  fieldKey?: string;
+  questionLabel?: string;
+  message: string;
+  source: 'native' | 'aria' | 'dom-alert' | 'nearby-text';
+}
+
+export interface SubmissionOutcome {
+  status: 'verified' | 'unconfirmed' | 'none';
+  evidence: string[];
+  referenceNumber?: string;
+  message?: string;
+}
+
+export interface ApplicationHistoryEntry {
+  id: string;
+  title: string;
+  company: string;
+  origin: string;
+  submittedAt: string;
+  referenceNumber?: string;
+  status: 'verified' | 'unconfirmed';
+}
+
 export interface QuestionValidation {
   pattern?: string;
   min?: string;
@@ -81,6 +138,8 @@ export interface UniversalQuestion {
   questionType: QuestionType;
   options: string[];
   required: RequiredStatus;
+  multiple?: boolean;
+  isConsent?: boolean;
   instructions: string;
   sectionContext: string;
   validation: QuestionValidation;
@@ -136,8 +195,20 @@ export interface UniversalExtractionResult {
   questions: UniversalQuestion[];
   /** Strategy E candidates without detected controls, kept strictly separate from confident questions. */
   textCandidates: UniversalQuestion[];
+  /** Safe metadata for sensitive controls (values are never read). */
+  sensitiveMeta?: Array<{ label: string; kind: 'password' | 'verification' }>;
   /** Optional interpreted fields compatible with existing matching & autofill pipeline. */
   detectedFields: DetectedField[];
+  /** Active application region detected via general frontend evidence. */
+  activeRegion?: ApplicationRegionInfo;
+  /** All competing interactive application regions when multiple exist. */
+  regions?: ApplicationRegionInfo[];
+  /** Semantically classified application navigation/submission actions. */
+  actions?: ApplicationAction[];
+  /** Visible validation errors mapped to questions where possible. */
+  validationIssues?: ValidationIssue[];
+  /** Conservative evidence-based submission verification result. */
+  submissionOutcome?: SubmissionOutcome;
   diagnostics: ExtractionDiagnostics;
   optionalContext?: {
     portalLabel: string;

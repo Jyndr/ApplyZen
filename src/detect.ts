@@ -117,6 +117,9 @@ function hasExistingValue(el: Element): boolean {
   }
   if (el instanceof HTMLTextAreaElement) return el.value.trim().length > 0;
   if (el instanceof HTMLSelectElement) {
+    if (el.multiple) {
+      return Array.from(el.selectedOptions).some(o => o.value.trim().length > 0 && !o.disabled);
+    }
     const selected = el.selectedOptions[0];
     return !!selected && selected.value.trim().length > 0 && !selected.disabled && !/^(select|choose|please select)(\b|$)/i.test(selected.textContent?.trim()||'');
   }
@@ -126,6 +129,13 @@ function hasExistingValue(el: Element): boolean {
     const sel = el.querySelector('[role="option"][aria-selected="true"]');
     const txt = cleanLabel(sel?.getAttribute('aria-label') || sel?.textContent);
     return !!txt && !/^(choose|select|select one\.{0,3})$/i.test(txt);
+  }
+  if (el.getAttribute('role') === 'combobox') {
+    const txt = cleanLabel(el instanceof HTMLInputElement ? el.value : el.textContent);
+    return !!txt && !/^(choose|select|select one\.{0,3}|select an? option|choose an? option)$/i.test(txt);
+  }
+  if (el instanceof HTMLElement && el.isContentEditable) {
+    return cleanLabel(el.textContent).length > 0;
   }
   if (el.tagName.toLowerCase() === 'lyte-dropdown') {
     const txt = cleanLabel(el.querySelector('lyte-drop-button')?.textContent);
@@ -385,7 +395,9 @@ export async function applyFill(
 
     const first = els[0];
     const adapter = resolveAdapter(item.key, item.widgetAdapter);
-    if (!first.isConnected || !isVisible(first, doc.defaultView || window) || first.matches(':disabled,[readonly],[aria-disabled="true"]')) {
+    const select2Visual = adapter === 'select2' ? els.find(e => e.classList?.contains('select2-container')) : undefined;
+    const visCheckTarget = select2Visual || first;
+    if (!first.isConnected || !isVisible(visCheckTarget, doc.defaultView || window) || first.matches(':disabled,[readonly],[aria-disabled="true"]')) {
       results.push({ key: item.key, ok: false, reason: 'Field changed, hidden or read-only — rescan' });
       continue;
     }
@@ -407,7 +419,8 @@ export async function applyFill(
       formIndex: 0
     });
     if (live.status === 'ignored') { results.push({ key: item.key, ok: false, reason: 'Excluded sensitive field' }); continue; }
-    if (hasExistingValue(first)) { results.push({ key: item.key, ok: false, reason: 'Already filled' }); continue; }
+    if (live.canonical === 'consent') { results.push({ key: item.key, ok: false, reason: 'Review and accept directly on the website' }); continue; }
+    if (hasExistingValue(first) && !(adapter === 'select2' && first instanceof HTMLSelectElement && first.multiple)) { results.push({ key: item.key, ok: false, reason: 'Already filled' }); continue; }
     // Defense-in-depth: never fill password or hidden inputs, and never overwrite existing values.
     if (first instanceof HTMLInputElement && (first.type === 'password' || first.type === 'hidden')) {
       results.push({ key: item.key, ok: false, reason: 'Excluded sensitive field' });
@@ -472,6 +485,26 @@ export async function applyFill(
       }
 
       if (first instanceof HTMLSelectElement) {
+        if (first.multiple) {
+          const wanted = new Set(item.value.split(/[,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean));
+          let added = false;
+          for (const o of Array.from(first.options)) {
+            if (o.disabled || !o.value.trim()) continue;
+            if (wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase())) {
+              if (!o.selected) {
+                o.selected = true;
+                added = true;
+              }
+            }
+          }
+          if (added) {
+            first.dispatchEvent(new Event('input', { bubbles: true }));
+            first.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+          const ok = Array.from(first.selectedOptions).some(o => wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase()));
+          results.push({ key: item.key, ok, reason: ok ? undefined : 'Matching options not found' });
+          continue;
+        }
         if (hasExistingValue(first)) {
           results.push({ key: item.key, ok: false, reason: 'Already filled' });
           continue;
@@ -514,7 +547,7 @@ export async function applyFill(
     if(adapter){accepted&&=hasExistingValue(el!);}
     else if(el instanceof HTMLInputElement){if(el.type==='checkbox')accepted&&=el.checked===(item.value==='true');else if(el.type==='radio')accepted&&=!!els?.some(r=>r instanceof HTMLInputElement&&r.checked&&(labelFromElement(r,doc).label.toLowerCase()===(item.matchedOption||item.value).toLowerCase()||r.value===(item.matchedOption||item.value)));else if(el.type==='file')accepted&&=el.files?.[0]?.name===item.file?.name;else accepted&&=el.value===item.value&&el.validity.valid;}
     else if(el instanceof HTMLTextAreaElement)accepted&&=el.value===item.value&&el.validity.valid;
-    else if(el instanceof HTMLSelectElement)accepted&&=el.selectedOptions[0]?.textContent?.trim().toLowerCase()===(item.matchedOption||item.value).toLowerCase();
+    else if(el instanceof HTMLSelectElement)accepted&&=el.multiple?Array.from(el.selectedOptions).some(o=>o.value.trim().length>0):el.selectedOptions[0]?.textContent?.trim().toLowerCase()===(item.matchedOption||item.value).toLowerCase();
     if(!accepted){result.ok=false;result.reason='Page rejected or replaced the value — review manually';}
   }
   return results;

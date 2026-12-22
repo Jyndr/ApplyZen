@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ApplyPilot",
-  "version": "0.2.0",
+  "version": "0.4.0",
   "description": "Local candidate knowledge, document imports, and user-initiated universal form question extraction.",
   "permissions": ["storage", "sidePanel", "activeTab", "scripting"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],

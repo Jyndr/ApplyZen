@@ -7,22 +7,39 @@ import {reportSchema,emptyState,projectPrompt,type Source} from './model';
 import {extract} from './extract';
 import {load,save,clear,storageBytes} from './storage';
 import {mountScanner} from './scanner-ui';
+import type {ApplicationHistoryEntry} from './universal-schema';
+
+const urlParams=new URLSearchParams(location.search);
+const isExpandedView=urlParams.get('view')==='full';
+const paramTabIdRaw=urlParams.get('tabId');
+const paramTabId=paramTabIdRaw&&/^\d+$/.test(paramTabIdRaw)?Number(paramTabIdRaw):undefined;
+const initialViewParam=urlParams.get('panel');
+
+// Lucide-style consistent outline icons (24x24, stroke 2)
+const ICON_USER=`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>`;
+const ICON_MAXIMIZE=`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+const ICON_MINIMIZE=`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+const ICON_COLLAPSE=`<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>`;
+
 const app=document.querySelector<HTMLElement>('#app')!;
 app.innerHTML=`
-<header class="app-header">
+<header class="app-header compact-header">
   <div class="brand">
     <span class="brand-mark" aria-hidden="true">
-      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/></svg>
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/></svg>
     </span>
     <span class="brand-name">ApplyPilot</span>
   </div>
-  <button id="open-full-view" class="btn-ghost btn-sm" type="button" title="Open in full tab">Full view ↗</button>
+  <div class="header-actions" role="toolbar" aria-label="ApplyPilot controls">
+    <button id="open-profile-btn" class="icon-btn" type="button" title="Profile" aria-label="Profile">${ICON_USER}</button>
+    <button id="expand-workspace-btn" class="icon-btn" type="button" title="${isExpandedView?'Restore side panel':'Expand workspace'}" aria-label="${isExpandedView?'Restore side panel':'Expand workspace'}">${isExpandedView?ICON_MINIMIZE:ICON_MAXIMIZE}</button>
+    <button id="collapse-panel-btn" class="icon-btn" type="button" title="${isExpandedView?'Close tab':'Collapse side panel'}" aria-label="${isExpandedView?'Close tab':'Collapse side panel'}">${ICON_COLLAPSE}</button>
+  </div>
 </header>
+<div id="profile-back-bar" class="profile-back-bar" hidden>
+  <button id="back-to-app-btn" class="btn-ghost btn-sm" type="button">← Back to application</button>
+</div>
 <p id="status" role="status"></p>
-<nav class="tabs" aria-label="Workspace navigation">
-  <button id="detect-step" type="button">This application</button>
-  <button id="profile-step" type="button">Profile</button>
-</nav>
 <nav id="profile-subnav" class="subtabs" aria-label="Profile sections" hidden>
   <button id="profile-details-step" type="button">Details</button>
   <button id="preferences-step" type="button">Preferences</button>
@@ -51,7 +68,7 @@ app.innerHTML=`
   </div>
   <p class="privacy-line">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    <span>Processed locally · No AI requests or website access. Local data is not encrypted.</span>
+    <span>Processed locally · No AI requests or background scanning. Local data is not encrypted.</span>
   </p>
   <div id="documents"></div>
 </section>
@@ -99,9 +116,25 @@ app.innerHTML=`
     <div id="projects"></div>
   </div>
 </section>
-<section id="detect-section" class="card af-card" hidden>
+<section id="detect-section" class="card af-card app-workspace" hidden>
   <div id="scanner-root"></div>
 </section>
+<details id="settings-tools">
+  <summary>Settings & advanced</summary>
+  <div class="settings-body">
+    <label class="settings-toggle"><input id="setting-autofill" type="checkbox" checked><span>Auto-fill verified fields after activation</span></label>
+    <p class="helper-text" style="margin:2px 0 10px">Existing values, passwords, legal consent checkboxes, and uncertain answers are never filled automatically.</p>
+    <label class="settings-toggle"><input id="setting-devmode" type="checkbox"><span>Developer mode (show extraction diagnostics)</span></label>
+    <div id="advanced-memory-wrap" class="settings-memory">
+      <p class="helper-text" style="margin:10px 0 6px"><strong>Saved answer memory</strong> — manage scoped answers saved across applications.</p>
+      <div id="advanced-memory-list"></div>
+    </div>
+    <div id="advanced-history-wrap" class="settings-memory">
+      <p class="helper-text" style="margin:10px 0 6px"><strong>Submitted application history</strong> — locally verified completions only.</p>
+      <div id="advanced-history-list"></div>
+    </div>
+  </div>
+</details>
 <details id="data-tools">
   <summary>Data & privacy</summary>
   <p id="storage-info" class="helper-text"></p>
@@ -110,37 +143,45 @@ app.innerHTML=`
     <button id="delete" class="danger btn-sm" type="button">Delete all data</button>
   </div>
 </details>`;
+
+if(isExpandedView)app.classList.add('is-expanded');
+
 let state=await load();
 if(!state.onboardingStarted&&(state.documents.length||state.knowledge?.name||state.knowledge?.email))state.onboardingStarted=true;
 let pending:Source|undefined;let pendingFile:File|undefined;let processing=false;let saving=false;let readProfile:ReturnType<typeof editor>;
+let currentStep='detect';
 const $=<T extends HTMLElement>(id:string)=>document.getElementById(id) as T;
 const value=(id:string)=>$<HTMLInputElement>(id).value;
 const status=(s:string)=>{$('status').textContent=s;};
 function action(id:string,fn:()=>Promise<void>|void){$(id).addEventListener('click',()=>{Promise.resolve().then(()=>{if(processing)throw Error('Wait for extraction to finish.');if(saving)throw Error('Wait for saving to finish.');return fn();}).catch(e=>status(e.message||String(e)));});}
+
 function show(step:string){
+ currentStep=step;
  const inProfile=step!=='detect';
  for(const id of ['upload','profile','preferences','knowledge','detect']){
   $(id+'-section').hidden=id!==step;
  }
- const detectTab=$('detect-step'),profileTab=$('profile-step');
- if(step==='detect')detectTab.setAttribute('aria-current','page');else detectTab.removeAttribute('aria-current');
- if(inProfile)profileTab.setAttribute('aria-current','page');else profileTab.removeAttribute('aria-current');
+ const profileBtn=$('open-profile-btn');
+ if(inProfile&&state.onboardingStarted)profileBtn.setAttribute('aria-pressed','true');
+ else profileBtn.setAttribute('aria-pressed','false');
  const subMap:Record<string,string>={profile:'profile-details-step',preferences:'preferences-step',upload:'upload-step',knowledge:'knowledge-step'};
  for(const [s,btnId] of Object.entries(subMap)){
   const b=$(btnId);
   if(s===step)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  }
- $('profile-subnav').hidden=!state.onboardingStarted||step==='detect';
- $('data-tools').hidden=!state.onboardingStarted||step==='detect';
+ $('profile-back-bar').hidden=!state.onboardingStarted||!inProfile;
+ $('profile-subnav').hidden=!state.onboardingStarted||!inProfile;
+ $('settings-tools').hidden=!state.onboardingStarted||!inProfile;
+ $('data-tools').hidden=!state.onboardingStarted||!inProfile;
  app.classList.toggle('is-onboarding',!state.onboardingStarted&&(step==='upload'||step==='profile'));
 }
+
 function render(draft=state.knowledge||blankKnowledge()){
  const form=$<HTMLFormElement>('profile');const quick=!!pending||!state.onboardingStarted;
  readProfile=editor(form,draft,quick);
  const heading=$('profile-section').querySelector('h2')!;const desc=$('profile-section').querySelector('p')!;
  heading.textContent=quick?'Quick profile review':'Your profile';
  desc.textContent=quick?'Check your contact details and finish. Extracted details stay unreviewed until you choose to review them.':'Scroll through your details below. Open any section to edit or review.';
- document.querySelector<HTMLElement>('.tabs')!.hidden=!state.onboardingStarted;
  const uploadHeading=$('upload-section').querySelector('h1')!;
  uploadHeading.textContent=state.onboardingStarted?'Resumes & sources':'Start with your resume';
  $('skip-resume').parentElement!.hidden=!!state.onboardingStarted;
@@ -180,6 +221,7 @@ function render(draft=state.knowledge||blankKnowledge()){
  }
  void storageBytes().then(bytes=>{if(bytes!==null)$('storage-info').textContent=`Local storage used: ${(bytes/1024).toFixed(1)} KB`;});
 }
+
 async function persistProfile(advance:boolean){
  if(processing)throw Error('Wait for extraction to finish.');
  if(saving)throw Error('Wait for saving to finish.');
@@ -207,9 +249,10 @@ async function persistProfile(advance:boolean){
   status('Profile saved locally. You can edit it at any time.');
  }finally{saving=false;}
 }
+
 $('profile').addEventListener('submit',e=>{e.preventDefault();void persistProfile(true).catch(e=>status(String(e)));});
 $('preferences').addEventListener('submit',e=>{e.preventDefault();void persistProfile(false).then(()=>{show('knowledge');status('Preferences saved locally.');}).catch(e=>status(String(e)));});
-for(const step of ['upload','profile','preferences','knowledge','detect'])action(step+'-step',()=>{if(processing)return;if(pending&&step!=='profile'&&step!=='upload'){show('profile');status('Approve and save the reviewed profile before continuing.');return;}show(step);});
+for(const step of ['upload','preferences','knowledge'])action(step+'-step',()=>{if(processing)return;if(pending&&step!=='upload'){show('profile');status('Approve and save the reviewed profile before continuing.');return;}show(step);});
 action('profile-details-step',()=>{if(processing)return;show('profile');});
 action('skip-resume',()=>{if(!processing)show('profile');});
 action('skip-preferences',()=>show('knowledge'));
@@ -217,6 +260,7 @@ action('save-notes',async()=>{const next={...state,additionalNotes:value('additi
 const dropzone=$('dropzone');
 for(const evt of ['dragenter','dragover'])dropzone.addEventListener(evt,e=>{e.preventDefault();dropzone.classList.add('is-dragging');});
 for(const evt of ['dragleave','drop'])dropzone.addEventListener(evt,()=>{dropzone.classList.remove('is-dragging');});
+
 async function importFile(file:File){
  const input=$<HTMLInputElement>('document');
  if(processing||saving){status('Wait for the current operation to finish before importing another resume.');input.value='';return;}
@@ -239,6 +283,7 @@ async function importFile(file:File){
  }catch(e){status('Import failed: '+String(e));}
  finally{processing=false;input.disabled=false;input.value='';$('processing').hidden=true;}
 }
+
 $('document').addEventListener('change',()=>{const file=$<HTMLInputElement>('document').files?.[0];if(file)void importFile(file);});
 action('prompt',()=>{$<HTMLTextAreaElement>('prompt-output').value=projectPrompt(value('repository'),value('context'));});
 action('copy',async()=>{await navigator.clipboard.writeText(value('prompt-output'));status('Prompt copied.');});
@@ -246,11 +291,98 @@ action('approve-project',async()=>{const report=reportSchema.parse(JSON.parse(va
 action('export',async()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({...state,approvedAnswers:await (await import('./answers')).approvedAnswers()},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='applypilot-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
 action('delete',async()=>{if(!confirm('Permanently delete all ApplyPilot data in this browser?'))return;await clearOriginals();await clear();state=emptyState();pending=undefined;pendingFile=undefined;$('review').replaceChildren();for(const id of ['report','context','repository','prompt-output'])$<HTMLInputElement>(id).value='';render();show('upload');status('All local candidate data deleted. Exported files are unaffected.');});
 $<HTMLTextAreaElement>('report').value=JSON.stringify({title:'',repository:'https://github.com/',overview:'',functionality:[],technologies:[],architecture:'',implementation:'',decisions:[],challenges:[],security:'',performance:'',testing:'',limitations:[],personalContributions:[],sources:[{path:'README.md',claim:''}]},null,2);
+
+const shouldAutoActivate=state.onboardingStarted&&initialViewParam!=='profile';
 const scanner=mountScanner($('scanner-root'),{
  getKnowledge:()=>readProfile?readProfile():(state.knowledge||blankKnowledge()),
- getLatestDocument:()=>state.documents.at(-1)
+ getLatestDocument:()=>state.documents.at(-1),
+ targetTabId:paramTabId,
+ autoActivate:shouldAutoActivate,
+ isExpandedView
 },status);
-action('open-full-view',()=>{void chrome.runtime.openOptionsPage();});
+
+// Header icon controls (exact order: Profile, Expand/Restore, Collapse)
+action('open-profile-btn',()=>{
+ if(processing)return;
+ if(currentStep==='detect')show('profile');
+ else show('detect');
+});
+action('back-to-app-btn',()=>{
+ if(processing)return;
+ if(pending){show('profile');status('Save the reviewed profile before returning to the application.');return;}
+ show('detect');
+});
+action('expand-workspace-btn',async()=>{
+ const tabId=scanner.getTargetTabId();
+ if(isExpandedView){
+  if(tabId!==undefined&&chrome.sidePanel?.open){
+   try{await chrome.sidePanel.open({tabId});window.close();return;}catch{/* fallback below */}
+  }
+  status('Open the ApplyPilot toolbar icon on the application tab to restore the side panel.');
+  return;
+ }
+ const url=chrome.runtime.getURL(`index.html?view=full${tabId!==undefined?'&tabId='+tabId:''}`);
+ await chrome.tabs.create({url});
+});
+action('collapse-panel-btn',async()=>{
+ await scanner.suspendForCollapse();
+ try{
+  window.close();
+ }catch{
+  status('Use the browser side panel close button to hide ApplyPilot.');
+ }
+});
+
+async function initSettings(){
+ const saved=(await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {autoFillEnabled?:boolean;developerMode?:boolean}|undefined;
+ const autoBox=$<HTMLInputElement>('setting-autofill');
+ const devBox=$<HTMLInputElement>('setting-devmode');
+ autoBox.checked=saved?.autoFillEnabled??true;
+ devBox.checked=saved?.developerMode??false;
+ const persist=async()=>{
+  await chrome.storage.local.set({applypilotSettings:{autoFillEnabled:autoBox.checked,developerMode:devBox.checked}});
+ };
+ autoBox.onchange=()=>void persist();
+ devBox.onchange=()=>void persist();
+ const list=$('advanced-memory-list');
+ const histList=$('advanced-history-list');
+ const renderMem=async()=>{
+  const all=(await (await import('./answers')).approvedAnswers());
+  const entries=Object.entries(all);
+  list.replaceChildren();
+  if(!entries.length){const p=document.createElement('p');p.className='helper-text';p.textContent='No saved custom answers yet.';list.append(p);}
+  else{
+   for(const [key,ans] of entries){
+    const row=document.createElement('div');row.className='memory-row';
+    const info=document.createElement('div');
+    const q=document.createElement('strong');q.textContent=ans.question;
+    const meta=document.createElement('span');meta.className='helper-text';
+    const scope=ans.memory?.reuseScope||'application';
+    meta.textContent=`${ans.value.slice(0,80)}${ans.value.length>80?'…':''} · ${scope}${ans.memory?.expiresAt?' · review '+ans.memory.expiresAt.slice(0,10):''}`;
+    info.append(q,meta);
+    const rm=document.createElement('button');rm.type='button';rm.className='btn-ghost btn-sm';rm.textContent='Remove';
+    rm.onclick=async()=>{const next={...all};delete next[key];await chrome.storage.local.set({approvedAnswers:next});void renderMem();};
+    row.append(info,rm);list.append(row);
+   }
+  }
+  const hist=((await chrome.storage.local.get('applypilotHistory')).applypilotHistory as ApplicationHistoryEntry[]|undefined)||[];
+  histList.replaceChildren();
+  if(!hist.length){const p=document.createElement('p');p.className='helper-text';p.textContent='No verified submitted applications yet.';histList.append(p);}
+  else{
+   for(const h of hist.slice(0,25)){
+    const row=document.createElement('div');row.className='memory-row';
+    const info=document.createElement('div');
+    const t=document.createElement('strong');t.textContent=h.title+(h.company?' · '+h.company:'');
+    const m=document.createElement('span');m.className='helper-text';
+    m.textContent=`${new Date(h.submittedAt).toLocaleDateString()}${h.referenceNumber?' · Ref '+h.referenceNumber:''}`;
+    info.append(t,m);row.append(info);histList.append(row);
+   }
+  }
+ };
+ $('settings-tools').addEventListener('toggle',()=>{if(($('settings-tools') as HTMLDetailsElement).open)void renderMem();});
+}
+void initSettings();
+
 render();
-const initialDefault=state.onboardingStarted||state.documents.length||state.knowledge?.name||state.knowledge?.email?'profile':'upload';
+const initialDefault=!state.onboardingStarted?'upload':initialViewParam==='profile'?'profile':'detect';
 show(initialDefault);

@@ -11,6 +11,9 @@ export type CanonicalField =
   | 'salutation'
   | 'email'
   | 'phone'
+  | 'phoneCountryCode'
+  | 'phoneExtension'
+  | 'consent'
   | 'location'
   | 'city'
   | 'state'
@@ -49,6 +52,9 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   salutation: 'Salutation',
   email: 'Email',
   phone: 'Phone',
+  phoneCountryCode: 'Country calling code',
+  phoneExtension: 'Phone extension',
+  consent: 'Declaration / Consent',
   location: 'Location',
   city: 'City',
   state: 'State / Province',
@@ -93,6 +99,7 @@ export interface RawFieldDescriptor {
   autocomplete: string;
   placeholder: string;
   required: boolean;
+  multiple?: boolean;
   accept?: string;
   maxLength?: number;
   options?: string[];
@@ -140,6 +147,8 @@ const AUTOCOMPLETE_MAP: Record<string, CanonicalField> = {
   email: 'email',
   tel: 'phone',
   'tel-national': 'phone',
+  'tel-country-code': 'phoneCountryCode',
+  'tel-extension': 'phoneExtension',
   country: 'country',
   'country-name': 'country',
   'address-level1': 'state',
@@ -157,19 +166,22 @@ const CAPTCHA_RE = /\b(?:payment|credit card|debit card|card number|cvv|cvc|bank
 const AMBIGUOUS_LABEL_RE = /^(?:code|other|misc|id|ref|reference|value|field|input|answer|question|dynamic question|select|choose|option|text|info|details?)$/i;
 
 const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: FieldConfidence; label: string }> = [
+  { field: 'consent', pattern: /\b(?:i\s+(?:agree|consent|acknowledge|certify|attest|confirm|declare|understand|have\s+read)|privacy\s+(?:policy|notice|statement)|terms\s+(?:and\s+conditions|of\s+(?:use|service))|data\s+protection|gdpr|legal\s+declaration|acknowledg(?:e|ment)|candidate\s+declaration|background\s+check\s+consent|sms\s+consent|consent\s+to\s+(?:receive|process|the))\b/i, confidence: 'high', label: 'consent/legal declaration' },
   { field: 'linkedin', pattern: /\blinked\s*-?\s*in\b/i, confidence: 'high', label: 'LinkedIn alias' },
   { field: 'github', pattern: /\bgit\s*-?\s*hub\b/i, confidence: 'high', label: 'GitHub alias' },
-  { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|codolio|coding profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
+  { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|atcoder|codolio|coding profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
   { field: 'portfolio', pattern: /\b(?:portfolio|personal website|personal site|website url|homepage|blog url)\b/i, confidence: 'high', label: 'portfolio/website alias' },
   { field: 'photo', pattern: /\b(?:photo|headshot|profile\s+picture|photograph|avatar)\b/i, confidence: 'high', label: 'photo alias' },
   { field: 'coverLetter', pattern: /\bcover\s*letter\b/i, confidence: 'high', label: 'cover letter alias' },
   { field: 'resume', pattern: /\b(?:resume|cv|curriculum vitae|easy apply)\b/i, confidence: 'high', label: 'resume upload alias' },
   { field: 'email', pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?)\b/i, confidence: 'high', label: 'email alias' },
+  { field: 'phoneCountryCode', pattern: /\b(?:country\s*(?:phone|calling|dial(?:ing)?)\s*code|phone\s*country\s*code|dial(?:ing)?\s*code|calling\s*code|isd\s*code|phone\s*code|country\s*code|area\s*code\s*\/?\s*country\s*code)\b/i, confidence: 'high', label: 'country calling code alias' },
+  { field: 'phoneExtension', pattern: /\b(?:phone\s*ext(?:ension)?|ext(?:ension)?)\b/i, confidence: 'high', label: 'phone extension alias' },
   { field: 'phone', pattern: /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
   { field: 'salutation', pattern: /\bsalutation\b/i, confidence: 'high', label: 'salutation alias' },
-  { field: 'firstName', pattern: /\b(?:first\s+name|given\s+name|forename)\b/i, confidence: 'high', label: 'first name alias' },
+  { field: 'firstName', pattern: /^(?!.*\bpreferred\b).*\b(?:first\s+name|given\s+name|forename)\b/i, confidence: 'high', label: 'first name alias' },
   { field: 'lastName', pattern: /\b(?:last\s+name|family\s+name|surname)\b/i, confidence: 'high', label: 'last name alias' },
-  { field: 'fullName', pattern: /\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|^name$)\b/i, confidence: 'high', label: 'full name alias' },
+  { field: 'fullName', pattern: /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|^name$)\b/i, confidence: 'high', label: 'full name alias' },
   { field: 'relocation', pattern: /\b(?:willing\s+to\s+relocate|relocation|open\s+to\s+relocat)\b/i, confidence: 'high', label: 'relocation alias' },
   { field: 'workAuthorization', pattern: /\b(?:work\s+authori[sz]ation|visa\s+sponsorship|require\s+sponsorship|authorized\s+to\s+work|eligible\s+to\s+work)\b/i, confidence: 'high', label: 'work authorization alias' },
   { field: 'noticePeriod', pattern: /\bnotice\s+period\b/i, confidence: 'high', label: 'notice period alias' },
@@ -181,9 +193,10 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
   { field: 'location', pattern: /\b(?:location|where\s+are\s+you\s+based|work\s+mode|remote|on[\s-]?site|hybrid)\b/i, confidence: 'medium', label: 'location alias' },
   { field: 'street', pattern: /\b(?:street(?:\s+address)?|address(?:\s+line)?|residential\s+address|mailing\s+address|current\s+address|^address$)\b/i, confidence: 'medium', label: 'street address alias' },
-  { field:'specialization',pattern:/\b(?:field of study|major(?:\s*\/\s*department)?|department|speciali[sz]ation|branch|stream)\b/i,confidence:'high',label:'field of study'},
-  { field:'experienceSummary',pattern:/\bexperience\s+summary\b/i,confidence:'high',label:'experience summary'},
-  { field:'experience',pattern:/\b(?:work experience|employment history|professional experience)\b/i,confidence:'medium',label:'work history'},
+  { field: 'specialization', pattern: /\b(?:field of study|major(?:\s*\/\s*department)?|department|speciali[sz]ation|branch|stream)\b/i, confidence: 'high', label: 'field of study' },
+  { field: 'experienceSummary', pattern: /\bexperience\s+summary\b/i, confidence: 'high', label: 'experience summary' },
+  { field: 'experience', pattern: /\b(?:work experience|employment history|professional experience)\b/i, confidence: 'medium', label: 'work history' },
+  { field: 'country', pattern: /\bcountry\s+(?:where|of)\s+(?:degree|education|graduation)\b|\bcountry\b/i, confidence: 'medium', label: 'country alias' },
   { field: 'institution', pattern: /\b(?:university|college|school|institute(?:\s*\/\s*school)?|institution|alma\s+mater)\b/i, confidence: 'medium', label: 'institution alias' },
   { field: 'degree', pattern: /\b(?:degree|qualification|program\s+of\s+study)\b/i, confidence: 'medium', label: 'degree alias' },
   { field: 'graduationYear', pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation)\b/i, confidence: 'high', label: 'graduation year alias' },
@@ -247,7 +260,10 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   const defer = (reason: string): DetectedField => ({...raw, status:'ambiguous', confidence:'low', reason});
   if (/\b(reference|referee|emergency contact|manager's|supervisor's)\b/i.test(question))
     return defer('Question concerns another person — needs clarification');
-  if (/\b(describe|explain|discuss|tell us about|experience with|example of|why|how)\b/i.test(question))
+  if (inputType === 'checkbox' && /\b(?:i\s+(?:agree|consent|acknowledge|certify|attest|confirm|declare|understand|have\s+read)|privacy\s+(?:policy|notice|statement)|terms\s+(?:and\s+conditions|of\s+(?:use|service))|gdpr|declaration|consent\s+to)\b/i.test(question)) {
+    return { ...raw, status: 'recognized', canonical: 'consent', confidence: 'high', reason: 'Legal declaration or consent requires direct user action' };
+  }
+  if (/\b(describe|explain|discuss|tell us about|experience with|example of|why|how)\b/i.test(question) && !/\bhow\s+did\s+you\s+hear\b/i.test(question))
     return {...raw,status:'recognized',canonical:'openQuestion',confidence:'medium',reason:'Narrative question — retrieve supporting knowledge'};
   if (/\b(preferred|desired)\b.*\b(location|city|country|work|mode)\b|\bwork mode\b/i.test(question))
     return defer('Job preference — needs clarification');

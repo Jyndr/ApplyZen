@@ -23,6 +23,10 @@ export function editor(parent:HTMLElement,knowledge:Knowledge,quick=false){
  if(!quick){basicsBody.className='section-body field-grid';basics.append(basicsBody);}
  parent.append(basics);
  for(const [key,label,type]of [['name','Full name','text'],['email','Email','email'],['phone','Phone','tel']]as const)field(basicsBody,label,k[key],v=>{k[key]=v;mark(key);},type);
+ if(!quick){
+  field(basicsBody,'First name (optional override)',k.firstName||'',v=>{k.firstName=v;mark('name');},'text');
+  field(basicsBody,'Last name (optional override)',k.lastName||'',v=>{k.lastName=v;mark('name');},'text');
+ }
  function section(title:string){const d=document.createElement('details');const s=document.createElement('summary');s.textContent=title;const body=document.createElement('div');body.className='section-body';d.append(s,body);parent.append(d);return {details:d,body};}
  const loc=section('Location (optional)');
  const locGrid=document.createElement('div');locGrid.className='field-grid';loc.body.append(locGrid);
