@@ -108,3 +108,30 @@ No AI/RAG or automatic submission added. Earlier Phase-1-only notes are historic
 - [x] Scope portfolio review to the matched link; Yes/No presentation and field-specific validation.
 - [x] Northstar next-step and disabled-mode regressions.
 - [ ] Cross-document application identity and real ATS compatibility remain unverified.
+
+## Phase 4 — functional local milestone completed, 2026-12-22
+
+- [x] Persistent scoped approved-answer metadata without deleting legacy answers.
+- [x] Cross-application technical/factual reuse and explicit company/role/project restrictions.
+- [x] Expiry and candidate/source change review gates; stale answers excluded from autofill.
+- [x] Existing panel integration, copy fallback and manual question retrieval.
+- [x] Observable same-URL identity changes revoke continuous consent; execution-time identity check.
+- [x] Labelled local retrieval baseline and Chromium cross-application/race regression.
+- [x] Evidence-bearing Phase 5 handoff contract, without external calls or generated answers.
+
+Phase 5 is ready to begin as a separate authorized implementation. It is not implemented here.
+Real ATS qualification and larger independently labelled retrieval corpora remain ongoing quality
+work; invisible job changes without observable identity signals cannot be inferred safely.
+
+## Universal User-Initiated Form Extraction Engine (v0.2.0) — 2026-12-22
+
+- [x] Minimal MV3 permissions (`activeTab`, `scripting`, `storage`, `sidePanel`, `optional_host_permissions`); removed declarative `content_scripts`, mandatory `host_permissions`, automatic job-portal detection, and auto-injected floating popups.
+- [x] Dormant-by-default `src/content.ts` with explicit `Start Scan`, `Rescan`, `Stop Scan`, dynamic `MutationObserver` cleanup, SPA navigation revocation, and fresh activation after cross-document navigation.
+- [x] Standardized serializable `UniversalQuestion` schema (`src/universal-schema.ts`) decoupled from DOM locators, widget adapters, and autofill compatibility.
+- [x] Multi-strategy extraction (`src/universal-extract.ts`, Strategies A–F): explicit, structural, spatial, grouped (radio/rating/checkbox/matrix/composite-date/toggle-button/repeated blocks), separate text-first fallback, consolidation, open Shadow DOM traversal, and post-label sensitive-field exclusion.
+- [x] Side Panel integration (`src/scanner-ui.ts`) with single-origin permission prompt, ordered questions, options, limits, `Copy`/`Download`, collapsed editors on filled/existing fields, and Developer Diagnostics panel (`#diagnostics-panel`).
+- [x] Automated Playwright E2E suite passing `20/20` (19 Chromium + 1 Brave smoke check) plus `53/53` unit tests.
+- [x] Initial real-world read-only benchmark across **13 live public forms** in both **Brave** (primary) and **Chromium** (secondary) documented in `BENCHMARK.md` (`184/184` rendered controls discovered, `184/185` control precision, `172/185 = 93.0%` clean label precision, `0` unresolved, `46` sensitive excluded, `4.6–14.7 ms` Brave).
+- [ ] Expand real-world benchmark from 13 verified forms toward 50–100 (including live public Google Forms, Microsoft Forms, Typeform, Jotform, and user-driven login-gated checks on Workday/LinkedIn/Wellfound/Internshala/Naukri).
+- [ ] Reduce remaining imperfect label cases (`Attach` vs `Resume/CV` on Greenhouse, top autofill dropzone sidebar bleed on Ashby, split `Custom` pronoun checkbox on Lever, humanized ID fallback on DemoQA, composite `Date` label on RoboForm).
+- [ ] Phase 5 (external AI intelligence layer) remains paused until explicitly authorized.

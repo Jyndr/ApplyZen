@@ -209,7 +209,7 @@ async function persistProfile(advance:boolean){
 }
 $('profile').addEventListener('submit',e=>{e.preventDefault();void persistProfile(true).catch(e=>status(String(e)));});
 $('preferences').addEventListener('submit',e=>{e.preventDefault();void persistProfile(false).then(()=>{show('knowledge');status('Preferences saved locally.');}).catch(e=>status(String(e)));});
-for(const step of ['upload','profile','preferences','knowledge','detect'])action(step+'-step',()=>{if(processing)return;if(pending&&step!=='profile'&&step!=='upload'){show('profile');status('Approve and save the reviewed profile before continuing.');return;}show(step);if(step==='detect')void scanner.scan(true);});
+for(const step of ['upload','profile','preferences','knowledge','detect'])action(step+'-step',()=>{if(processing)return;if(pending&&step!=='profile'&&step!=='upload'){show('profile');status('Approve and save the reviewed profile before continuing.');return;}show(step);});
 action('profile-details-step',()=>{if(processing)return;show('profile');});
 action('skip-resume',()=>{if(!processing)show('profile');});
 action('skip-preferences',()=>show('knowledge'));
@@ -254,26 +254,3 @@ action('open-full-view',()=>{void chrome.runtime.openOptionsPage();});
 render();
 const initialDefault=state.onboardingStarted||state.documents.length||state.knowledge?.name||state.knowledge?.email?'profile':'upload';
 show(initialDefault);
-if(initialDefault==='profile'){
- void (async()=>{
-  try{
-   const session=await chrome.storage.session?.get('openToScannerTabId');
-   if(session?.openToScannerTabId!==undefined){
-    await chrome.storage.session.remove('openToScannerTabId');
-    show('detect');
-    await scanner.scan(true);
-    return;
-   }
-   const [active]=await chrome.tabs.query({active:true,currentWindow:true});
-   if(active?.id!==undefined&&active.url&&/^https?:\/\//i.test(active.url)){
-    const reply=await chrome.runtime.sendMessage({type:'applypilot:has-form',tabId:active.id}) as {hasForm?:boolean}|undefined;
-    if(reply?.hasForm){
-     show('detect');
-     await scanner.scan(true);
-    }
-   }
-  }catch{
-   // Stay on Profile if active tab check is unavailable.
-  }
- })();
-}

@@ -1,20 +1,12 @@
 {
   "manifest_version": 3,
   "name": "ApplyPilot",
-  "version": "0.1.0",
-  "description": "Local candidate knowledge, reviewed document imports, and read-only job form detection.",
+  "version": "0.2.0",
+  "description": "Local candidate knowledge, document imports, and user-initiated universal form question extraction.",
   "permissions": ["storage", "sidePanel", "activeTab", "scripting"],
-  "host_permissions": ["http://*/*", "https://*/*"],
+  "optional_host_permissions": ["http://*/*", "https://*/*"],
   "action": { "default_title": "Open ApplyPilot" },
   "background": { "service_worker": "background.js", "type": "module" },
-  "content_scripts": [
-    {
-      "matches": ["http://*/*", "https://*/*"],
-      "js": ["content.js"],
-      "run_at": "document_idle",
-      "all_frames": true
-    }
-  ],
   "options_page": "index.html",
   "side_panel": { "default_path": "index.html" },
   "content_security_policy": {

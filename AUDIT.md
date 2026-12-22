@@ -49,3 +49,32 @@ A map of verified outcomes now survives transient scans separately from drafts. 
 Portfolio review is scoped to the matched link, not unrelated certificates. The inline answer editor allows explicit approval/correction without opening Profile. Boolean presentation uses Yes/No. Validation identifies the field and permitted choices or native validation reason. Internal statuses retain backwards-compatible names; UI differentiates Ready, Filled, Already completed, Needs input, Invalid/rejected answers, Unsupported and Ambiguous.
 
 Files changed for this repair: `src/scanner-ui.ts`, `src/match.ts`, `tests/match.test.ts`, `tests/browser/extension.spec.ts`, and the audit/testing/architecture/roadmap documentation. No AI integration.
+
+## Phase 4 completion audit — 2026-12-22
+
+The partial milestone is superseded by persistent scoped answer memory and existing-panel
+integration. No originals or candidate records were deleted or migrated destructively. Legacy
+answers remain available for review; their unknown context is never silently promoted to global.
+The snapshot check is deliberately conservative and can require review after unrelated edits.
+
+Same-URL browser testing exposed a race: a fill response could adopt a new scan identity before
+the observer update revoked consent. Both fill responses and observer scans now check identity;
+busy scans are queued and applied when filling settles. The content script independently rejects
+requests bearing the old application session. Company and role context fields reset on transition.
+
+Validation: production build passed; 49/49 unit tests; 14/14 Chromium integration tests. The
+labelled synthetic retrieval fixture achieved 10/10 top-1 and 10/10 top-3 project hits. Public ATS,
+large-scale retrieval relevance and invisible job changes remain unqualified. No external AI,
+embeddings, vector database, application submission or website protection bypass was introduced.
+Phase 4's local handoff is ready for a separately implemented Phase 5.
+
+## v0.2.0 Privacy, Permissions & Extraction-Decoupling Audit — 2026-12-22
+
+The earlier broad `host_permissions` and declarative `content_scripts` architecture noted above is superseded.
+
+- **Least-privilege MV3**: `public/manifest.json` now declares only `storage`, `sidePanel`, `activeTab`, `scripting`, and `optional_host_permissions: ["http://*/*", "https://*/*"]`. No content scripts run during normal browsing, no floating popups auto-inject, and no badges appear until the user clicks **Start Scan**.
+- **MV3 `activeTab` caveat**: clicking a button inside an already-open Side Panel does not itself grant `activeTab` on a tab where the toolbar icon was not clicked. `src/scanner-ui.ts` surfaces a single-origin **Grant access to this site** fallback via `chrome.permissions.request({ origins: [pattern] })` and handles redacted `tab.url` values in `resolveTargetTab()`.
+- **Decoupled extraction**: `src/universal-extract.ts` preserves questions independently of portal recognition, `classifyField()`, or autofill compatibility. Live DOM nodes remain in an in-memory map (`getUniversalLocators()`), cleared on **Stop Scan**.
+- **Post-label privacy guard**: live benchmarking against `roboform.com/filling-test-all-fields` revealed that checking only `name`/`id`/`placeholder`/`aria-label` missed obfuscated credit card, CVV, expiration, bank, SSN, and driver-license inputs. `SENSITIVE_NAME_RE` is now re-checked against the consolidated label text before storing or emitting any question; all 12 sensitive controls on RoboForm were excluded with zero value/label leakage.
+- **Multi-frame safety & session revocation**: universal extraction reads all accessible frames, while bulk autofill defaults checkbox selection to the primary frame only so embedded ATS iframes do not fill unrelated parent-page fields. `adoptFrameResult()` consistently revokes `continuous` consent and clears drafts/outcomes/company/role context whenever primary-frame session identity changes.
+- **Remaining limits**: `chrome.storage.local` whole-snapshot writes can still race across concurrent editor tabs; IndexedDB + `chrome.storage` remain non-atomic across crashes; lazy-loaded dropdown options (React-Select) cannot be enumerated without opening menus during read-only extraction; inactive `aria-hidden` slides remain excluded until revealed; `50–100` form benchmarking and login-gated portals remain unverified. No AI backend, external requests, or auto-submission exist.

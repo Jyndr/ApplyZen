@@ -89,7 +89,7 @@ describe('Phase 2 deterministic field understanding', () => {
       unsupported: 1,
       ignored: 1,
       withExistingValue: 1,
-      isApplicationForm: true
+      isApplicationForm: false
     });
     const report = evaluateFieldAccuracy(fields, {
       'Full name': { status: 'recognized', canonical: 'fullName' },
@@ -120,4 +120,11 @@ describe('Phase 2 deterministic field understanding', () => {
     ];
     expect(summarizeScan(mixed, 2).isApplicationForm).toBe(true);
   });
+});
+
+it('separates narrative, other-person and preference intent from factual keywords',()=>{
+ for(const label of ['First name of reference','Preferred work mode'])
+  expect(classifyField({...base,label,autocomplete:'given-name'}).status).toBe('ambiguous');
+ expect(classifyField({...base,label:'Describe your experience with GitHub'}).canonical).toBe('openQuestion');
+ expect(summarizeScan(['Name','Email','Message'].map(label=>classifyField({...base,label})),1).isApplicationForm).toBe(false);
 });

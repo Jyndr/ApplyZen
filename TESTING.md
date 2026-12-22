@@ -142,3 +142,45 @@ Existing mock autofill regression: **1 passed in 1.9 s**, 12/12 classification c
 - Replaced the 5-tab top bar with a segmented 2-tab bar (**`This application`** | **`Profile`**); nested **`Details`**, **`Preferences`**, **`Resumes`**, **`Knowledge`**, and **Data & privacy** inside the `Profile` workspace so they stay hidden while filling an application.
 - Redesigned the `This application` Side Panel UI with a summary hero card, live completion progress bar, custom pill switch for continuous autofill, `Required` badges on remaining fields, and a green **`Review & locate Submit ↗`** card (`focusSubmitButton` in `src/detect.ts` / `src/content.ts`) that scrolls/highlights the page's Submit button for final manual review without ever clicking submit.
 - Verification: `npm run build` **PASS** (`dist/app.js` 839.15 kB, `dist/content.js` 22.83 kB, `dist/assets/app-CglKs4Qb.css` 19.76 kB); `npm test` **39/39 PASS** across 5 files (136 ms); `npx playwright test --reporter=list` **13/13 PASS** in 16.1 s (including native quick-onboarding link confirmation without worker overrides, hidden Profile sub-tabs during `This application`, and safe manual Submit highlighting without submission).
+
+## Phase 4 validation — 2026-12-22
+
+Production build passed (existing large-bundle and dependency annotation warnings remain).
+All 49 unit tests passed across eight test files. Chromium integration: 14/14 passed with
+browser/localhost execution outside the sandbox. Existing extraction, migration, restart,
+original-file persistence, iframe and multi-step tests remain in the suite.
+
+New unit coverage exercises persistent answer metadata, preservation of legacy answers and
+candidate data, cross-application reuse, company/role/application restriction, project context,
+factual paraphrases versus narrative meaning, changed/deleted/unreviewed sources, expiry and
+Phase 5 context filtering. The new Chromium fixture saves and reuses an answer across URLs,
+changes an application's heading at the same URL, rejects an old fill request, verifies consent
+revocation and prevents reuse of a previous application's answer, then edits candidate knowledge
+and checks stale review behavior. A real race in fill-response scan adoption was reproduced and fixed.
+
+Retrieval benchmark: ten labelled questions across eight synthetic schema-shaped project reports;
+top-1 project accuracy 10/10 (100%), hit/recall at 3 10/10 (100%), with an unrelated-query negative
+case. Questions cover distributed systems, accessibility, performance, deployment, testing,
+authentication, databases, leadership, scalability and reliability. These are curated local
+examples, not a statistical estimate of public-site or arbitrary-language performance.
+
+Commands: npm run build; npm test; npx playwright test.
+
+## P0 Compatibility & Zoho / Google Forms / Webflow validation — 2026-12-22
+
+- `npm run build`: PASS (`tsc --noEmit`, Vite app build + standalone `dist/content.js`).
+- `npm test`: **53 passed across 9 files**, including `tests/compatibility.test.ts` (portal detection, read-only job context extraction, CAPTCHA/Turnstile exclusions, photo/position safety, and multi-signal `summarizeScan` preserving login/contact-us negatives).
+- `npx playwright test --reporter=list`: **17 passed** (outside sandbox for localhost fixtures), adding `zoho-recruit-e2e`, `google-forms-e2e`, and `webflow-cognivance-e2e` in `tests/browser/compatibility.spec.ts` alongside all 14 existing Phase 1–4 tests.
+- Earlier live public read-only scan check (`sparkplusacademia.zohorecruit.in` + `www.cognivance.com/application-form`): Zoho listing extracted full metadata + `applyCtaText: "I'm interested"`; Zoho opened form detected `18` fields (`17` active, `15` recognized, `CAPTCHA` ignored) and `34` fields after expanding Educational & Experience rows; Cognivance Slide 1 detected `6/6` active recognized fields and Slide 2 detected `Resume` + `Cover Letter` with Turnstile ignored. (Note: the Zoho posting subsequently closed as of the v0.2.0 benchmark run.)
+
+## v0.2.0 Universal User-Initiated Extraction & Real-World Benchmark — 2026-12-22
+
+- **Manifest & privacy boundary (`tests/browser/universal.spec.ts`)**: verified unmodified `dist/manifest.json` omits `content_scripts` and `host_permissions`, keeps `activeTab` + `scripting` + `optional_host_permissions`, injects zero popup/badge/content-script during normal browsing, and shows an honest permission banner when `Start Scan` runs without an `activeTab` grant.
+- **Test harness isolation (`tests/browser/ext-helper.ts`)**: `grantLocalhost: true` copies `dist/` to `os.tmpdir()` and adds localhost `host_permissions` only in that temporary copy to simulate post-toolbar-click `activeTab` for deterministic E2E tests.
+- **Live real-world read-only benchmark (`BENCHMARK.md`)**: 13 live public forms tested in **Brave Browser** (primary) and **Chromium** (secondary) via `scratch/benchmark_real_forms.mjs` (temporary copy of `dist/`):
+  - **184** GT accessible non-sensitive logical questions, **185** extracted (`184/184` control recall, `184/185 = 99.5%` control precision, `172/185 = 93.0%` clean label precision, `0` unresolved, `46` sensitive excluded including all 12 payment/SSN/ID fields on RoboForm).
+  - Duration: **4.6–14.7 ms** (Brave) and **3.7–13.7 ms** (Chromium).
+- **Bugs caught and fixed during E2E + live benchmarking**:
+  - `src/scanner-ui.ts`: default-selected autofill checkboxes only for the primary frame when multiple frames are scanned; unified `adoptFrameResult()` so same-URL application identity changes revoke `continuous` consent and clear context/drafts/outcomes; collapsed inline editors on `filled`/`existing` items; fixed `resolveTargetTab()` when `tab.url` is redacted under `activeTab`.
+  - `src/universal-extract.ts`: prevented spatial label stealing across `contenteditable`/claimed labels; checked repeated-block headings before outer `<section>`; read Zoho skill chips in `answerStateForControl()`; skipped React-Select `aria-hidden="true"` `tabindex="-1"` validation dummy inputs while propagating `required`; extracted `[role="group"]` `<button aria-pressed>` toggle groups even with hidden form-library inputs; stripped hidden/status nodes in wrapping `<label>` and recognized `✱` (U+2731); grouped non-`<fieldset>` checkboxes (`name`/wrapper row) + inline `<td>` text labels; expanded ancestor sibling walk depth to 5; added post-label sensitive-field exclusion; grouped Month/Day/Year composite date `<select>`s.
+- **Limits & blocked checks**: Google Forms live URL, Microsoft Forms, Typeform, Jotform (missing form ID), closed Zoho posting, and login-gated portals (Workday, LinkedIn, Wellfound, Internshala, Naukri) remain unverified live. Chrome DevTools MCP (`DevToolsActivePort`) was unavailable because Chrome remote debugging was disabled. See `BENCHMARK.md` for full table and manual testing steps.

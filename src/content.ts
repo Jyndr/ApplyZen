@@ -1,184 +1,260 @@
-import { applyFill, focusSubmitButton, scanDocument } from './detect';
+import { applicationContext, applyFill, focusSubmitButton } from './detect';
+import {
+  clearUniversalLocators,
+  extractUniversalDocument,
+  getUniversalLocators
+} from './universal-extract';
 
-const FLAG = '__applypilotScannerInstalled';
+const FLAG = '__applypilotUniversalInstalled';
 const globalObj = window as unknown as Record<string, unknown>;
 
 if (!globalObj[FLAG]) {
   globalObj[FLAG] = true;
-  let observer: MutationObserver | undefined;
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  let popupDismissed = false;
-  let popupHost: HTMLElement | undefined;
 
-  const isTopFrame = (() => {
-    try {
-      return window === window.top;
-    } catch {
+  let active = false;
+  let sessionId = '';
+  let frameId = 0;
+  let incrementalRescans = 0;
+  let observer: MutationObserver | undefined;
+  let mutationTimer: ReturnType<typeof setTimeout> | undefined;
+  let inputTimer: ReturnType<typeof setTimeout> | undefined;
+  let clickTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastUrl = '';
+
+  const RELEVANT_NODE_RE =
+    'input, textarea, select, form, fieldset, [role="dialog"], [role="listitem"], [role="radiogroup"], [role="listbox"], [role="combobox"], [role="checkbox"], [contenteditable="true"], lyte-dropdown, rec-form-component';
+
+  function isRelevantMutation(mutation: MutationRecord): boolean {
+    const target = mutation.target;
+    if (target instanceof Element && target.closest('[data-applypilot-indicator]')) return false;
+    if (mutation.type === 'childList') {
+      for (const n of [...mutation.addedNodes, ...mutation.removedNodes]) {
+        if (n instanceof Element) {
+          if (n.matches(RELEVANT_NODE_RE) || n.querySelector(RELEVANT_NODE_RE) || n.shadowRoot) {
+            return true;
+          }
+          if (/^H[1-4]$|^LABEL$|^LEGEND$|^P$/.test(n.tagName) && n.textContent?.trim()) return true;
+        }
+      }
       return false;
     }
-  })();
-
-  function canShowPopupHere(): boolean {
-    // Allow top frame or substantial embedded ATS frames (e.g. Greenhouse/Lever iframes).
-    return isTopFrame || (window.innerWidth >= 320 && window.innerHeight >= 240);
+    if (mutation.type === 'attributes' && target instanceof Element) {
+      return (
+        target.matches(RELEVANT_NODE_RE) ||
+        target.matches('.w-slide, [role="tabpanel"], [aria-roledescription="slide"]') ||
+        !!target.querySelector(RELEVANT_NODE_RE)
+      );
+    }
+    if (mutation.type === 'characterData' && target.parentElement) {
+      return !!target.parentElement.closest('label, legend, [role="heading"], [role="listitem"], form, [role="dialog"], main');
+    }
+    return false;
   }
 
-  function updatePopup(active: number, recognized: number, isForm: boolean) {
-    if (popupDismissed || !isForm || !canShowPopupHere()) {
-      popupHost?.remove();
-      popupHost = undefined;
-      return;
-    }
-    if (!document.body) return;
-    if (!popupHost) {
-      popupHost = document.createElement('div');
-      popupHost.setAttribute('data-applypilot-indicator', 'true');
-      popupHost.style.cssText = 'position:fixed;right:18px;bottom:18px;z-index:2147483647;';
-      const shadow = popupHost.attachShadow({ mode: 'open' });
-
-      const card = document.createElement('div');
-      card.setAttribute('role', 'region');
-      card.setAttribute('aria-label', 'ApplyPilot form detection');
-      card.style.cssText =
-        'display:flex;flex-direction:column;gap:10px;min-width:236px;max-width:280px;padding:13px 14px;border-radius:14px;background:#0f172a;color:#f8fafc;font:500 13px/1.4 system-ui,-apple-system,sans-serif;box-shadow:0 12px 32px rgba(15,23,42,.32);border:1px solid rgba(148,163,184,.25);';
-
-      const top = document.createElement('div');
-      top.style.cssText = 'display:flex;align-items:flex-start;justify-content:space-between;gap:10px;';
-
-      const info = document.createElement('div');
-      info.style.cssText = 'display:flex;flex-direction:column;gap:2px;';
-
-      const brand = document.createElement('div');
-      brand.style.cssText = 'display:flex;align-items:center;gap:6px;font-weight:700;font-size:12.5px;color:#fff;';
-      const dot = document.createElement('span');
-      dot.style.cssText = 'width:8px;height:8px;border-radius:50%;background:#38bdf8;flex-shrink:0;';
-      const brandLabel = document.createElement('span');
-      brandLabel.textContent = 'ApplyPilot';
-      brand.append(dot, brandLabel);
-
-      const subtitle = document.createElement('span');
-      subtitle.id = 'ap-count';
-      subtitle.style.cssText = 'font-size:12px;color:#cbd5e1;';
-      info.append(brand, subtitle);
-
-      const close = document.createElement('button');
-      close.type = 'button';
-      close.textContent = '×';
-      close.title = 'Dismiss';
-      close.setAttribute('aria-label', 'Dismiss ApplyPilot popup');
-      close.style.cssText =
-        'border:0;background:transparent;color:#94a3b8;font:700 16px/1 system-ui;cursor:pointer;padding:0 2px;';
-      close.onclick = () => {
-        popupDismissed = true;
-        popupHost?.remove();
-        popupHost = undefined;
-      };
-      top.append(info, close);
-
-      const openBtn = document.createElement('button');
-      openBtn.type = 'button';
-      openBtn.id = 'ap-open';
-      openBtn.textContent = 'Open ApplyPilot';
-      openBtn.style.cssText =
-        'width:100%;border:0;border-radius:8px;padding:8px 12px;background:#2563eb;color:#fff;font:600 12.5px/1.2 system-ui,-apple-system,sans-serif;cursor:pointer;';
-      openBtn.onclick = () => {
-        void chrome.runtime
-          .sendMessage({ type: 'applypilot:open-panel' })
-          .then((res?: { ok?: boolean }) => {
-            if (res?.ok) {
-              popupDismissed = true;
-              popupHost?.remove();
-              popupHost = undefined;
-            } else {
-              openBtn.textContent = 'Click ApplyPilot icon in toolbar ↑';
-              openBtn.style.background = '#334155';
-            }
-          })
-          .catch(() => {
-            openBtn.textContent = 'Click ApplyPilot icon in toolbar ↑';
-            openBtn.style.background = '#334155';
-          });
-      };
-
-      card.append(top, openBtn);
-      shadow.append(card);
-      document.body.append(popupHost);
-    }
-
-    const label = popupHost.shadowRoot?.getElementById('ap-count');
-    if (label) {
-      label.textContent = 'Job application detected';
-    }
+  function runExtraction(scanMode: 'full' | 'incremental') {
+    if (!active) return undefined;
+    if (scanMode === 'incremental') incrementalRescans++;
+    const result = extractUniversalDocument(document, {
+      sessionId,
+      frameId,
+      scanMode,
+      incrementalRescans
+    });
+    lastUrl = location.href;
+    return result;
   }
 
-  function emitScan() {
+  function emitUpdate(scanMode: 'incremental' | 'full' = 'incremental') {
+    if (!active) return;
     try {
-      const result = scanDocument(document);
-      updatePopup(result.summary.active, result.summary.recognized, result.summary.isApplicationForm);
-      void chrome.runtime.sendMessage({ type: 'applypilot:scan-update', result }).catch(() => {
-        // Side panel may be closed; toolbar badge still updates via service worker.
-      });
-      return result;
+      const result = runExtraction(scanMode);
+      if (!result) return;
+      void chrome.runtime
+        .sendMessage({
+          type: 'applypilot:extraction-update',
+          sessionId,
+          frameId,
+          result
+        })
+        .catch(() => {
+          // Panel may have closed; keep silent without leaking errors to page.
+        });
     } catch {
-      return undefined;
+      // Fault isolation: never break host page execution.
     }
   }
 
-  function ensureObserver() {
+  const onInput = (event: Event) => {
+    if (!active) return;
+    const t = event.target;
+    if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    if (inputTimer) clearTimeout(inputTimer);
+    inputTimer = setTimeout(() => emitUpdate('incremental'), 200);
+  };
+
+  const onClick = (event: Event) => {
+    if (!active) return;
+    const t = event.target;
+    if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    if (clickTimer) clearTimeout(clickTimer);
+    clickTimer = setTimeout(() => emitUpdate('incremental'), 450);
+  };
+
+  const onRouteChange = () => {
+    if (!active) return;
+    if (location.href !== lastUrl) {
+      const prevUrl = lastUrl;
+      lastUrl = location.href;
+      void chrome.runtime
+        .sendMessage({
+          type: 'applypilot:session-navigated',
+          sessionId,
+          frameId,
+          fromUrl: prevUrl,
+          toUrl: location.href
+        })
+        .catch(() => {});
+      emitUpdate('full');
+    }
+  };
+
+  function startMonitoring() {
     if (observer || !document.body) return;
     observer = new MutationObserver(mutations => {
-      const relevant = mutations.some(
-        m => !(m.target instanceof Element && m.target.closest('[data-applypilot-indicator]'))
-      );
-      if (!relevant) return;
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        emitScan();
-      }, 350);
+      if (!active) return;
+      if (!mutations.some(isRelevantMutation)) return;
+      if (mutationTimer) clearTimeout(mutationTimer);
+      mutationTimer = setTimeout(() => emitUpdate('incremental'), 350);
     });
     observer.observe(document.body, {
       childList: true,
       subtree: true,
+      characterData: true,
       attributes: true,
-      attributeFilter: ['hidden', 'style', 'class', 'aria-hidden', 'disabled']
+      attributeFilter: [
+        'hidden',
+        'style',
+        'class',
+        'aria-hidden',
+        'aria-expanded',
+        'aria-checked',
+        'aria-selected',
+        'open',
+        'required',
+        'aria-required',
+        'disabled',
+        'data-job-id',
+        'data-application-id',
+        'action'
+      ]
     });
+    document.addEventListener('input', onInput, true);
+    document.addEventListener('change', onInput, true);
+    document.addEventListener('click', onClick, true);
+    window.addEventListener('popstate', onRouteChange);
+    window.addEventListener('hashchange', onRouteChange);
+  }
+
+  function stopMonitoring() {
+    active = false;
+    sessionId = '';
+    incrementalRescans = 0;
+    if (observer) {
+      observer.disconnect();
+      observer = undefined;
+    }
+    if (mutationTimer) {
+      clearTimeout(mutationTimer);
+      mutationTimer = undefined;
+    }
+    if (inputTimer) {
+      clearTimeout(inputTimer);
+      inputTimer = undefined;
+    }
+    if (clickTimer) {
+      clearTimeout(clickTimer);
+      clickTimer = undefined;
+    }
+    document.removeEventListener('input', onInput, true);
+    document.removeEventListener('change', onInput, true);
+    document.removeEventListener('click', onClick, true);
+    window.removeEventListener('popstate', onRouteChange);
+    window.removeEventListener('hashchange', onRouteChange);
+    clearUniversalLocators();
   }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
-    if (msg?.type === 'applypilot:hide-popup') {
-      popupDismissed = true;
-      popupHost?.remove();
-      popupHost = undefined;
-      sendResponse({ ok: true });
+    if (msg?.type === 'applypilot:ping') {
+      sendResponse({ ok: true, active, sessionId, frameId });
       return false;
     }
-    if (msg?.type === 'applypilot:scan') {
-      if (msg.panelOpen) {
-        popupDismissed = true;
-        popupHost?.remove();
-        popupHost = undefined;
+
+    if (msg?.type === 'applypilot:start-scan') {
+      stopMonitoring();
+      active = true;
+      sessionId = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : crypto.randomUUID();
+      frameId = typeof msg.frameId === 'number' ? msg.frameId : 0;
+      incrementalRescans = 0;
+      lastUrl = location.href;
+      try {
+        const result = runExtraction('full');
+        startMonitoring();
+        sendResponse({ ok: true, result });
+      } catch (e) {
+        stopMonitoring();
+        sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
       }
-      const result = scanDocument(document);
-      ensureObserver();
-      updatePopup(result.summary.active, result.summary.recognized, result.summary.isApplicationForm);
-      sendResponse({ ok: true, result });
       return true;
     }
+
+    if (msg?.type === 'applypilot:rescan') {
+      if (!active) {
+        sendResponse({ ok: false, reason: 'Scan session is not active — click Start Scan.' });
+        return false;
+      }
+      try {
+        const result = runExtraction('full');
+        sendResponse({ ok: true, result });
+      } catch (e) {
+        sendResponse({ ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+      return true;
+    }
+
+    if (msg?.type === 'applypilot:stop-scan') {
+      stopMonitoring();
+      sendResponse({ ok: true, stopped: true });
+      return false;
+    }
+
     if (msg?.type === 'applypilot:fill' && Array.isArray(msg.items)) {
-      void applyFill(document,msg.items).then(results=>sendResponse({ok:true,results,scan:scanDocument(document)})).catch(()=>sendResponse({ok:false}));
+      if (!active || (msg.sessionId && msg.sessionId !== sessionId)) {
+        sendResponse({ ok: false, reason: 'Scan session is stopped or changed — click Start Scan.' });
+        return false;
+      }
+      if (msg.applicationSession && msg.applicationSession !== applicationContext(document).session) {
+        sendResponse({ ok: false, reason: 'Application changed — click Rescan.' });
+        return false;
+      }
+      const { elements, adapters } = getUniversalLocators();
+      void applyFill(document, msg.items, elements, adapters)
+        .then(results => {
+          const updated = active ? runExtraction('incremental') : undefined;
+          sendResponse({ ok: true, results, result: updated });
+        })
+        .catch(() => sendResponse({ ok: false, reason: 'Autofill failed on this page.' }));
       return true;
     }
+
     if (msg?.type === 'applypilot:focus-submit') {
+      if (!active) {
+        sendResponse({ ok: false });
+        return false;
+      }
       sendResponse(focusSubmitButton(document));
       return false;
     }
+
     return false;
   });
-
-  let inputTimer:ReturnType<typeof setTimeout>|undefined;
-  const observeInput=(event:Event)=>{const target=event.target;if(!(target instanceof Element)||target.closest('[data-applypilot-indicator]'))return;if(inputTimer)clearTimeout(inputTimer);inputTimer=setTimeout(emitScan,180);};
-  document.addEventListener('input',observeInput,true);document.addEventListener('change',observeInput,true);
-  // Always attach the observer so SPA/React job portals that hydrate after document_idle are detected.
-  emitScan();
-  ensureObserver();
 }

@@ -1,5 +1,6 @@
 import type { DetectedField } from './fields';
 import type { Knowledge } from './knowledge';
+import type { WidgetAdapter } from './widgets';
 
 export type FillStatus = 'ready' | 'existing' | 'missing' | 'manual' | 'filled' | 'failed';
 
@@ -11,6 +12,7 @@ export interface FillPlanItem {
   value: string;
   displayValue: string;
   matchedOption?: string;
+  widgetAdapter?: WidgetAdapter;
   isFile?: boolean;
   fileName?: string;
   fileDocId?: string;
@@ -23,6 +25,7 @@ export interface FillPayloadItem {
   type: string;
   value: string;
   matchedOption?: string;
+  widgetAdapter?: WidgetAdapter;
   file?: { name: string; mimeType: string; base64: string };
 }
 
@@ -35,6 +38,7 @@ export interface FillResultItem {
 export interface MatchOptions {
   resumeDocId?: string;
   resumeName?: string;
+  jobTitle?: string;
 }
 
 function normalizeOption(text: string): string {
@@ -94,10 +98,14 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
       return knowledge.email.trim() ? { value: knowledge.email.trim(), displayValue: knowledge.email.trim() } : null;
     case 'phone':
       return knowledge.phone.trim() ? { value: knowledge.phone.trim(), displayValue: knowledge.phone.trim() } : null;
-    case 'city':
-      return knowledge.location.city.trim() ? { value: knowledge.location.city.trim(), displayValue: knowledge.location.city.trim() } : null;
-    case 'state':
-      return knowledge.location.state.trim() ? { value: knowledge.location.state.trim(), displayValue: knowledge.location.state.trim() } : null;
+    case 'city': {
+      const v = knowledge.location.city.trim();
+      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
+    }
+    case 'state': {
+      const v = knowledge.location.state.trim();
+      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
+    }
     case 'country':
       if (!knowledge.location.country.trim()) return null;
       return {
@@ -107,8 +115,14 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
       };
     case 'postalCode':
       return knowledge.location.postalCode.trim() ? { value: knowledge.location.postalCode.trim(), displayValue: knowledge.location.postalCode.trim() } : null;
-    case 'street':
-      return knowledge.location.street.trim() ? { value: knowledge.location.street.trim(), displayValue: knowledge.location.street.trim() } : null;
+    case 'street': {
+      const street = knowledge.location.street.trim();
+      if (street) return { value: street, displayValue: street };
+      if (fullLocation && !/\bstreet|line\s*1\b/i.test(field.label)) {
+        return { value: fullLocation, displayValue: fullLocation };
+      }
+      return null;
+    }
     case 'location': {
       const workModes = prefList(knowledge, 'workMode');
       if (field.options?.length) {
@@ -203,6 +217,10 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
     case 'experience': {
       const v=knowledge.experience.map(e=>[e.role,e.company,e.responsibilities].filter(Boolean).join(' — ')).join('\n');return v?{value:v,displayValue:v}:null;
     }
+    case 'experienceSummary': {
+      const v = knowledge.experience[0]?.responsibilities?.trim();
+      return v ? { value: v, displayValue: v } : null;
+    }
     case 'institution': {
       const v = knowledge.education[0]?.institution?.trim();
       return v ? { value: v, displayValue: v } : null;
@@ -223,9 +241,19 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
       const v = knowledge.experience[0]?.company?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
+    case 'photo':
+    case 'salutation':
+      return null;
+    case 'positionApplied': {
+      if (opts.jobTitle?.trim() && field.options?.length) {
+        const opt = matchOption(field.options, [opts.jobTitle]);
+        if (opt) return { value: opt, displayValue: opt, matchedOption: opt };
+      }
+      return null;
+    }
     case 'role': {
       const v = knowledge.experience[0]?.role?.trim();
-      return v ? { value: v, displayValue: v } : null;
+      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
     }
     case 'skills': {
       if (!knowledge.skills.length) return null;
@@ -253,19 +281,21 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         status: 'existing',
         value: '',
         displayValue: field.currentValue||'',
+        widgetAdapter: field.widgetAdapter,
         selected: false,
         note: 'Completed on website'
       });
       continue;
     }
 
-    const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
+    const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',experienceSummary:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
     const resolvedPreview = resolveCandidateValue(field, knowledge, opts);
     let path=paths[field.canonical||''];if(path==='links'){const index=knowledge.links.findIndex(l=>l.url===resolvedPreview?.value);path=index>=0?'links.'+index:path;}
     const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
-    const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role'].includes(field.canonical||'')&&knowledge.experience.length>1);
-    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',selected:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
-    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',selected:false,note:'Question is ambiguous — answer manually'});continue;}
+    const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role','experienceSummary'].includes(field.canonical||'')&&knowledge.experience.length>1);
+    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
+    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,note:'Question is ambiguous — answer manually'});continue;}
+    if(field.canonical==='photo'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,note:'Upload photo manually if requested'});continue;}
     if (field.status === 'unsupported') {
       const match = resolveCandidateValue(field, knowledge, opts);
       items.push({
@@ -275,15 +305,22 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         status: 'manual',
         value: match?.value || '',
         displayValue: match?.displayValue || '',
+        isFile: match?.isFile,
+        fileName: match?.fileName,
+        fileDocId: match?.fileDocId,
+        widgetAdapter: field.widgetAdapter,
         selected: false,
-        note: 'Select directly on page'
+        note: match?.isFile ? 'Upload via page file picker (download copy here)' : 'Select directly on page'
       });
       continue;
     }
 
     const match = resolveCandidateValue(field, knowledge, opts);
     if(match&&field.options?.length&&!match.matchedOption)match.matchedOption=matchOption(field.options,[match.value]);
-    if(match&&field.options?.length&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,selected:false,note:'Saved answer available — select the matching option manually'});continue;}
+    if(match&&field.widgetAdapter==='zoho-dropdown'&&!field.options?.length){
+      items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,note:'Saved answer available — choose matching option on page'});continue;
+    }
+    if(match&&field.options?.length&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,note:'Saved answer available — select the matching option manually'});continue;}
     if (match && (!field.options?.length || match.matchedOption)) {
       items.push({
         key: field.key,
@@ -293,6 +330,7 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         value: match.value,
         displayValue: match.displayValue,
         matchedOption: match.matchedOption,
+        widgetAdapter: field.widgetAdapter,
         isFile: match.isFile,
         fileName: match.fileName,
         fileDocId: match.fileDocId,
@@ -308,6 +346,7 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
       status: 'missing',
       value: '',
       displayValue: '',
+      widgetAdapter: field.widgetAdapter,
       selected: false,
       note: 'No saved answer yet'
     });

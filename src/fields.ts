@@ -1,3 +1,6 @@
+import type { JobContext, PortalId } from './portals';
+import type { WidgetAdapter } from './widgets';
+
 export type FieldStatus = 'recognized' | 'ambiguous' | 'unsupported' | 'ignored';
 export type FieldConfidence = 'high' | 'medium' | 'low';
 
@@ -5,6 +8,7 @@ export type CanonicalField =
   | 'fullName'
   | 'firstName'
   | 'lastName'
+  | 'salutation'
   | 'email'
   | 'phone'
   | 'location'
@@ -19,6 +23,7 @@ export type CanonicalField =
   | 'codingProfile'
   | 'resume'
   | 'coverLetter'
+  | 'photo'
   | 'relocation'
   | 'workAuthorization'
   | 'availability'
@@ -26,12 +31,14 @@ export type CanonicalField =
   | 'expectedCompensation'
   | 'specialization'
   | 'experience'
+  | 'experienceSummary'
   | 'institution'
   | 'degree'
   | 'graduationYear'
   | 'gpa'
   | 'company'
   | 'role'
+  | 'positionApplied'
   | 'skills'
   | 'openQuestion';
 
@@ -39,6 +46,7 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   fullName: 'Full name',
   firstName: 'First name',
   lastName: 'Last name',
+  salutation: 'Salutation',
   email: 'Email',
   phone: 'Phone',
   location: 'Location',
@@ -53,6 +61,7 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   codingProfile: 'Coding profile',
   resume: 'Resume / CV upload',
   coverLetter: 'Cover letter',
+  photo: 'Photo upload',
   relocation: 'Willing to relocate',
   workAuthorization: 'Work authorization',
   availability: 'Availability / Start date',
@@ -60,12 +69,14 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   expectedCompensation: 'Expected compensation',
   specialization:'Field of study',
   experience:'Work experience',
+  experienceSummary: 'Experience summary',
   institution: 'Institution',
   degree: 'Degree',
   graduationYear: 'Graduation year',
   gpa: 'CGPA / GPA',
   company: 'Company',
   role: 'Role / Title',
+  positionApplied: 'Position applied for',
   skills: 'Skills',
   openQuestion: 'Open-ended question'
 };
@@ -88,6 +99,7 @@ export interface RawFieldDescriptor {
   currentValue?: string;
   existingValue: boolean;
   isCustomWidget: boolean;
+  widgetAdapter?: WidgetAdapter;
   formIndex: number;
 }
 
@@ -110,6 +122,8 @@ export interface ScanSummary {
 }
 
 export interface FormScanResult {
+  application?: import('./answer-memory').ApplicationContext;
+  job?: JobContext;
   url: string;
   title: string;
   scannedAt: string;
@@ -139,7 +153,7 @@ const AUTOCOMPLETE_MAP: Record<string, CanonicalField> = {
 
 const IGNORED_INPUT_TYPES = new Set(['password', 'hidden', 'submit', 'button', 'reset', 'image']);
 const IGNORED_AUTOCOMPLETE_RE = /\b(?:current-password|new-password|one-time-code|cc-[a-z-]+|transaction-[a-z-]+)\b/i;
-const CAPTCHA_RE = /\b(?:payment|credit card|debit card|card number|cvv|cvc|bank account|routing number|social security|ssn|passport|authentication|access token|api key|secret|password)\b|\b(?:captcha|recaptcha|hcaptcha|turnstile|verify you are human|security code|anti-?bot|otp|one[- ]time password)\b/i;
+const CAPTCHA_RE = /\b(?:payment|credit card|debit card|card number|cvv|cvc|bank account|routing number|social security|ssn|passport|authentication|access token|api key|secret|password)\b|\b(?:captcha|recaptcha|hcaptcha|turnstile|cf-turnstile|verify you are human|security code|type below image text|anti-?bot|otp|one[- ]time password)\b/i;
 const AMBIGUOUS_LABEL_RE = /^(?:code|other|misc|id|ref|reference|value|field|input|answer|question|dynamic question|select|choose|option|text|info|details?)$/i;
 
 const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: FieldConfidence; label: string }> = [
@@ -147,10 +161,12 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   { field: 'github', pattern: /\bgit\s*-?\s*hub\b/i, confidence: 'high', label: 'GitHub alias' },
   { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|codolio|coding profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
   { field: 'portfolio', pattern: /\b(?:portfolio|personal website|personal site|website url|homepage|blog url)\b/i, confidence: 'high', label: 'portfolio/website alias' },
+  { field: 'photo', pattern: /\b(?:photo|headshot|profile\s+picture|photograph|avatar)\b/i, confidence: 'high', label: 'photo alias' },
   { field: 'coverLetter', pattern: /\bcover\s*letter\b/i, confidence: 'high', label: 'cover letter alias' },
-  { field: 'resume', pattern: /\b(?:resume|cv|curriculum vitae)\b/i, confidence: 'high', label: 'resume upload alias' },
+  { field: 'resume', pattern: /\b(?:resume|cv|curriculum vitae|easy apply)\b/i, confidence: 'high', label: 'resume upload alias' },
   { field: 'email', pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?)\b/i, confidence: 'high', label: 'email alias' },
-  { field: 'phone', pattern: /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
+  { field: 'phone', pattern: /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
+  { field: 'salutation', pattern: /\bsalutation\b/i, confidence: 'high', label: 'salutation alias' },
   { field: 'firstName', pattern: /\b(?:first\s+name|given\s+name|forename)\b/i, confidence: 'high', label: 'first name alias' },
   { field: 'lastName', pattern: /\b(?:last\s+name|family\s+name|surname)\b/i, confidence: 'high', label: 'last name alias' },
   { field: 'fullName', pattern: /\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|^name$)\b/i, confidence: 'high', label: 'full name alias' },
@@ -158,22 +174,24 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   { field: 'workAuthorization', pattern: /\b(?:work\s+authori[sz]ation|visa\s+sponsorship|require\s+sponsorship|authorized\s+to\s+work|eligible\s+to\s+work)\b/i, confidence: 'high', label: 'work authorization alias' },
   { field: 'noticePeriod', pattern: /\bnotice\s+period\b/i, confidence: 'high', label: 'notice period alias' },
   { field: 'availability', pattern: /\b(?:availability|available\s+to\s+start|earliest\s+start|start\s+date|when\s+can\s+you\s+start|joining\s+date)\b/i, confidence: 'high', label: 'availability alias' },
-  { field: 'expectedCompensation', pattern: /\b(?:expected\s+(?:salary|ctc|compensation|pay)|salary\s+expectation|desired\s+salary|compensation)\b/i, confidence: 'high', label: 'compensation alias' },
-  { field: 'postalCode', pattern: /\b(?:postal\s+code|zip\s*code|pin\s*code)\b/i, confidence: 'high', label: 'postal code alias' },
-  { field: 'street', pattern: /\b(?:street\s+address|address\s+line)\b/i, confidence: 'high', label: 'street address alias' },
+  { field: 'expectedCompensation', pattern: /\b(?:expected\s+(?:salary|ctc|compensation|pay)|salary\s+expectation|desired\s+salary|compensation|expected\s+lpa)\b/i, confidence: 'high', label: 'compensation alias' },
+  { field: 'postalCode', pattern: /\b(?:postal\s+code|zip\s*\/?\s*postal\s*code|zip\s*code|pin\s*code|pincode)\b/i, confidence: 'high', label: 'postal code alias' },
   { field: 'city', pattern: /\b(?:current\s+)?city\b/i, confidence: 'medium', label: 'city alias' },
-  { field: 'state', pattern: /\b(?:state|province|region)\b/i, confidence: 'medium', label: 'state/province alias' },
+  { field: 'state', pattern: /\b(?:state|state\s*\/\s*province|province|region)\b/i, confidence: 'medium', label: 'state/province alias' },
   { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
   { field: 'location', pattern: /\b(?:location|where\s+are\s+you\s+based|work\s+mode|remote|on[\s-]?site|hybrid)\b/i, confidence: 'medium', label: 'location alias' },
-  { field:'specialization',pattern:/\b(?:field of study|major|speciali[sz]ation)\b/i,confidence:'high',label:'field of study'},
+  { field: 'street', pattern: /\b(?:street(?:\s+address)?|address(?:\s+line)?|residential\s+address|mailing\s+address|current\s+address|^address$)\b/i, confidence: 'medium', label: 'street address alias' },
+  { field:'specialization',pattern:/\b(?:field of study|major(?:\s*\/\s*department)?|department|speciali[sz]ation|branch|stream)\b/i,confidence:'high',label:'field of study'},
+  { field:'experienceSummary',pattern:/\bexperience\s+summary\b/i,confidence:'high',label:'experience summary'},
   { field:'experience',pattern:/\b(?:work experience|employment history|professional experience)\b/i,confidence:'medium',label:'work history'},
-  { field: 'institution', pattern: /\b(?:university|college|school|institution|alma\s+mater)\b/i, confidence: 'medium', label: 'institution alias' },
+  { field: 'institution', pattern: /\b(?:university|college|school|institute(?:\s*\/\s*school)?|institution|alma\s+mater)\b/i, confidence: 'medium', label: 'institution alias' },
   { field: 'degree', pattern: /\b(?:degree|qualification|program\s+of\s+study)\b/i, confidence: 'medium', label: 'degree alias' },
   { field: 'graduationYear', pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation)\b/i, confidence: 'high', label: 'graduation year alias' },
   { field: 'gpa', pattern: /\b(?:cgpa|gpa|grade\s+point)\b/i, confidence: 'high', label: 'GPA/CGPA alias' },
-  { field: 'company', pattern: /\b(?:current\s+company|employer|organization|company\s+name)\b/i, confidence: 'medium', label: 'company alias' },
-  { field: 'role', pattern: /\b(?:job\s+title|current\s+role|position\s+title|designation)\b/i, confidence: 'medium', label: 'role alias' },
-  { field: 'skills', pattern: /\b(?:skills|technologies|tech\s+stack|programming\s+languages)\b/i, confidence: 'medium', label: 'skills alias' },
+  { field: 'positionApplied', pattern: /\b(?:position\s+applied(?:\s+for)?|applying\s+for|role\s+applied(?:\s+for)?)\b/i, confidence: 'high', label: 'position applied alias' },
+  { field: 'company', pattern: /\b(?:current\s+company|current\s+employer|employer|organization|company(?:\s+name)?)\b/i, confidence: 'medium', label: 'company alias' },
+  { field: 'role', pattern: /\b(?:current\s+job\s+title|job\s+title|current\s+role|occupation(?:\s*\/\s*title)?|position\s+title|designation)\b/i, confidence: 'medium', label: 'role alias' },
+  { field: 'skills', pattern: /\b(?:skill\s*set|skills|key\s+skills|technical\s+skills|technologies|tech\s+stack|programming\s+languages)\b/i, confidence: 'medium', label: 'skills alias' },
   { field: 'openQuestion', pattern: /\b(?:tell\s+us\s+more|about\s+yourself|why\s+do\s+you\s+want|why\s+this\s+company|additional\s+information|anything\s+else|summary|bio)\b/i, confidence: 'medium', label: 'open-ended prompt' }
 ];
 
@@ -214,8 +232,25 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
     };
   }
 
-  if(raw.isCustomWidget){const classified=classifyField({...raw,isCustomWidget:false});return {...classified,isCustomWidget:true,status:'unsupported',reason:`Custom ${raw.role||'control'} — select manually; saved answers remain copyable`};}
+  if (raw.isCustomWidget && !raw.widgetAdapter) {
+    const classified = classifyField({ ...raw, isCustomWidget: false });
+    return {
+      ...classified,
+      isCustomWidget: true,
+      status: 'unsupported',
+      reason: `Custom ${raw.role || 'control'} — select manually; saved answers remain copyable`
+    };
+  }
 
+  // Resolve question intent before factual aliases or browser autocomplete.
+  const question = label || raw.placeholder;
+  const defer = (reason: string): DetectedField => ({...raw, status:'ambiguous', confidence:'low', reason});
+  if (/\b(reference|referee|emergency contact|manager's|supervisor's)\b/i.test(question))
+    return defer('Question concerns another person — needs clarification');
+  if (/\b(describe|explain|discuss|tell us about|experience with|example of|why|how)\b/i.test(question))
+    return {...raw,status:'recognized',canonical:'openQuestion',confidence:'medium',reason:'Narrative question — retrieve supporting knowledge'};
+  if (/\b(preferred|desired)\b.*\b(location|city|country|work|mode)\b|\bwork mode\b/i.test(question))
+    return defer('Job preference — needs clarification');
   for (const token of autoTokens) {
     const mapped = AUTOCOMPLETE_MAP[token];
     if (mapped) {
@@ -234,7 +269,7 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   if (primaryText && !AMBIGUOUS_LABEL_RE.test(primaryText) && !/^ambiguous\b/i.test(primaryText)) {
     for (const rule of ALIAS_RULES) {
       if (rule.pattern.test(primaryText)) {
-        if (inputType === 'file' && rule.field !== 'resume' && rule.field !== 'coverLetter') continue;
+        if (inputType === 'file' && !['resume', 'coverLetter', 'photo'].includes(rule.field)) continue;
         return {
           ...raw,
           status: 'recognized',
@@ -259,7 +294,7 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   if (attrText && !/^ambiguous\b/i.test(label) && !AMBIGUOUS_LABEL_RE.test(label)) {
     for (const rule of ALIAS_RULES) {
       if (rule.pattern.test(attrText)) {
-        if (inputType === 'file' && rule.field !== 'resume' && rule.field !== 'coverLetter') continue;
+        if (inputType === 'file' && !['resume', 'coverLetter', 'photo'].includes(rule.field)) continue;
         return {
           ...raw,
           status: 'recognized',
@@ -291,7 +326,77 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   };
 }
 
-export function summarizeScan(fields: DetectedField[], formCount: number): ScanSummary {
+export interface ScanContext {
+  portalId?: PortalId;
+  formHint?: string;
+}
+
+const STRONG_APP_SIGNALS = new Set<string>([
+  'resume',
+  'coverLetter',
+  'workAuthorization',
+  'relocation',
+  'noticePeriod',
+  'expectedCompensation',
+  'availability',
+  'graduationYear'
+]);
+
+const CAREER_APP_SIGNALS = new Set<string>([
+  'linkedin',
+  'github',
+  'portfolio',
+  'codingProfile',
+  'skills',
+  'institution',
+  'degree',
+  'specialization',
+  'gpa',
+  'positionApplied',
+  'experience'
+]);
+
+const CONTACT_FIELDS = new Set<string>([
+  'fullName',
+  'firstName',
+  'lastName',
+  'email',
+  'phone',
+  'street',
+  'city',
+  'state',
+  'country',
+  'postalCode',
+  'location'
+]);
+
+const DEDICATED_ATS_PORTALS = new Set<PortalId>([
+  'zoho-recruit',
+  'greenhouse',
+  'lever',
+  'ashby',
+  'workday',
+  'workable',
+  'smartrecruiters',
+  'icims',
+  'taleo',
+  'jobvite',
+  'bamboohr',
+  'oracle',
+  'internshala',
+  'cutshort',
+  'instahyre',
+  'wellfound',
+  'yc'
+]);
+
+const JOB_CONTEXT_HINT_RE = /\b(?:job\s*application|career|apply\s+(?:now|here|for)|application\s+form|position\s+applied|join\s+us|hiring|candidate|recruit|intern(?:ship)?|complete\s+submission|attach\s+your\s+resume|submit\s+application|applicant)\b|\b(?:developer|engineer|designer|analyst|fellowship|associate|trainee)\b[\w\s/-]{0,25}\bapplication\b/i;
+
+export function summarizeScan(
+  fields: DetectedField[],
+  _formCount: number,
+  context?: ScanContext
+): ScanSummary {
   const recognized = fields.filter(f => f.status === 'recognized').length;
   const ambiguous = fields.filter(f => f.status === 'ambiguous').length;
   const unsupported = fields.filter(f => f.status === 'unsupported').length;
@@ -299,42 +404,36 @@ export function summarizeScan(fields: DetectedField[], formCount: number): ScanS
   const active = recognized + ambiguous + unsupported;
   const withExistingValue = fields.filter(f => f.status !== 'ignored' && f.existingValue).length;
 
-  const hasResumeOrCover = fields.some(f => f.status === 'recognized' && (f.canonical === 'resume' || f.canonical === 'coverLetter'));
-  // Scope login detection to forms that contain a password field so an unrelated login modal
-  // does not hide a real job application form elsewhere on the page.
-  const passwordForms = new Set(fields.filter(f => f.type.toLowerCase() === 'password').map(f => f.formIndex));
-  const nonPasswordFields = fields.filter(f => !passwordForms.has(f.formIndex) && f.status !== 'ignored');
-  const activeOutsidePasswordForms = nonPasswordFields.length;
-  const appSignals = fields.filter(
-    f =>
-      f.status === 'recognized' &&
-      f.canonical &&
-      [
-        'resume',
-        'coverLetter',
-        'email',
-        'phone',
-        'fullName',
-        'firstName',
-        'lastName',
-        'linkedin',
-        'github',
-        'portfolio',
-        'codingProfile',
-        'relocation',
-        'availability',
-        'noticePeriod',
-        'workAuthorization',
-        'expectedCompensation',
-        'institution',
-        'degree',
-        'graduationYear',
-        'gpa',
-        'openQuestion'
-      ].includes(f.canonical)
-  ).length;
-  const looksLikeLoginOnly = passwordForms.size > 0 && active < 4 && activeOutsidePasswordForms === 0 && !hasResumeOrCover;
-  const isApplicationForm = !looksLikeLoginOnly && ((hasResumeOrCover && active >= 2) || (active >= 3 && appSignals >= 2));
+  const dedicatedAts = !!context?.portalId && DEDICATED_ATS_PORTALS.has(context.portalId);
+  const jobHint = !!context?.formHint && JOB_CONTEXT_HINT_RE.test(context.formHint);
+  const isSurveyPortal = context?.portalId === 'google-forms' || context?.portalId === 'microsoft-forms';
+
+  const groups = new Map<number, DetectedField[]>();
+  for (const field of fields) groups.set(field.formIndex, [...(groups.get(field.formIndex) || []), field]);
+  const isApplicationForm = [...groups.values()].some(group => {
+    if (group.some(f => f.type === 'password' || /cc-|transaction-/.test(f.autocomplete))) return false;
+    const nonIgnored = group.filter(f => f.status !== 'ignored');
+    const strong = nonIgnored.filter(f => STRONG_APP_SIGNALS.has(f.canonical || ''));
+    const career = nonIgnored.filter(f => CAREER_APP_SIGNALS.has(f.canonical || ''));
+    const contacts = new Set(nonIgnored.map(f => f.canonical || '').filter(c => CONTACT_FIELDS.has(c)));
+
+    if (nonIgnored.length === 1) {
+      const only = nonIgnored[0];
+      const hasKnownIntent = strong.length === 1 || career.length === 1 || only.canonical === 'openQuestion';
+      return hasKnownIntent && (dedicatedAts || (isSurveyPortal && jobHint) || (context?.portalId === 'webflow-custom' && jobHint));
+    }
+    if (strong.length > 0) return true;
+
+    if (nonIgnored.length >= 3 && career.length >= 1 && (contacts.size >= 1 || career.length >= 2)) {
+      return true;
+    }
+    if (dedicatedAts && (contacts.size >= 2 || nonIgnored.length >= 3)) return true;
+    if (jobHint && nonIgnored.length >= 3 && contacts.size >= 2) return true;
+    if (isSurveyPortal && nonIgnored.length >= 2 && (jobHint || (contacts.size >= 2 && career.length >= 1))) {
+      return true;
+    }
+    return false;
+  });
 
   return {
     total: fields.length,

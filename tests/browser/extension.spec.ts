@@ -1,5 +1,6 @@
 import {test,expect,chromium} from '@playwright/test';
 import path from 'node:path';
+import {launchTestExtension} from './ext-helper';
 test('installed extension: review, persistence, duplicate detection, malformed import, deletion',async()=>{
  const extension=path.resolve('dist');const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
  try{let worker=context.serviceWorkers()[0];if(!worker)worker=await context.waitForEvent('serviceworker');const id=new URL(worker.url()).host;const page=await context.newPage();await page.goto(`chrome-extension://${id}/index.html`);
@@ -120,56 +121,53 @@ test('Phase 2: detects mock application fields, ignores passwords, tracks dynami
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const {port}=server.address() as {port:number};
  const mockUrl=`http://127.0.0.1:${port}/`;
- const extension=path.resolve('dist');
- const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
+ const {context,cleanup}=await launchTestExtension({grantLocalhost:true});
  try{
   const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
   const mockPage=await context.newPage();
   await mockPage.goto(mockUrl);
-  // Wait for content script to load cleanly on localhost mock fixture.
-  await mockPage.waitForTimeout(300);
+  // Zero auto-injection or popup on load.
+  await mockPage.waitForTimeout(200);
+  await expect(mockPage.locator('[data-applypilot-indicator]')).toHaveCount(0);
   const scanTab=()=>worker.evaluate(async url=>{
    const tabs=await chrome.tabs.query({url});
-   return await chrome.tabs.sendMessage(tabs[0].id!,{type:'applypilot:scan'});
+   await chrome.scripting.executeScript({target:{tabId:tabs[0].id!,frameIds:[0]},files:['content.js']});
+   return await chrome.tabs.sendMessage(tabs[0].id!,{type:'applypilot:start-scan',sessionId:'test-session',frameId:0});
   },mockUrl);
   const initial=await scanTab();
   expect(initial.ok).toBe(true);
   const result=initial.result;
-  expect(result.summary.isApplicationForm).toBe(true);
   expect(JSON.stringify(result)).not.toContain('never-read-this');
-  const byLabel=(label:string)=>result.fields.find((f:any)=>f.label===label);
+  const byLabel=(label:string)=>result.detectedFields.find((f:any)=>f.label===label);
+  const qByText=(label:string)=>result.questions.find((q:any)=>q.originalText===label);
   const checks=[
    byLabel('Full name')?.canonical==='fullName',
    byLabel('E-mail')?.canonical==='email',
-   byLabel('Phone number')?.canonical==='phone'&&byLabel('Phone number')?.existingValue===true,
+   qByText('Phone number')?.answerState==='has-value',
    byLabel('Location')?.canonical==='location'&&byLabel('Location')?.options?.length===2,
    byLabel('Willing to relocate')?.canonical==='relocation',
    byLabel('availability')?.canonical==='availability'&&byLabel('availability')?.options?.length===2,
    byLabel('Resume')?.canonical==='resume',
    byLabel('Tell us more')?.canonical==='openQuestion',
-   byLabel('Account password')?.status==='ignored',
-   byLabel('Custom unsupported selector')?.status==='unsupported',
-   byLabel('Ambiguous: code')?.status==='ambiguous',
-   !byLabel('Portfolio')
+   !qByText('Account password'),
+   !!qByText('Custom unsupported selector'),
+   !!qByText('Ambiguous: code'),
+   !qByText('Portfolio')
   ];
-  console.log(JSON.stringify({fixture:'mock-application-phase2',correct:checks.filter(Boolean).length,incorrect:checks.filter(v=>!v).length,expected:checks.length,latencyMs:result.latencyMs}));
+  console.log(JSON.stringify({fixture:'mock-application-phase2',correct:checks.filter(Boolean).length,incorrect:checks.filter(v=>!v).length,expected:checks.length,latencyMs:result.diagnostics.durationMs}));
   expect(checks.every(Boolean)).toBe(true);
-  // Existing value must remain untouched (read-only Phase 2).
+  // Existing value must remain untouched (read-only extraction).
   await expect(mockPage.getByLabel('Phone number')).toHaveValue('Existing user value');
-  // Multi-step reveal and dynamic field insertion.
+  // Multi-step reveal and dynamic field insertion (retained regardless of autofill support).
   await mockPage.getByRole('button',{name:'Next step'}).click();
   await mockPage.getByRole('button',{name:'Add dynamic field'}).click();
-  const after=await scanTab();
-  expect(after.result.fields.some((f:any)=>f.label==='Portfolio'&&f.canonical==='portfolio')).toBe(true);
-  expect(after.result.fields.some((f:any)=>f.label==='Dynamic question'&&f.status==='ambiguous')).toBe(true);
-  // Toolbar badge and clean floating popup appear automatically.
-  await expect(mockPage.locator('[data-applypilot-indicator]')).toBeVisible();
-  const badge=await worker.evaluate(async url=>{
+  const after=await worker.evaluate(async url=>{
    const tabs=await chrome.tabs.query({url});
-   return await chrome.action.getBadgeText({tabId:tabs[0].id!});
+   return await chrome.tabs.sendMessage(tabs[0].id!,{type:'applypilot:rescan',sessionId:'test-session'});
   },mockUrl);
-  expect(badge).toBe(String(result.summary.active));
-  // Save a candidate profile with a resume file, then open ApplyPilot and autofill after clicking the button.
+  expect(after.result.questions.some((q:any)=>q.originalText==='Portfolio')).toBe(true);
+  expect(after.result.questions.some((q:any)=>q.originalText==='Dynamic question')).toBe(true);
+  // Save a candidate profile with a resume file, then explicitly Start Scan and autofill.
   const extPage=await context.newPage();
   await extPage.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
   await extPage.getByLabel('Import document').setInputFiles({
@@ -187,26 +185,18 @@ test('Phase 2: detects mock application fields, ignores passwords, tracks dynami
   await extPage.getByRole('button',{name:'Remote',exact:true}).click();
   await extPage.getByRole('button',{name:'Save preferences',exact:true}).click();
   await expect(extPage.getByRole('status')).toContainText('saved locally');
-  // Confirm extracted links was pre-checked during Finish onboarding; no manual worker override needed.
-  // Reopening on a tab with a detected form jumps directly to This application (no debug jargon).
-  await worker.evaluate(async url=>{
-   const tabs=await chrome.tabs.query({url});
-   await chrome.storage.session.set({openToScannerTabId:tabs[0].id});
-  },mockUrl);
-  await extPage.reload();
+  await extPage.getByRole('button',{name:'This application',exact:true}).click();
+  await extPage.locator('#start-scan-btn').click();
   await expect(extPage.locator('#autofill-btn')).toBeVisible();
   await expect(extPage.getByRole('button',{name:'Preferences',exact:true})).toBeHidden();
   await expect(extPage.getByRole('button',{name:'Resumes',exact:true})).toBeHidden();
   await expect(extPage.getByRole('button',{name:'Knowledge',exact:true})).toBeHidden();
-  await expect(extPage.locator('#scan-results')).not.toContainText('confidence');
-  await expect(extPage.locator('#scan-results')).not.toContainText('autocomplete=');
   await expect(extPage.locator('#scan-results')).not.toContainText('Account password');
-  await expect(extPage.locator('#scan-results')).not.toContainText('Ambiguous: code');
-  await expect(extPage.locator('#scan-results')).not.toContainText('Custom unsupported selector');
+  await expect(extPage.locator('#scan-results')).toContainText('Ambiguous: code');
+  await expect(extPage.locator('#scan-results')).toContainText('Custom unsupported selector');
   await expect(extPage.locator('#scan-results')).toContainText('Jordan Sample');
   await expect(extPage.locator('#scan-results')).toContainText('jordan-resume.txt');
-  // Opening the panel removes the floating page popup automatically.
-  await expect(mockPage.locator('[data-applypilot-indicator]')).toBeHidden();
+  await expect(mockPage.locator('[data-applypilot-indicator]')).toHaveCount(0);
   // Click Autofill and verify values actually fill while Phone number keeps its existing value.
   await extPage.locator('#autofill-btn').click();
   await expect(extPage.getByRole('status')).toContainText('Filled');
@@ -223,24 +213,31 @@ test('Phase 2: detects mock application fields, ignores passwords, tracks dynami
   await expect(mockPage.getByLabel('Account password')).toHaveValue('never-read-this');
  }finally{
   await context.close();
+  cleanup();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
  }
 });
 
-test('Phase 2: detects late-rendering SPA forms and shows floating popup automatically',async()=>{
+test('Phase 2: detects late-rendering SPA forms dynamically after explicit Start Scan',async()=>{
  const http=await import('node:http');
- const spaHtml=`<!doctype html><html lang="en"><title>SPA job board</title><main id="root">Loading…</main><script>setTimeout(()=>{document.getElementById('root').innerHTML='<form><label>Full name<input autocomplete="name"></label><label>Email<input type="email"></label><label>Resume<input type="file"></label></form>';},400);</script></html>`;
+ const spaHtml=`<!doctype html><html lang="en"><title>SPA job board</title><main id="root">Loading…</main><script>setTimeout(()=>{document.getElementById('root').innerHTML='<form><label>Full name<input autocomplete="name"></label><label>Email<input type="email"></label><label>Resume<input type="file"></label></form>';},500);</script></html>`;
  const server=http.createServer((_req,res)=>{res.writeHead(200,{'content-type':'text/html; charset=utf-8'});res.end(spaHtml);});
  await new Promise<void>(resolve=>server.listen(0,'127.0.0.1',resolve));
  const {port}=server.address() as {port:number};
  const url=`http://127.0.0.1:${port}/`;
- const extension=path.resolve('dist');
- const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});
+ const {context,cleanup}=await launchTestExtension({grantLocalhost:true});
  try{
   const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');
+  await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,documents:[],projects:[]}});});
   const page=await context.newPage();
   await page.goto(url);
-  await expect(page.locator('[data-applypilot-indicator]')).toBeVisible({timeout:5000});
+  await expect(page.locator('[data-applypilot-indicator]')).toHaveCount(0);
+  const panel=await context.newPage();
+  await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+  await panel.getByRole('button',{name:'This application',exact:true}).click();
+  await panel.locator('#start-scan-btn').click();
+  await expect(panel.locator('#scan-results')).toContainText('Full name',{timeout:5000});
+  await expect(panel.locator('#scan-results')).toContainText('Resume');
   const badge=await worker.evaluate(async u=>{
    const tabs=await chrome.tabs.query({url:u});
    return await chrome.action.getBadgeText({tabId:tabs[0].id!});
@@ -248,20 +245,21 @@ test('Phase 2: detects late-rendering SPA forms and shows floating popup automat
   expect(badge).toBe('3');
  }finally{
   await context.close();
+  cleanup();
   await new Promise<void>(resolve=>server.close(()=>resolve()));
  }
 });
 
 test('autofill reliability: stable targets, delayed rejection, selected values and live profile updates',async()=>{
- const http=await import('node:http');const server=http.createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end(`<form><label>Mobile number<input id="phone" type="tel"></label><label>Current city<select id="city"><option value="">Choose</option><option>Jabalpur</option></select></label><label>State<select id="state"><option>Madhya Pradesh</option><option>Other</option></select></label><label>Full name<input id="name"></label><label>Email<input id="email" type="email"></label><label>Willing to relocate<input id="relocate" type="checkbox" checked></label></form><script>document.querySelector('#email').addEventListener('input',e=>setTimeout(()=>e.target.value='',40));</script>`);});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const extension=path.resolve('dist');const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});try{
- const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');const page=await context.newPage();await page.goto(url);const send=(msg:any)=>worker.evaluate(async({url,msg})=>{const [tab]=await chrome.tabs.query({url});return chrome.tabs.sendMessage(tab.id!,msg,{frameId:0});},{url,msg});await expect(page.locator('[data-applypilot-indicator]')).toBeVisible();const scan=await send({type:'applypilot:scan'});const field=(label:string)=>scan.result.fields.find((f:any)=>f.label===label);await page.evaluate(()=>{const label=document.createElement('label');label.textContent='Unrelated';label.append(document.createElement('input'));document.querySelector('form')!.prepend(label);});await page.waitForTimeout(500);
- const result=await send({type:'applypilot:fill',items:[{key:field('Mobile number').key,type:'tel',value:'+91 9876543210'},{key:field('Email').key,type:'email',value:'test@example.test'},{key:field('State').key,type:'select',value:'Other'},{key:field('Willing to relocate').key,type:'checkbox',value:'false'}]});await expect(page.locator('#phone')).toHaveValue('+91 9876543210');await expect(page.locator('#email')).toHaveValue('');await expect(page.locator('#state')).toHaveValue('Madhya Pradesh');await expect(page.locator('#relocate')).toBeChecked();expect(result.results.find((r:any)=>r.key===field('Email').key).ok).toBe(false);
- const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,knowledge:{name:'Saved Person',email:'saved@example.test',phone:'+91 1111111111',location:{city:'Jabalpur',state:'Madhya Pradesh',country:'India'},skills:[],education:[],experience:[],links:[],projects:[],achievements:[],preferences:{},provenance:{},legacy:{}},documents:[],projects:[]}});});await ext.reload();await ext.getByRole('button',{name:'This application',exact:true}).click();await expect(ext.locator('#scan-results')).toContainText('Saved Person');await worker.evaluate(async()=>{const {candidate}=await chrome.storage.local.get('candidate')as any;candidate.knowledge.name='Updated Person';await chrome.storage.local.set({candidate});});await expect(ext.locator('#scan-results')).toContainText('Updated Person');await ext.locator('#autofill-btn').click();await expect(page.locator('#name')).toHaveValue('Updated Person');await expect(page.locator('#city')).toHaveValue('Jabalpur');
- }finally{await context.close();await new Promise<void>(r=>server.close(()=>r()));}
+ const http=await import('node:http');const server=http.createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end(`<form><label>Mobile number<input id="phone" type="tel"></label><label>Current city<select id="city"><option value="">Choose</option><option>Jabalpur</option></select></label><label>State<select id="state"><option>Madhya Pradesh</option><option>Other</option></select></label><label>Full name<input id="name"></label><label>Email<input id="email" type="email"></label><label>Willing to relocate<input id="relocate" type="checkbox" checked></label></form><script>document.querySelector('#email').addEventListener('input',e=>setTimeout(()=>e.target.value='',40));</script>`);});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const {context,cleanup}=await launchTestExtension({grantLocalhost:true});try{
+ const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');const page=await context.newPage();await page.goto(url);const send=(msg:any)=>worker.evaluate(async({url,msg})=>{const [tab]=await chrome.tabs.query({url});return chrome.tabs.sendMessage(tab.id!,msg,{frameId:0});},{url,msg});await worker.evaluate(async u=>{const [tab]=await chrome.tabs.query({url:u});await chrome.scripting.executeScript({target:{tabId:tab.id!,frameIds:[0]},files:['content.js']});},url);const scan=await send({type:'applypilot:start-scan',sessionId:'rel-session',frameId:0});const field=(label:string)=>scan.result.detectedFields.find((f:any)=>f.label===label);await page.evaluate(()=>{const label=document.createElement('label');label.textContent='Unrelated';label.append(document.createElement('input'));document.querySelector('form')!.prepend(label);});await page.waitForTimeout(500);
+ const result=await send({type:'applypilot:fill',sessionId:'rel-session',items:[{key:field('Mobile number').key,type:'tel',value:'+91 9876543210'},{key:field('Email').key,type:'email',value:'test@example.test'},{key:field('State').key,type:'select',value:'Other'},{key:field('Willing to relocate').key,type:'checkbox',value:'false'}]});await expect(page.locator('#phone')).toHaveValue('+91 9876543210');await expect(page.locator('#email')).toHaveValue('');await expect(page.locator('#state')).toHaveValue('Madhya Pradesh');await expect(page.locator('#relocate')).toBeChecked();expect(result.results.find((r:any)=>r.key===field('Email').key).ok).toBe(false);
+ const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,knowledge:{name:'Saved Person',email:'saved@example.test',phone:'+91 1111111111',location:{city:'Jabalpur',state:'Madhya Pradesh',country:'India'},skills:[],education:[],experience:[],links:[],projects:[],achievements:[],preferences:{},provenance:{},legacy:{}},documents:[],projects:[]}});});await ext.reload();await ext.getByRole('button',{name:'This application',exact:true}).click();await ext.locator('#start-scan-btn').click();await expect(ext.locator('#scan-results')).toContainText('Saved Person');await worker.evaluate(async()=>{const {candidate}=await chrome.storage.local.get('candidate')as any;candidate.knowledge.name='Updated Person';await chrome.storage.local.set({candidate});});await expect(ext.locator('#scan-results')).toContainText('Updated Person');await ext.locator('#autofill-btn').click();await expect(page.locator('#name')).toHaveValue('Updated Person');await expect(page.locator('#city')).toHaveValue('Jabalpur');
+ }finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}
 });
 
-test('autofill targets the scanned iframe without filling the parent page',async()=>{const http=await import('node:http');const server=http.createServer((req,res)=>{res.setHeader('content-type','text/html');res.end(req.url==='/frame'?'<form><label>Full name<input></label><label>Email<input type="email"></label><label>Mobile number<input type="tel"></label></form>':'<label>Email<input type="email" id="parent-email"></label><iframe src="/frame" style="width:600px;height:400px"></iframe>');});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const extension=path.resolve('dist');const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');const page=await context.newPage();await page.goto(url);await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Frame Person',email:'frame@example.test',phone:'+1 555 123 4567'},documents:[],projects:[]}});});const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await ext.getByRole('button',{name:'This application',exact:true}).click();await expect(ext.locator('#autofill-btn')).toBeVisible();await ext.locator('#autofill-btn').click();await expect(page.frameLocator('iframe').getByLabel('Mobile number')).toHaveValue('+1 555 123 4567');await expect(page.frameLocator('iframe').getByLabel('Email',{exact:true})).toHaveValue('frame@example.test');await expect(page.locator('#parent-email')).toHaveValue('');}finally{await context.close();await new Promise<void>(r=>server.close(()=>r()));}});
+test('autofill targets the scanned iframe without filling the parent page',async()=>{const http=await import('node:http');const server=http.createServer((req,res)=>{res.setHeader('content-type','text/html');res.end(req.url==='/frame'?'<form><label>Full name<input></label><label>Email<input type="email"></label><label>Mobile number<input type="tel"></label><label>Resume<input type="file"></label></form>':'<label>Email<input type="email" id="parent-email"></label><iframe src="/frame" style="width:600px;height:400px"></iframe>');});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const {context,cleanup}=await launchTestExtension({grantLocalhost:true});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');const page=await context.newPage();await page.goto(url);await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Frame Person',email:'frame@example.test',phone:'+1 555 123 4567'},documents:[],projects:[]}});});const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await ext.getByRole('button',{name:'This application',exact:true}).click();await ext.locator('#start-scan-btn').click();await expect(ext.locator('#autofill-btn')).toBeVisible();await ext.locator('#autofill-btn').click();await expect(page.frameLocator('iframe').getByLabel('Mobile number')).toHaveValue('+1 555 123 4567');await expect(page.frameLocator('iframe').getByLabel('Email',{exact:true})).toHaveValue('frame@example.test');await expect(page.locator('#parent-email')).toHaveValue('');}finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}});
 
-test('two-way workspace: manual website values, consent, panel fill and exact answer reuse',async()=>{const http=await import('node:http');const server=http.createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end('<form><label>Full name<input></label><label>Email<input type="email"></label><label>Phone<input type="tel"></label><label>Current location<input id="location"></label><label>Willing to relocate<input type="checkbox" id="relocate"></label><label>Why this company?<textarea id="why"></textarea></label></form><input type="password" aria-label="Password" value="never-capture-me">');});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const extension=path.resolve('dist');const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Test Person',phone:'+91 9876543210'},documents:[],projects:[]}});});const page=await context.newPage();await page.goto(url);const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await ext.getByRole('button',{name:'This application',exact:true}).click();await expect(ext.locator('#scan-results')).toContainText('+91 9876543210');await page.locator('#location').fill('Jabalpur');await expect(ext.locator('#scan-results')).toContainText('Jabalpur');const before=await worker.evaluate(async()=>((await chrome.storage.local.get('candidate')).candidate as any).knowledge);expect(before.legacy?.location).toBeUndefined();await ext.locator('.af-existing-details > summary').click();await ext.getByRole('button',{name:'Save for future applications Current location',exact:true}).click();await expect.poll(()=>worker.evaluate(async()=>((await chrome.storage.local.get('candidate')).candidate as any).knowledge.legacy.location)).toBe('Jabalpur');await ext.getByLabel('Answer Willing to relocate',{exact:true}).selectOption('true');await ext.getByRole('button',{name:'Save & Autofill Willing to relocate',exact:true}).click();await expect(page.locator('#relocate')).toBeChecked();await ext.getByLabel('Answer Why this company?',{exact:true}).fill('The role matches my goals.');await ext.getByRole('button',{name:'Save & Autofill Why this company?',exact:true}).click();await expect(page.locator('#why')).toHaveValue('The role matches my goals.');await page.reload();await expect(ext.getByLabel('Answer Why this company?',{exact:true})).toHaveValue('The role matches my goals.');await expect(ext.locator('#scan-results')).not.toContainText('never-capture-me');}finally{await context.close();await new Promise<void>(r=>server.close(()=>r()));}});
+test('two-way workspace: manual website values, consent, panel fill and exact answer reuse',async()=>{const http=await import('node:http');const server=http.createServer((_req,res)=>{res.setHeader('content-type','text/html');res.end('<form><label>Full name<input></label><label>Email<input type="email"></label><label>Phone<input type="tel"></label><label>Current location<input id="location"></label><label>Willing to relocate<input type="checkbox" id="relocate"></label><label>Why this company?<textarea id="why"></textarea></label></form><input type="password" aria-label="Password" value="never-capture-me">');});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const {context,cleanup}=await launchTestExtension({grantLocalhost:true});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await worker.evaluate(async()=>{await chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Test Person',phone:'+91 9876543210'},documents:[],projects:[]}});});const page=await context.newPage();await page.goto(url);const ext=await context.newPage();await ext.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await ext.getByRole('button',{name:'This application',exact:true}).click();await ext.locator('#start-scan-btn').click();await expect(ext.locator('#scan-results')).toContainText('+91 9876543210');await page.locator('#location').fill('Jabalpur');await expect(ext.locator('#scan-results')).toContainText('Jabalpur');const before=await worker.evaluate(async()=>((await chrome.storage.local.get('candidate')).candidate as any).knowledge);expect(before.legacy?.location).toBeUndefined();await ext.getByRole('button',{name:'Save for future applications Current location',exact:true}).click();await expect.poll(()=>worker.evaluate(async()=>((await chrome.storage.local.get('candidate')).candidate as any).knowledge.legacy.location)).toBe('Jabalpur');await ext.getByLabel('Answer Willing to relocate',{exact:true}).selectOption('true');await ext.getByRole('button',{name:'Save & Autofill Willing to relocate',exact:true}).click();await expect(page.locator('#relocate')).toBeChecked();await ext.getByLabel('Answer Why this company?',{exact:true}).fill('The role matches my goals.');await ext.getByRole('button',{name:'Save & Autofill Why this company?',exact:true}).click();await expect(page.locator('#why')).toHaveValue('The role matches my goals.');await page.reload();await expect(ext.locator('#start-scan-btn')).toBeVisible();await ext.locator('#start-scan-btn').click();await expect(ext.getByLabel('Answer Why this company?',{exact:true})).toHaveValue('The role matches my goals.');await expect(ext.locator('#scan-results')).not.toContainText('never-capture-me');}finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}});
 
-test('Northstar continuous consent fills newly revealed approved fields and stops when disabled',async()=>{const http=await import('node:http');const {readFile}=await import('node:fs/promises');const html=await readFile(path.resolve('mock/index.html'),'utf8');const server=http.createServer((_q,r)=>{r.setHeader('content-type','text/html; charset=utf-8');r.end(html);});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const extension=path.resolve('dist');const context=await chromium.launchPersistentContext('',{channel:'chromium',headless:true,args:[`--disable-extensions-except=${extension}`,`--load-extension=${extension}`]});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await worker.evaluate(async()=>chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Northstar Candidate',email:'candidate@example.test',phone:'+91 9876543210',location:{city:'Jabalpur'},links:[{type:'Portfolio',url:'https://portfolio.example.test'},{type:'Certificate',url:'https://certificate.example.test'}],preferences:{noticePeriod:'Immediate',relocation:'Yes'},provenance:{'links.0':{origin:'user-reviewed'},'links.1':{origin:'resume-extracted'}}},documents:[],projects:[]}}));const site=await context.newPage();await site.goto(url);const panel=await context.newPage();await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await panel.getByRole('button',{name:'This application',exact:true}).click();const toggle=panel.getByLabel('Autofill new fields during this application',{exact:true});await expect(toggle).not.toBeChecked();await panel.locator('#autofill-btn').click();await expect(site.getByLabel('Full name',{exact:true})).toHaveValue('Northstar Candidate');await expect(site.getByLabel('E-mail',{exact:true})).toHaveValue('candidate@example.test');await expect(site.getByLabel('Immediately',{exact:true})).toBeChecked();await expect(site.getByLabel('Willing to relocate',{exact:true})).toBeChecked();await toggle.check();await site.getByRole('button',{name:'Next step',exact:true}).click();await expect(site.getByLabel('Portfolio',{exact:true})).toHaveValue('https://portfolio.example.test');await expect(panel.locator('#locate-submit-btn')).toBeVisible();await panel.locator('#locate-submit-btn').click();await expect(panel.getByRole('status')).toContainText('Preview completion');await expect(site.locator('#result')).toHaveText('');await toggle.uncheck();await site.evaluate(()=>{const l=document.createElement('label');l.textContent='City';l.append(document.createElement('input'));document.querySelector('#application')!.append(l);});await expect(panel.locator('#scan-results')).toContainText('City');await expect(panel.locator('#scan-results')).toContainText('Jabalpur');await site.waitForTimeout(600);await expect(site.getByLabel('City',{exact:true})).toHaveValue('');await expect(panel.locator('#scan-results')).not.toContainText('Draft — not applied');await panel.getByLabel('Answer Tell us more',{exact:true}).fill('');await panel.getByRole('button',{name:'Save & Autofill Tell us more',exact:true}).click();await expect(panel.getByRole('status')).toContainText('Invalid Tell us more: Please enter an answer.');await panel.getByLabel('Answer Tell us more',{exact:true}).fill('One-off answer');await panel.getByRole('button',{name:'Fill now Tell us more',exact:true}).click();await expect(site.getByLabel('Tell us more',{exact:true})).toHaveValue('One-off answer');await expect(panel.getByLabel('Answer Tell us more',{exact:true})).toHaveCount(0);const storedAnswers=await worker.evaluate(async()=>await chrome.storage.local.get('approvedAnswers'));expect(JSON.stringify(storedAnswers||{})).not.toContain('One-off answer');await toggle.check();await site.reload();await expect(toggle).not.toBeChecked();}finally{await context.close();await new Promise<void>(r=>server.close(()=>r()));}});
+test('Northstar continuous consent fills newly revealed approved fields and stops when disabled',async()=>{const http=await import('node:http');const {readFile}=await import('node:fs/promises');const html=await readFile(path.resolve('mock/index.html'),'utf8');const server=http.createServer((_q,r)=>{r.setHeader('content-type','text/html; charset=utf-8');r.end(html);});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r));const url=`http://127.0.0.1:${(server.address()as any).port}/`;const {context,cleanup}=await launchTestExtension({grantLocalhost:true});try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await worker.evaluate(async()=>chrome.storage.local.set({candidate:{version:1,onboardingStarted:true,knowledge:{name:'Northstar Candidate',email:'candidate@example.test',phone:'+91 9876543210',location:{city:'Jabalpur'},links:[{type:'Portfolio',url:'https://portfolio.example.test'},{type:'Certificate',url:'https://certificate.example.test'}],preferences:{noticePeriod:'Immediate',relocation:'Yes'},provenance:{'links.0':{origin:'user-reviewed'},'links.1':{origin:'resume-extracted'}}},documents:[],projects:[]}}));const site=await context.newPage();await site.goto(url);const panel=await context.newPage();await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);await panel.getByRole('button',{name:'This application',exact:true}).click();await panel.locator('#start-scan-btn').click();const toggle=panel.getByLabel('Autofill new fields during this application',{exact:true});await expect(toggle).not.toBeChecked();await panel.locator('#autofill-btn').click();await expect(site.getByLabel('Full name',{exact:true})).toHaveValue('Northstar Candidate');await expect(site.getByLabel('E-mail',{exact:true})).toHaveValue('candidate@example.test');await expect(site.getByLabel('Immediately',{exact:true})).toBeChecked();await expect(site.getByLabel('Willing to relocate',{exact:true})).toBeChecked();await toggle.check();await site.getByRole('button',{name:'Next step',exact:true}).click();await expect(site.getByLabel('Portfolio',{exact:true})).toHaveValue('https://portfolio.example.test');await expect(panel.locator('#locate-submit-btn')).toBeVisible();await panel.locator('#locate-submit-btn').click();await expect(panel.getByRole('status')).toContainText('Preview completion');await expect(site.locator('#result')).toHaveText('');await toggle.uncheck();await site.evaluate(()=>{const l=document.createElement('label');l.textContent='City';l.append(document.createElement('input'));document.querySelector('#application')!.append(l);});await expect(panel.locator('#scan-results')).toContainText('City');await expect(panel.locator('#scan-results')).toContainText('Jabalpur');await site.waitForTimeout(600);await expect(site.getByLabel('City',{exact:true})).toHaveValue('');await expect(panel.locator('#scan-results')).not.toContainText('Draft — not applied');await panel.getByLabel('Answer Tell us more',{exact:true}).fill('');await panel.getByRole('button',{name:'Save & Autofill Tell us more',exact:true}).click();await expect(panel.getByRole('status')).toContainText('Invalid Tell us more: Please enter an answer.');await panel.getByLabel('Answer Tell us more',{exact:true}).fill('One-off answer');await panel.getByRole('button',{name:'Fill now Tell us more',exact:true}).click();await expect(site.getByLabel('Tell us more',{exact:true})).toHaveValue('One-off answer');await expect(panel.getByLabel('Answer Tell us more',{exact:true})).toHaveCount(0);const storedAnswers=await worker.evaluate(async()=>await chrome.storage.local.get('approvedAnswers'));expect(JSON.stringify(storedAnswers||{})).not.toContain('One-off answer');await toggle.check();await site.reload();await expect(panel.locator('#start-scan-btn')).toBeVisible();}finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}});

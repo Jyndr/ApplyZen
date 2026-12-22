@@ -1375,6 +1375,127 @@ pre {
   color: var(--danger);
 }
 
+/* Universal extraction UI additions */
+.ux-idle-title {
+  margin: 8px 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.ux-top-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 4px;
+}
+
+.ux-session-actions {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+  flex-wrap: wrap;
+}
+
+.danger-text {
+  color: var(--danger);
+}
+
+.ux-q-card {
+  align-items: flex-start;
+}
+
+.ux-q-order {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--primary);
+  background: var(--primary-soft);
+  border: 1px solid var(--primary-border);
+  border-radius: 6px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+}
+
+.ux-q-meta {
+  display: block;
+  font-size: 11.5px;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+.ux-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 4px;
+}
+
+.ux-opt-chip {
+  font-size: 11.5px;
+  color: var(--text-secondary);
+  background: var(--surface-tint);
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  padding: 1px 8px;
+}
+
+.ux-opt-details {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ux-sublist {
+  margin: 4px 0 0 16px;
+  padding: 0;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.ux-diagnostics {
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: var(--surface-subtle);
+  padding: 8px 12px;
+  font-size: 12px;
+}
+
+.ux-diagnostics > summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.ux-diag-body {
+  margin-top: 8px;
+}
+
+.ux-diag-grid {
+  display: grid;
+  grid-template-columns: minmax(120px, 1fr) 1.4fr;
+  gap: 4px 10px;
+  margin: 0;
+}
+
+.ux-diag-grid dt {
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.ux-diag-grid dd {
+  margin: 0;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.ux-diag-sub {
+  margin: 8px 0 2px;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
 .quick-links-confirm {
   margin: 0 0 12px;
 }
