@@ -151,3 +151,12 @@ ApplyPilot now operates **inactive by default** with zero automatic job-portal d
   - Removed the `"Autofill new fields during this application"` checkbox from the main UI. Clicking **Start Scan** runs extraction and immediately auto-fills verified, unambiguous, non-consent, non-password, supported empty fields (monitoring dynamically revealed and dependent dropdown fields). Toggleable via **Profile → Settings & advanced → Auto-fill verified fields after Start Scan** (`autoFillEnabled`, default `true`).
   - Removed `Q1` numbering, control types, extraction strategies, frame IDs, candidate counts, and per-card scope/project/expiry controls from the consumer UI. Unanswered cards show label, required `*`, appropriate native input, and a single context-sensitive button (`Fill` / `Review & fill` / `Copy`), plus `Fill all entered` for 2+ drafts. Optional unanswered fields and **Completed fields** (`Label — Value — ✓`) collapse by default.
   - Preserved scoped answer memory internally: `src/scanner-ui.ts` conservatively saves inline `Fill` values under `'application'` scope so unverified hostnames never leak answers across jobs, while `inferDefaultScope()` lives in `src/answer-memory.ts` for future advanced memory controls. Management lives inside **Profile → Settings & advanced → Saved answer memory**, and **Developer diagnostics** is gated behind **Developer mode** (default `false`).
+
+## Identity helper boundary (2026-12-22 cleanup batch)
+
+`candidate-identity.ts` owns the pure name-component and international-phone parsing
+helpers. `match.ts` imports them for fill planning and re-exports them to preserve
+existing callers. The algorithms and calling-code table are unchanged; this module
+boundary does not establish international naming or phone-number correctness.
+Profile JSON export now uses the existing `files.download` blob-download lifecycle.
+Storage keys, serialization and download filenames remain unchanged.

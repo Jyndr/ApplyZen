@@ -169,26 +169,26 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   { field: 'consent', pattern: /\b(?:i\s+(?:agree|consent|acknowledge|certify|attest|confirm|declare|understand|have\s+read)|privacy\s+(?:policy|notice|statement)|terms\s+(?:and\s+conditions|of\s+(?:use|service))|data\s+protection|gdpr|legal\s+declaration|acknowledg(?:e|ment)|candidate\s+declaration|background\s+check\s+consent|sms\s+consent|consent\s+to\s+(?:receive|process|the))\b/i, confidence: 'high', label: 'consent/legal declaration' },
   { field: 'linkedin', pattern: /\blinked\s*-?\s*in\b/i, confidence: 'high', label: 'LinkedIn alias' },
   { field: 'github', pattern: /\bgit\s*-?\s*hub\b/i, confidence: 'high', label: 'GitHub alias' },
-  { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|atcoder|codolio|coding profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
+  { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|atcoder|codolio|coding(?:\s+challenge)?\s+profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
   { field: 'portfolio', pattern: /\b(?:portfolio|personal website|personal site|website url|homepage|blog url)\b/i, confidence: 'high', label: 'portfolio/website alias' },
   { field: 'photo', pattern: /\b(?:photo|headshot|profile\s+picture|photograph|avatar)\b/i, confidence: 'high', label: 'photo alias' },
   { field: 'coverLetter', pattern: /\bcover\s*letter\b/i, confidence: 'high', label: 'cover letter alias' },
   { field: 'resume', pattern: /\b(?:resume|cv|curriculum vitae|easy apply)\b/i, confidence: 'high', label: 'resume upload alias' },
-  { field: 'email', pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?)\b/i, confidence: 'high', label: 'email alias' },
-  { field: 'phoneCountryCode', pattern: /\b(?:country\s*(?:phone|calling|dial(?:ing)?)\s*code|phone\s*country\s*code|dial(?:ing)?\s*code|calling\s*code|isd\s*code|phone\s*code|country\s*code|area\s*code\s*\/?\s*country\s*code)\b/i, confidence: 'high', label: 'country calling code alias' },
+  { field: 'email', pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?|correo\s+electr[oó]nico)\b/i, confidence: 'high', label: 'email alias' },
+  { field: 'phoneCountryCode', pattern: /\b(?:country\s*(?:phone|calling|dial(?:l?ing)?)\s*code|phone\s*country\s*code|dial(?:l?ing)?\s*code|calling\s*code|isd\s*code|phone\s*code|country\s*code|area\s*code\s*\/?\s*country\s*code)\b/i, confidence: 'high', label: 'country calling code alias' },
   { field: 'phoneExtension', pattern: /\b(?:phone\s*ext(?:ension)?|ext(?:ension)?)\b/i, confidence: 'high', label: 'phone extension alias' },
-  { field: 'phone', pattern: /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
+  { field: 'phone', pattern: /\b(?:phone(?:\s+number|\s+no\.?)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
   { field: 'salutation', pattern: /\bsalutation\b/i, confidence: 'high', label: 'salutation alias' },
-  { field: 'firstName', pattern: /^(?!.*\bpreferred\b).*\b(?:first\s+name|given\s+name|forename)\b/i, confidence: 'high', label: 'first name alias' },
-  { field: 'lastName', pattern: /\b(?:last\s+name|family\s+name|surname)\b/i, confidence: 'high', label: 'last name alias' },
-  { field: 'fullName', pattern: /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|^name$)\b/i, confidence: 'high', label: 'full name alias' },
+  { field: 'firstName', pattern: /^(?!.*\bpreferred\b).*\b(?:first\s+name|given\s+name|forename|pr[eé]nom|vorname)\b/i, confidence: 'high', label: 'first name alias' },
+  { field: 'lastName', pattern: /\b(?:last\s+name|family\s+name|surname|nom\s+de\s+famille)\b/i, confidence: 'high', label: 'last name alias' },
+  { field: 'fullName', pattern: /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|nombre\s+completo|^name$)\b/i, confidence: 'high', label: 'full name alias' },
   { field: 'relocation', pattern: /\b(?:willing\s+to\s+relocate|relocation|open\s+to\s+relocat)\b/i, confidence: 'high', label: 'relocation alias' },
   { field: 'workAuthorization', pattern: /\b(?:work\s+authori[sz]ation|visa\s+sponsorship|require\s+sponsorship|authorized\s+to\s+work|eligible\s+to\s+work)\b/i, confidence: 'high', label: 'work authorization alias' },
   { field: 'noticePeriod', pattern: /\bnotice\s+period\b/i, confidence: 'high', label: 'notice period alias' },
   { field: 'availability', pattern: /\b(?:availability|available\s+to\s+start|earliest\s+start|start\s+date|when\s+can\s+you\s+start|joining\s+date)\b/i, confidence: 'high', label: 'availability alias' },
   { field: 'expectedCompensation', pattern: /\b(?:expected\s+(?:salary|ctc|compensation|pay)|salary\s+expectation|desired\s+salary|compensation|expected\s+lpa)\b/i, confidence: 'high', label: 'compensation alias' },
-  { field: 'postalCode', pattern: /\b(?:postal\s+code|zip\s*\/?\s*postal\s*code|zip\s*code|pin\s*code|pincode)\b/i, confidence: 'high', label: 'postal code alias' },
-  { field: 'city', pattern: /\b(?:current\s+)?city\b/i, confidence: 'medium', label: 'city alias' },
+  { field: 'postalCode', pattern: /\b(?:post(?:al\s+code|code)|zip\s*\/?\s*postal\s*code|zip\s*code|pin\s*code|pincode)\b/i, confidence: 'high', label: 'postal code alias' },
+  { field: 'city', pattern: /\b(?:current\s+)?city\b|\bwohnort\b|\bcurrent\s+loc\.?(?:\b|$)/i, confidence: 'medium', label: 'city alias' },
   { field: 'state', pattern: /\b(?:state|state\s*\/\s*province|province|region)\b/i, confidence: 'medium', label: 'state/province alias' },
   { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
   { field: 'location', pattern: /\b(?:location|where\s+are\s+you\s+based|work\s+mode|remote|on[\s-]?site|hybrid)\b/i, confidence: 'medium', label: 'location alias' },
@@ -199,7 +199,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   { field: 'country', pattern: /\bcountry\s+(?:where|of)\s+(?:degree|education|graduation)\b|\bcountry\b/i, confidence: 'medium', label: 'country alias' },
   { field: 'institution', pattern: /\b(?:university|college|school|institute(?:\s*\/\s*school)?|institution|alma\s+mater)\b/i, confidence: 'medium', label: 'institution alias' },
   { field: 'degree', pattern: /\b(?:degree|qualification|program\s+of\s+study)\b/i, confidence: 'medium', label: 'degree alias' },
-  { field: 'graduationYear', pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation)\b/i, confidence: 'high', label: 'graduation year alias' },
+  { field: 'graduationYear', pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation|grad\s+yr)\b/i, confidence: 'high', label: 'graduation year alias' },
   { field: 'gpa', pattern: /\b(?:cgpa|gpa|grade\s+point)\b/i, confidence: 'high', label: 'GPA/CGPA alias' },
   { field: 'positionApplied', pattern: /\b(?:position\s+applied(?:\s+for)?|applying\s+for|role\s+applied(?:\s+for)?)\b/i, confidence: 'high', label: 'position applied alias' },
   { field: 'company', pattern: /\b(?:current\s+company|current\s+employer|employer|organization|company(?:\s+name)?)\b/i, confidence: 'medium', label: 'company alias' },
@@ -209,7 +209,14 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
 ];
 
 function normalizeText(value: string): string {
-  return value.replace(/[*:\s]+$/g, '').replace(/\s+/g, ' ').trim();
+  // NFKC converts fullwidth punctuation/spaces (e.g., "E－mail　address") to ASCII equivalents.
+  const nfkc = value.normalize('NFKC').replace(/[*:\s]+$/g, '').trim();
+  // Collapse visual letter-spacing runs like "F i r s t  n a m e" -> "First name".
+  const collapsed = nfkc
+    .split(/\s{2,}/)
+    .map(seg => (/^(?:[A-Za-z]\s){2,}[A-Za-z]$/.test(seg) ? seg.replace(/\s+/g, '') : seg))
+    .join(' ');
+  return collapsed.replace(/\s+/g, ' ').trim();
 }
 
 export function classifyField(raw: RawFieldDescriptor): DetectedField {
@@ -258,6 +265,13 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   // Resolve question intent before factual aliases or browser autocomplete.
   const question = label || raw.placeholder;
   const defer = (reason: string): DetectedField => ({...raw, status:'ambiguous', confidence:'low', reason});
+  // The profile stores primary contact and current residence only. A qualifier
+  // requesting a different fact must not inherit those values through an alias.
+  if (/\b(?:work|corporate|business|academic|university|alternate|alternative|secondary|backup)\b.*\b(?:e[- ]?mail|phone|telephone|mobile)\b|\bwhats\s*app\b|\b(?:mailing|permanent)\s+address\b|\bbackground\s+(?:screening|check)\b|\bcountry\s+of\s+birth\b/i.test(question))
+    return defer('Requested contact or address variant is not represented by the primary profile fact');
+  if (/\b(?:phone|mobile|telephone)(?:\s+no\.?)?\b.*\b(?:including|with|incl\.?)\s+(?:the\s+)?(?:country\s+code|isd)\b/i.test(question))
+    return {...raw,status:'recognized',canonical:'phone',confidence:'high',reason:'Complete international phone number requested'};
+
   if (/\b(?:reference|referee|emergency contact|managers?|supervisors?)(?:['’]s)?\b/i.test(question))
     return defer('Question concerns another person — needs clarification');
   if (/\b(?:current|present|previous|currently)\b.*\b(?:salary|compensation|pay|ctc)\b|\bcompensation\b.*\bcurrently\b|\b(?:already|not|never|if|unless|only)\b.*\brelocat|\brelocat\w*\b.*\b(?:if|unless|only)\b|\bgithub\b.*\bexperience\b/i.test(question))

@@ -286,3 +286,23 @@ oracles, new sealed evaluation corpus (earlier held-out wording was exposed duri
 framework controls, distinct complex workflows, stage-specific extraction/retrieval metrics,
 automated root-cause triage, persisted aggregate resource reports and overnight browser tests.
 The comprehensive testing request is not complete and Phase 5 remains paused.
+
+## Cleanup first-batch validation — 2026-12-22
+
+Before and after: build/type checking PASS, 68 unit tests PASS, 126 browser tests
+PASS with generated forms enabled. Deterministic catalogue results identical;
+planner results identical excluding timing. See CLEANUP_AUDIT.md for rollback,
+raw report paths, timing comparison and incomplete audit scope. Assertions and
+expected results were not changed.
+
+## Curated dataset first integration — 2026-12-22
+
+See CURATED_TESTING.md for category-level accounting and incomplete scope. Build
+and type checking passed; 70 unit tests across 17 files passed (355 ms). The
+question evaluation enumerates all 500 but executes only 39 materialized cases:
+38 correct, one known incorrect proposal. Nine baseline failures were corrected
+with generalized intent guards and aliases, covered by strict regression assertions.
+The first Playwright collection attempt failed on a missing JSON import attribute;
+corrected the harness import and reran. No external AI calls were added.
+
+Browser validation: 34 passed, 0 unexpected failures, 100 skipped, 40.93 seconds. The 100 opt-in generated matrix cases were skipped; eight curated fixtures and 26 existing/lifecycle tests ran. Raw report: `/tmp/applypilot-curated-browser.json`.

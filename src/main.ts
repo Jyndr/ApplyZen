@@ -288,7 +288,11 @@ $('document').addEventListener('change',()=>{const file=$<HTMLInputElement>('doc
 action('prompt',()=>{$<HTMLTextAreaElement>('prompt-output').value=projectPrompt(value('repository'),value('context'));});
 action('copy',async()=>{await navigator.clipboard.writeText(value('prompt-output'));status('Prompt copied.');});
 action('approve-project',async()=>{const report=reportSchema.parse(JSON.parse(value('report')));const existing=state.projects.find(p=>p.report.repository===report.repository);const project={id:existing?.id||crypto.randomUUID(),report,origin:value('report-origin') as 'user-provided'|'ai-generated-and-user-approved',approvedAt:new Date().toISOString()};const currentDraft=readProfile();const next={...state,projects:[...state.projects.filter(p=>p.id!==project.id),project]};await save(next);state=next;render(currentDraft);status('Reviewed project saved.');});
-action('export',async()=>{const url=URL.createObjectURL(new Blob([JSON.stringify({...state,approvedAnswers:await (await import('./answers')).approvedAnswers()},null,2)],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download='applypilot-data.json';a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);});
+action('export', async () => {
+ const approvedAnswers = await (await import('./answers')).approvedAnswers();
+ const blob = new Blob([JSON.stringify({...state, approvedAnswers}, null, 2)], {type: 'application/json'});
+ download(blob, 'applypilot-data.json');
+});
 action('delete',async()=>{if(!confirm('Permanently delete all ApplyPilot data in this browser?'))return;await clearOriginals();await clear();state=emptyState();pending=undefined;pendingFile=undefined;$('review').replaceChildren();for(const id of ['report','context','repository','prompt-output'])$<HTMLInputElement>(id).value='';render();show('upload');status('All local candidate data deleted. Exported files are unaffected.');});
 $<HTMLTextAreaElement>('report').value=JSON.stringify({title:'',repository:'https://github.com/',overview:'',functionality:[],technologies:[],architecture:'',implementation:'',decisions:[],challenges:[],security:'',performance:'',testing:'',limitations:[],personalContributions:[],sources:[{path:'README.md',claim:''}]},null,2);
 
