@@ -68,33 +68,23 @@ export function editor(parent:HTMLElement,knowledge:Knowledge,quick=false){
  field(prefGrid,'Earliest available start date',String(k.preferences.startDate||''),v=>k.preferences.startDate=v,'date');
  if(Object.keys(k.legacy).length){const old=section('Previous profile notes (preserved)');const oldGrid=document.createElement('div');oldGrid.className='field-stack';old.body.append(oldGrid);for(const [key,v]of Object.entries(k.legacy))field(oldGrid,key,v,value=>k.legacy[key]=value,'textarea');}
  if(quick){
-  const items:[string,number][]=[['skills',k.skills.length],['education entries',k.education.length],['roles',k.experience.length],['projects',k.projects.length],['achievements',k.achievements.length],['links',k.links.length]];
-  if(items.some(([,count])=>count>0)){const summary=document.createElement('div');summary.className='extraction-summary';for(const [label,count]of items){const pill=document.createElement('span');pill.className='summary-pill';pill.textContent=`${count} ${label}`;summary.append(pill);}basics.before(summary);}
-  const primaryLinks=k.links.filter(l=>l.url&&['LinkedIn','GitHub','Portfolio / other','Portfolio','Coding profile'].includes(l.type||''));
-  if(primaryLinks.length){
-   const linkPreview=document.createElement('div');linkPreview.className='quick-links-confirm';
-   const confirmToggle=document.createElement('label');confirmToggle.className='af-continuous-toggle';
-   const cb=document.createElement('input');cb.type='checkbox';cb.checked=true;cb.name='confirmLinks';
-   cb.setAttribute('aria-label','Confirm extracted profile links');
-   confirmToggle.append(cb,` Confirm extracted links (${primaryLinks.map(l=>`${l.type}: ${l.url}`).join(' · ')})`);
-   linkPreview.append(confirmToggle);basics.after(linkPreview);
+  const items:[string,number][]=[['skills',k.skills.length],['education',k.education.length],['roles',k.experience.length],['projects',k.projects.length],['achievements',k.achievements.length],['links',k.links.length]];
+  if(items.some(([,count])=>count>0)){const summary=document.createElement('div');summary.className='extraction-summary';for(const [label,count]of items){if(!count)continue;const pill=document.createElement('span');pill.className='summary-pill';pill.textContent=`${count} ${label}`;summary.append(pill);}basics.before(summary);}
+  // Show ALL extracted sections open in one clean scrollable view — zero hidden accordions, zero "Confirm extracted links" checkbox wall.
+  for(const detail of parent.querySelectorAll<HTMLDetailsElement>(':scope > details')){
+   const title=detail.querySelector('summary')!;
+   const cleanLabel=(title.textContent||'').replace(' (optional)','');
+   title.textContent=cleanLabel;
+   detail.hidden=false;
+   detail.open=true;
   }
-  for(const detail of parent.querySelectorAll<HTMLDetailsElement>(':scope > details')){detail.hidden=detail!==loc.details;}
-  loc.details.hidden=!!k.location.city;
  } else {
   for(const detail of parent.querySelectorAll<HTMLDetailsElement>(':scope > details')){
    const title=detail.querySelector('summary')!;const label=title.textContent||'';const key=label.toLowerCase().split(' ')[0];
    const count=key==='professional'?k.links.length:Array.isArray(k[key as keyof Knowledge])?(k[key as keyof Knowledge] as unknown[]).length:null;
-   const prefix=key==='professional'?'links':key;
-   const unreviewed=Object.entries(k.provenance).filter(([path,e])=>path.startsWith(prefix+'.')&&e.origin==='resume-extracted').length;
    const cleanLabel=label.replace(' (optional)','');
-   title.textContent=cleanLabel+(count!==null?` — ${count} ${unreviewed?'detected · review when ready':'entries'}`:'');
-   if(detail.dataset.preferences)continue;
-   const body=detail.querySelector<HTMLElement>('.section-body')!;
-   const row=document.createElement('div');row.className='actions-row';
-   const save=document.createElement('button');save.type='submit';save.className='btn-sm';save.textContent='Save '+cleanLabel.toLowerCase();
-   save.onclick=()=>{for(const [path,e]of Object.entries(k.provenance))if((path===prefix||path.startsWith(prefix+'.'))&&e.origin==='resume-extracted')k.provenance[path]={...e,origin:'user-reviewed'};};
-   row.append(save);body.append(row);
+   title.textContent=cleanLabel+(count!==null?` (${count})`:'');
+   detail.open=true;
   }
  }
  return ()=>k;

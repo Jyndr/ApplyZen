@@ -32,8 +32,7 @@ app.innerHTML=`
   </div>
   <div class="header-actions" role="toolbar" aria-label="ApplyPilot controls">
     <button id="open-profile-btn" class="icon-btn" type="button" title="Profile" aria-label="Profile">${ICON_USER}</button>
-    <button id="expand-workspace-btn" class="icon-btn" type="button" title="${isExpandedView?'Restore side panel':'Expand workspace'}" aria-label="${isExpandedView?'Restore side panel':'Expand workspace'}">${isExpandedView?ICON_MINIMIZE:ICON_MAXIMIZE}</button>
-    <button id="collapse-panel-btn" class="icon-btn" type="button" title="${isExpandedView?'Close tab':'Collapse side panel'}" aria-label="${isExpandedView?'Close tab':'Collapse side panel'}">${ICON_COLLAPSE}</button>
+    <button id="collapse-panel-btn" class="icon-btn" type="button" title="Collapse side panel" aria-label="Collapse side panel">${ICON_COLLAPSE}</button>
   </div>
 </header>
 <div id="profile-back-bar" class="profile-back-bar" hidden>
@@ -170,7 +169,7 @@ function show(step:string){
   if(s===step)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  }
  $('profile-back-bar').hidden=!state.onboardingStarted||!inProfile;
- $('profile-subnav').hidden=!state.onboardingStarted||!inProfile;
+ $('profile-subnav').hidden=true;
  $('settings-tools').hidden=!state.onboardingStarted||!inProfile;
  $('data-tools').hidden=!state.onboardingStarted||!inProfile;
  app.classList.toggle('is-onboarding',!state.onboardingStarted&&(step==='upload'||step==='profile'));
@@ -190,8 +189,13 @@ function render(draft=state.knowledge||blankKnowledge()){
  $('preferences').replaceChildren(prefs);
  const prefActions=document.createElement('div');prefActions.className='actions-row actions-row-start';
  const savePrefs=document.createElement('button');savePrefs.textContent='Save preferences';prefActions.append(savePrefs);$('preferences').append(prefActions);
- const submitRow=document.createElement('div');submitRow.className='actions-row';
- const button=document.createElement('button');button.textContent=quick?'Finish onboarding':'Save profile';submitRow.append(button);form.append(submitRow);
+ const submitRow=document.createElement('div');submitRow.className='actions-row sticky-save-row';
+ const button=document.createElement('button');button.id='save-profile-btn';button.className=quick?'btn-save-dirty':'btn-save-clean';button.textContent=quick?'Save & finish':'Save profile';submitRow.append(button);form.append(submitRow);
+ // Expand extracted profile sections so nothing is hidden behind nested accordions.
+ if(!quick){for(const det of form.querySelectorAll<HTMLDetailsElement>(':scope > details'))det.open=true;}
+ const markDirty=()=>{button.classList.remove('btn-save-clean');button.classList.add('btn-save-dirty');};
+ form.addEventListener('input',markDirty);
+ form.addEventListener('change',markDirty);
  $('documents').replaceChildren();
  for(const doc of state.documents){
   const details=document.createElement('details');details.className='doc-item';
@@ -228,18 +232,9 @@ async function persistProfile(advance:boolean){
  saving=true;
  try{
   const knowledge=knowledgeSchema.parse(readProfile());
-  for(const key of ['name','email','phone']){const e=knowledge.provenance[key];if(e?.origin==='resume-extracted')knowledge.provenance[key]={...e,origin:'user-reviewed'};}
-  const confirmLinks=$('profile').querySelector<HTMLInputElement>('input[name="confirmLinks"]');
-  if(confirmLinks?.checked){
-   for(const [p,e] of Object.entries(knowledge.provenance)){
-    if(p.startsWith('links.')&&e?.origin==='resume-extracted'){
-     const idx=Number(p.slice(6));
-     const link=knowledge.links[idx];
-     if(link&&['LinkedIn','GitHub','Portfolio / other','Portfolio','Coding profile'].includes(link.type||'')){
-      knowledge.provenance[p]={...e,origin:'user-reviewed'};
-     }
-    }
-   }
+  // Mark every submitted field/section as user-reviewed so "review when ready" clears cleanly.
+  for(const [k,e] of Object.entries(knowledge.provenance)){
+   if(e?.origin==='resume-extracted')knowledge.provenance[k]={...e,origin:'user-reviewed'};
   }
   const next={...state,knowledge,onboardingStarted:true,profile:{...state.profile,name:knowledge.name,email:knowledge.email,phone:knowledge.phone},documents:pending?[...state.documents,pending]:state.documents};
   if(pending&&pendingFile)await saveOriginal(pending.id,pendingFile);
@@ -305,7 +300,7 @@ const scanner=mountScanner($('scanner-root'),{
  isExpandedView
 },status);
 
-// Header icon controls (exact order: Profile, Expand/Restore, Collapse)
+// Header icon controls: Profile & Collapse (maximize button removed per user request)
 action('open-profile-btn',()=>{
  if(processing)return;
  if(currentStep==='detect')show('profile');
@@ -315,18 +310,6 @@ action('back-to-app-btn',()=>{
  if(processing)return;
  if(pending){show('profile');status('Save the reviewed profile before returning to the application.');return;}
  show('detect');
-});
-action('expand-workspace-btn',async()=>{
- const tabId=scanner.getTargetTabId();
- if(isExpandedView){
-  if(tabId!==undefined&&chrome.sidePanel?.open){
-   try{await chrome.sidePanel.open({tabId});window.close();return;}catch{/* fallback below */}
-  }
-  status('Open the ApplyPilot toolbar icon on the application tab to restore the side panel.');
-  return;
- }
- const url=chrome.runtime.getURL(`index.html?view=full${tabId!==undefined?'&tabId='+tabId:''}`);
- await chrome.tabs.create({url});
 });
 action('collapse-panel-btn',async()=>{
  await scanner.suspendForCollapse();

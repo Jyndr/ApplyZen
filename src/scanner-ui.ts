@@ -673,30 +673,43 @@ export function mountScanner(
     const { input, options, baseValue } = makeInputControl(q, item, field);
     const body = document.createElement('div');
     body.className = 'ui-q-row';
+    const isUnsupported = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
+    let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    const triggerSync = () => {
+      if (isUnsupported || !input.value.trim()) return;
+      void fillSingleItem(q, item, field, input.value, input, options, true);
+    };
     input.oninput = () => {
       validationErrors.delete(item.key);
       if (input.value === baseValue) drafts.delete(item.key);
       else drafts.set(item.key, input.value);
       updateFillEnteredButton();
+      // Live auto-sync after the user pauses typing (no repetitive Fill click needed).
+      if (syncTimer) clearTimeout(syncTimer);
+      if (!isUnsupported && !(input instanceof HTMLSelectElement) && input.value.trim()) {
+        syncTimer = setTimeout(triggerSync, 450);
+      }
     };
+    if (input instanceof HTMLSelectElement) {
+      input.onchange = triggerSync;
+    }
     body.append(input);
 
-    const action = document.createElement('button');
-    action.type = 'button';
-    action.className = 'btn-sm ui-q-btn';
-    const isUnsupported = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
     if (isUnsupported && (drafts.get(item.key) || item.value)) {
+      const action = document.createElement('button');
+      action.type = 'button';
       action.textContent = 'Copy';
       action.className = 'btn-secondary btn-sm ui-q-btn';
       action.onclick = () => void copyText(drafts.get(item.key) || item.value, action);
+      body.append(action);
     } else if (item.status === 'manual' && item.value) {
+      const action = document.createElement('button');
+      action.type = 'button';
+      action.className = 'btn-secondary btn-sm ui-q-btn';
       action.textContent = 'Review & fill';
       action.onclick = () => void fillSingleItem(q, item, field, input.value, input, options, true);
-    } else {
-      action.textContent = 'Fill';
-      action.onclick = () => void fillSingleItem(q, item, field, input.value, input, options, true);
+      body.append(action);
     }
-    body.append(action);
     card.append(body);
     return card;
   }
@@ -1116,7 +1129,7 @@ export function mountScanner(
       permText.textContent = permissionMessage;
       permBanner.hidden = false;
       permBtn.hidden = !permissionCanRequest;
-      permBtn.textContent = permissionBlockedOrigin ? 'Grant access to this site' : 'Allow scanning on click';
+      permBtn.textContent = permissionBlockedOrigin ? 'Grant access to this site' : 'Grant access once';
     } else {
       permBanner.hidden = true;
     }
@@ -1218,6 +1231,8 @@ export function mountScanner(
     const issueByField = new Map<string, string>();
     const generalIssues: ValidationIssue[] = [];
     for (const issue of allValidationIssues) {
+      // Avoid painting empty required fields red before the user tries to advance/submit.
+      if (issue.source === 'native' && phase !== 'validation-failed') continue;
       if (issue.fieldKey) {
         if (!issueByField.has(issue.fieldKey)) issueByField.set(issue.fieldKey, issue.message);
       } else {

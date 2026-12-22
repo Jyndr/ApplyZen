@@ -1643,13 +1643,24 @@ pre {
   background: var(--surface-subtle);
 }
 
+html,
+body,
+main,
+#scan-results,
+.app-workspace {
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 .ui-done-row > summary {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
   align-items: center;
   gap: 8px;
   cursor: pointer;
   list-style: none;
-  font-size: 12.5px;
+  font-size: 12px;
+  overflow: hidden;
 }
 
 .ui-done-row > summary::-webkit-details-marker {
@@ -1659,7 +1670,10 @@ pre {
 .ui-done-label {
   font-weight: 600;
   color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
+  min-width: 0;
 }
 
 .ui-done-val {
@@ -1667,7 +1681,7 @@ pre {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  flex: 1;
+  min-width: 0;
   text-align: right;
 }
 
@@ -2017,6 +2031,148 @@ main.is-expanded {
 
 main.is-onboarding .header-actions {
   display: none;
+}
+
+/* Smart Save button: light when clean, dark when user made edits */
+.btn-save-clean {
+  background: var(--surface-tint) !important;
+  color: var(--text-secondary) !important;
+  border: 1px solid var(--border) !important;
+  box-shadow: none !important;
+}
+
+.btn-save-dirty {
+  background: #0f172a !important;
+  color: #ffffff !important;
+  border: 1px solid #0f172a !important;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.22) !important;
+}
+
+.sticky-save-row {
+  position: sticky;
+  bottom: 0;
+  padding: 10px 0 4px;
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(6px);
+  border-top: 1px solid var(--border);
+  margin-top: 12px;
+}
+
+/* Compact Simplify-style tightening for application workspace */
+.app-workspace {
+  padding: 8px 10px;
+}
+
+.ui-hero {
+  padding: 8px 10px;
+  margin-bottom: 8px;
+}
+
+.ui-q-card {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+}
+
+.ui-q-label {
+  font-size: 12.5px;
+  line-height: 1.3;
+}
+
+.ui-q-row input,
+.ui-q-row select,
+.ui-q-row textarea {
+  font-size: 12.5px;
+  padding: 5px 8px;
+}
+
+.ui-section-title {
+  margin: 8px 0 5px;
+  font-size: 11px;
+}
+
+.ui-collapse {
+  margin-top: 6px;
+}
+
+.ui-action-footer {
+  margin: 8px -10px -8px;
+  padding: 8px 10px;
+}
+
+/* Modern compact autocomplete dropdown & tighter profile editor */
+.suggestions {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-top: 4px;
+  padding: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  box-shadow: 0 8px 20px rgba(15, 23, 42, 0.08);
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.suggestions:empty {
+  display: none;
+}
+
+.suggestions button {
+  text-align: left;
+  width: 100%;
+  padding: 5px 8px;
+  margin: 0;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+.suggestions button:hover {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.profile-form > details {
+  margin-bottom: 6px;
+  border-radius: 8px;
+}
+
+.profile-form > details > summary {
+  padding: 7px 10px;
+  font-size: 13px;
+}
+
+.section-body {
+  padding: 8px 10px;
+  gap: 6px;
+}
+
+.entry-card {
+  padding: 8px 10px;
+  margin-bottom: 6px;
+}
+
+.field-grid {
+  gap: 6px 8px;
+}
+
+.chip-list {
+  gap: 4px;
+}
+
+.chip {
+  padding: 2px 7px;
+  font-size: 11.5px;
+}
+
+.link-row {
+  gap: 6px;
+  padding: 4px 0;
 }
 
 /* Utility */
