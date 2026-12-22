@@ -128,3 +128,11 @@ it('separates narrative, other-person and preference intent from factual keyword
  expect(classifyField({...base,label:'Describe your experience with GitHub'}).canonical).toBe('openQuestion');
  expect(summarizeScan(['Name','Email','Message'].map(label=>classifyField({...base,label})),1).isApplicationForm).toBe(false);
 });
+
+it('abstains for third-party, conditional and distinct compensation facts even with autocomplete hints', () => {
+  for (const label of ['Manager email', 'Supervisors email', 'Current compensation', 'Compensation currently earned', 'Not willing to relocate', 'Willing to relocate if travel is paid', 'Years of GitHub experience']) {
+    const field = classifyField({key:'regression',tag:'input',type:'text',label,labelSource:'label-for',name:'',id:'',autocomplete:'email',placeholder:'',required:false,existingValue:false,isCustomWidget:false,formIndex:0});
+    expect(field.status, label).toBe('ambiguous');
+    expect(field.canonical, label).toBeUndefined();
+  }
+});

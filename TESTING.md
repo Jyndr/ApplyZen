@@ -204,3 +204,85 @@ Commands: npm run build; npm test; npx playwright test.
   - `multi-step modal workflow: validation error, Continue auto-rescan, confirmation & verified submission` (`2.3 s`, verifying generic ARIA combobox, `contenteditable`, active `<dialog>` scoping excluding background search/newsletter, validation errors, auto-rescan on `Continue`, explicit confirmation before `Submit`, reference number `APP-2026-9841`, and local `applypilotHistory` persistence)
   - `unconfirmed submission never claims success when confirmation text is absent` (`3.1 s`)
   - `held-out multilingual unseen form (French buttons & confirmation) in Brave` (`1.8 s`, `Suivant` / `Précédent` / `Soumettre la candidature` / `Votre candidature a été envoyée`)
+
+## Deterministic baseline harness (2026-12-22, partial)
+
+Commands: `npm run test:quick`, `npm run test:browser`, `npm run benchmark`,
+`npm run test:stress`. Set `BENCHMARK_SEED` to reproduce a run and
+`BENCHMARK_CASES` to change its combination count. JSON results, including every
+classification mismatch and replay index, go to ignored
+`benchmark-results/deterministic.json`. Each run replaces that file.
+
+The corpus currently has **38 independent intents**, not 2,000 independent
+questions. Ten synthetic profiles and case/punctuation variations produce
+10,000 seeded combinations by default. The held-out wording families are
+reported as evaluation cases and are not production tuning inputs. The safety
+assertion fails on unsafe fill proposals; classification mismatches remain
+visible in the report rather than being asserted as passing classifications.
+The stress command repeats this corpus one million times; it is a planner CPU
+stress test, not an overnight browser or memory-leak qualification.
+
+Initial 10,000-case measurement: 9,034 correct classifications (90.34%), zero
+unsafe fill proposals, 4,667 correct abstentions. These counts do not establish
+answer correctness. Genuine AI requirement rate is unknown, explicitly null.
+Unsupported language, missing facts and missing deterministic implementations
+are not evidence that AI is necessary.
+
+Remaining work: representative candidate histories and conflicts, 2,000+
+independently labelled questions, independent answer-value oracles, 100+ generated
+DOM scenarios, actual React/Angular/Vue fixtures, expanded adversarial browser
+coverage, per-split precision/recall and retrieval metrics, resource/observer
+instrumentation and overnight browser stress. Existing browser fixtures remain
+the browser regression suite; this addition does not expand their coverage.
+Phase 5 remains paused.
+
+Validation for this increment: production build passed; 12 unit files / 65 tests
+passed (298 ms); million-combination planner stress passed (1.76 s total Vitest
+run); existing Playwright suite passed 25/25 (36.3 s), including Brave fixtures.
+The first sandboxed browser attempt failed all 25 tests due to browser/localhost
+restrictions; the approved unsandboxed rerun passed. Build emitted existing
+bundle-size and dependency annotation warnings.
+
+## Expanded development infrastructure — 2026-12-22 (still incomplete)
+
+- Independent answer oracle: 150 candidate/question expectations across ten profiles;
+  verifies actual planned values, preserves abstention for unapproved email, and records
+  classification separately in `benchmark-results/answers.json`.
+- Development catalogue: 200 distinct semantic requests and 2,000 phrasings using ten
+  shared request frames. This is **not 2,000 independently authored realistic variations**.
+  `catalogue-evaluation.test.ts` enumerates all 20,000 candidate/question pairs and writes
+  `benchmark-results/catalogue.json`. Passing enumeration is not passing answer accuracy.
+  Initial results: 18,590 correct, 1,410 incorrectly populated, zero omitted expected
+  answers. Missing information dominates this sparse-profile corpus; do not interpret
+  its aggregate correct rate as a representative product success rate. Incorrect answers
+  require root-cause review, including inferred name components and overly broad aliases.
+- Form generator: ten structures crossed with ten behavior settings, 100 matrix cases.
+  Uses actual extension UI activation and website value assertions. Native text/email only;
+  conditional and multistep currently share a reveal transition. This is not yet 100
+  independently designed scenarios or React/Angular/Vue qualification.
+- `npm run test:generated`: build and run generated browser cases. Run all browser cases
+  with `GENERATED_FORMS=1 npx playwright test`. Normal browser runs skip generated cases.
+- CDP attachments measure activation-to-fill elapsed time, page heap and page task time
+  before/after each generated workflow. These are page metrics, not extension-wide memory,
+  CPU attribution, scan-only latency or leak bounds.
+- Lifecycle test instruments MutationObserver in the extension isolated world, checks
+  twenty start/stop cycles, verifies zero active observations after Stop Scan and confirms
+  no scanner injection in an unrelated tab. It does not prove zero total browser overhead.
+
+Regression found: delayed visibility inside open Shadow DOM did not trigger extraction.
+The observer now watches accessible shadow roots and newly inserted hosts. Its single
+`disconnect()` releases all observed roots and the root registry is cleared on Stop Scan.
+Attaching a shadow root to an existing host without any observable DOM mutation still
+requires an explicit rescan; closed roots remain inaccessible.
+
+Validation: production build PASS; 68 unit tests / 15 files PASS (440 ms). Initial
+100-case generated run: 99 passed, one shadow-delayed failure. After the fix, full
+browser suite: **126/126 PASS in 1.9 minutes**, including the generated matrix,
+observer lifecycle and existing Brave fixtures. Generated matrix itself ran Chromium.
+No external AI requests or real application submissions were introduced.
+
+Remaining: independently authored paraphrases, richer candidates, calculation/date/value
+oracles, new sealed evaluation corpus (earlier held-out wording was exposed during fixes),
+framework controls, distinct complex workflows, stage-specific extraction/retrieval metrics,
+automated root-cause triage, persisted aggregate resource reports and overnight browser tests.
+The comprehensive testing request is not complete and Phase 5 remains paused.

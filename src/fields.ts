@@ -258,8 +258,10 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   // Resolve question intent before factual aliases or browser autocomplete.
   const question = label || raw.placeholder;
   const defer = (reason: string): DetectedField => ({...raw, status:'ambiguous', confidence:'low', reason});
-  if (/\b(reference|referee|emergency contact|manager's|supervisor's)\b/i.test(question))
+  if (/\b(?:reference|referee|emergency contact|managers?|supervisors?)(?:['’]s)?\b/i.test(question))
     return defer('Question concerns another person — needs clarification');
+  if (/\b(?:current|present|previous|currently)\b.*\b(?:salary|compensation|pay|ctc)\b|\bcompensation\b.*\bcurrently\b|\b(?:already|not|never|if|unless|only)\b.*\brelocat|\brelocat\w*\b.*\b(?:if|unless|only)\b|\bgithub\b.*\bexperience\b/i.test(question))
+    return defer('Question needs a distinct fact or conditional interpretation');
   if (inputType === 'checkbox' && /\b(?:i\s+(?:agree|consent|acknowledge|certify|attest|confirm|declare|understand|have\s+read)|privacy\s+(?:policy|notice|statement)|terms\s+(?:and\s+conditions|of\s+(?:use|service))|gdpr|declaration|consent\s+to)\b/i.test(question)) {
     return { ...raw, status: 'recognized', canonical: 'consent', confidence: 'high', reason: 'Legal declaration or consent requires direct user action' };
   }

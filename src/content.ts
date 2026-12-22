@@ -127,15 +127,40 @@ if (!globalObj[FLAG]) {
     }
   };
 
+  // A document observer does not cross shadow boundaries. Reuse the same observer
+  // for accessible roots, so disconnect() releases every observation on Stop Scan.
+  const observedRoots = new Set<ShadowRoot>();
+  function observeOpenRoots(root: ParentNode, options: MutationObserverInit) {
+    for (const element of root.querySelectorAll('*')) {
+      if (!element.shadowRoot) continue;
+      if (!observedRoots.has(element.shadowRoot)) {
+        observer?.observe(element.shadowRoot, options);
+        observedRoots.add(element.shadowRoot);
+      }
+      observeOpenRoots(element.shadowRoot, options);
+    }
+  }
+
   function startMonitoring() {
     if (observer || !document.body) return;
+    let options: MutationObserverInit;
     observer = new MutationObserver(mutations => {
       if (!active) return;
+      for (const mutation of mutations) {
+        for (const node of mutation.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          if (node.shadowRoot && !observedRoots.has(node.shadowRoot)) {
+            observer?.observe(node.shadowRoot, options);
+            observedRoots.add(node.shadowRoot);
+          }
+          observeOpenRoots(node, options);
+        }
+      }
       if (!mutations.some(isRelevantMutation)) return;
       if (mutationTimer) clearTimeout(mutationTimer);
       mutationTimer = setTimeout(() => emitUpdate('incremental'), 350);
     });
-    observer.observe(document.body, {
+    options = {
       childList: true,
       subtree: true,
       characterData: true,
@@ -156,7 +181,9 @@ if (!globalObj[FLAG]) {
         'data-application-id',
         'action'
       ]
-    });
+    };
+    observer.observe(document.body, options);
+    observeOpenRoots(document.body, options);
     document.addEventListener('input', onInput, true);
     document.addEventListener('change', onInput, true);
     document.addEventListener('click', onClick, true);
@@ -175,6 +202,7 @@ if (!globalObj[FLAG]) {
     if (observer) {
       observer.disconnect();
       observer = undefined;
+      observedRoots.clear();
     }
     if (mutationTimer) {
       clearTimeout(mutationTimer);

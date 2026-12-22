@@ -138,3 +138,16 @@ work; invisible job changes without observable identity signals cannot be inferr
 - [ ] Expand real-world benchmark from 13 verified forms toward 50–100 (including live public Google Forms, Microsoft Forms, Typeform, Jotform, and user-driven login-gated checks on Workday/LinkedIn/Wellfound/Internshala/Naukri).
 - [ ] Reduce remaining imperfect label cases (`Attach` vs `Resume/CV` on Greenhouse, top autofill dropzone sidebar bleed on Ashby, split `Custom` pronoun checkbox on Lever, humanized ID fallback on DemoQA, composite `Date` label on RoboForm).
 - [ ] Phase 5 (external AI intelligence layer) remains paused until explicitly authorized.
+
+## Pre-Phase-5 deterministic benchmark (partial)
+
+- [x] Seeded planner baseline with independent expected classifications, ten synthetic profiles and failure JSON.
+- [x] Regression guards for third-party contacts, distinct compensation facts and conditional relocation.
+- [ ] Comprehensive corpus, generated browser scenarios, answer oracles and resource metrics (see TESTING.md).
+- [ ] Determine genuine AI requirements from a representative baseline. Phase 5 remains paused.
+
+- [x] Independent planned-value oracle and 20,000-pair development catalogue evaluation.
+- [x] 100-case native DOM matrix, actual-extension value assertions and observer lifecycle regression.
+- [x] Fix delayed Shadow DOM updates discovered by generated tests.
+- [ ] Independently authored question diversity, richer answer fixtures, framework scenarios,
+      clean final holdout and full performance/accuracy reporting remain incomplete.

@@ -10,7 +10,12 @@
     "test:e2e": "npm run build && playwright test",
     "mock": "vite mock --host 127.0.0.1",
     "locations": "node scripts/locations.mjs",
-    "prebuild": "npm run locations"
+    "prebuild": "npm run locations",
+    "test:quick": "vitest run",
+    "test:browser": "npm run test:e2e",
+    "benchmark": "vitest run tests/deterministic-benchmark.test.ts",
+    "test:stress": "BENCHMARK_CASES=1000000 vitest run tests/deterministic-benchmark.test.ts",
+    "test:generated": "npm run build && GENERATED_FORMS=1 playwright test tests/browser/generated.spec.ts"
   },
   "dependencies": {
     "@countrystatecity/countries": "^3.0.2",
