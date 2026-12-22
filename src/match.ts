@@ -1,0 +1,316 @@
+import type { DetectedField } from './fields';
+import type { Knowledge } from './knowledge';
+
+export type FillStatus = 'ready' | 'existing' | 'missing' | 'manual' | 'filled' | 'failed';
+
+export interface FillPlanItem {
+  key: string;
+  label: string;
+  type: string;
+  status: FillStatus;
+  value: string;
+  displayValue: string;
+  matchedOption?: string;
+  isFile?: boolean;
+  fileName?: string;
+  fileDocId?: string;
+  selected: boolean;
+  note?: string;
+}
+
+export interface FillPayloadItem {
+  key: string;
+  type: string;
+  value: string;
+  matchedOption?: string;
+  file?: { name: string; mimeType: string; base64: string };
+}
+
+export interface FillResultItem {
+  key: string;
+  ok: boolean;
+  reason?: string;
+}
+
+export interface MatchOptions {
+  resumeDocId?: string;
+  resumeName?: string;
+}
+
+function normalizeOption(text: string): string {
+  return text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+}
+
+function matchOption(options: string[] | undefined, candidates: string[]): string | undefined {
+  if (!options?.length) return undefined;
+  const cleaned = candidates.map(c => c.trim()).filter(Boolean);
+  for (const candidate of cleaned) {
+    const norm = normalizeOption(candidate);
+    if (!norm) continue;
+    const exact = options.find(o => normalizeOption(o) === norm);
+    if (exact) return exact;
+  }
+  return undefined;
+}
+
+function findLink(knowledge: Knowledge, predicate: (type: string, url: string) => boolean): string {
+  return knowledge.links.find(l => {try{const url=new URL(l.url);return ['http:','https:'].includes(url.protocol)&&predicate((l.type||'').toLowerCase(),url.href.toLowerCase());}catch{return false;}})?.url.trim() || '';
+}
+
+function prefList(knowledge: Knowledge, key: string): string[] {
+  const val = knowledge.preferences[key];
+  if (Array.isArray(val)) return val.map(v => v.trim()).filter(Boolean);
+  if (typeof val === 'string' && val.trim()) return [val.trim()];
+  return [];
+}
+
+function prefText(knowledge: Knowledge, key: string): string {
+  const val = knowledge.preferences[key];
+  return typeof val === 'string' ? val.trim() : Array.isArray(val) ? val[0]?.trim() || '' : '';
+}
+
+function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts: MatchOptions): {
+  value: string;
+  displayValue: string;
+  matchedOption?: string;
+  isFile?: boolean;
+  fileName?: string;
+  fileDocId?: string;
+} | null {
+  const canonical = field.canonical;
+  if (!canonical) return null;
+
+  const nameParts = knowledge.name.trim().split(/\s+/).filter(Boolean);
+  const fullLocation = knowledge.legacy.location || [knowledge.location.city, knowledge.location.state, knowledge.location.country].filter(Boolean).join(', ');
+
+  switch (canonical) {
+    case 'fullName':
+      return knowledge.name.trim() ? { value: knowledge.name.trim(), displayValue: knowledge.name.trim() } : null;
+    case 'firstName':
+      return nameParts.length >= 2 ? { value: nameParts[0], displayValue: nameParts[0] } : null;
+    case 'lastName':
+      return nameParts.length >= 2 ? { value: nameParts.slice(1).join(' '), displayValue: nameParts.slice(1).join(' ') } : null;
+    case 'email':
+      return knowledge.email.trim() ? { value: knowledge.email.trim(), displayValue: knowledge.email.trim() } : null;
+    case 'phone':
+      return knowledge.phone.trim() ? { value: knowledge.phone.trim(), displayValue: knowledge.phone.trim() } : null;
+    case 'city':
+      return knowledge.location.city.trim() ? { value: knowledge.location.city.trim(), displayValue: knowledge.location.city.trim() } : null;
+    case 'state':
+      return knowledge.location.state.trim() ? { value: knowledge.location.state.trim(), displayValue: knowledge.location.state.trim() } : null;
+    case 'country':
+      if (!knowledge.location.country.trim()) return null;
+      return {
+        value: knowledge.location.country.trim(),
+        displayValue: knowledge.location.country.trim(),
+        matchedOption: matchOption(field.options, [knowledge.location.country])
+      };
+    case 'postalCode':
+      return knowledge.location.postalCode.trim() ? { value: knowledge.location.postalCode.trim(), displayValue: knowledge.location.postalCode.trim() } : null;
+    case 'street':
+      return knowledge.location.street.trim() ? { value: knowledge.location.street.trim(), displayValue: knowledge.location.street.trim() } : null;
+    case 'location': {
+      const workModes = prefList(knowledge, 'workMode');
+      if (field.options?.length) {
+        const opt = matchOption(field.options, [...workModes, knowledge.location.city, knowledge.location.state, knowledge.location.country, fullLocation]);
+        return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+      }
+      return fullLocation ? { value: fullLocation, displayValue: fullLocation } : null;
+    }
+    case 'linkedin': {
+      const url = findLink(knowledge, (t, u) => t === 'linkedin' || u.includes('linkedin.com/'));
+      return url ? { value: url, displayValue: url } : null;
+    }
+    case 'github': {
+      const url = findLink(knowledge, (t, u) => t === 'github' || (u.includes('github.com/') && new URL(u).pathname.split('/').filter(Boolean).length === 1));
+      return url ? { value: url, displayValue: url } : null;
+    }
+    case 'portfolio': {
+      const url = findLink(knowledge, (t, u) => t.startsWith('portfolio') && !u.includes('certificate'));
+      return url ? { value: url, displayValue: url } : null;
+    }
+    case 'codingProfile': {
+      const url = findLink(knowledge, t => t === 'coding profile');
+      return url ? { value: url, displayValue: url } : null;
+    }
+    case 'resume':
+      if (field.type === 'file' && opts.resumeDocId && opts.resumeName) {
+        return {
+          value: opts.resumeName,
+          displayValue: opts.resumeName,
+          isFile: true,
+          fileName: opts.resumeName,
+          fileDocId: opts.resumeDocId
+        };
+      }
+      return null;
+    case 'relocation': {
+      const raw = prefText(knowledge, 'relocation');
+      if (!raw || raw === 'Not decided' || raw === 'Not applicable') return null;
+      if (field.type === 'checkbox') {
+        if (/^yes$/i.test(raw)) return { value: 'true', displayValue: 'Yes' };
+        if (/^no$/i.test(raw)) return { value: 'false', displayValue: 'No' };
+        return null;
+      }
+      if (field.options?.length) {
+        const opt = matchOption(field.options, [raw]);
+        return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+      }
+      return { value: raw, displayValue: raw };
+    }
+    case 'workAuthorization': {
+      const raw = prefText(knowledge, 'workAuthorization');
+      if (!raw || raw === 'Not decided' || raw === 'Not applicable') return null;
+      if (/sponsor/i.test(field.label)) return null;
+      if (field.options?.length) {
+        const opt = matchOption(field.options, [raw, raw === 'Authorized' ? 'Yes' : 'No']);
+        return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+      }
+      return { value: raw, displayValue: raw };
+    }
+    case 'noticePeriod': {
+      const raw = prefText(knowledge, 'noticePeriod');
+      if (!raw || raw === 'Not applicable') return null;
+      if (field.options?.length) {
+        const opt = matchOption(field.options, [raw]);
+        return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+      }
+      return { value: raw, displayValue: raw };
+    }
+    case 'availability': {
+      const notice = prefText(knowledge, 'noticePeriod');
+      const start = prefText(knowledge, 'startDate');
+      if (field.options?.length) {
+        const candidates = notice.toLowerCase() === 'immediate' ? ['Immediately', 'Immediate', 'ASAP'] : notice ? [notice, 'Later'] : [];
+        const opt = matchOption(field.options, candidates);
+        return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+      }
+      if (field.type === 'date' && start) return { value: start, displayValue: start };
+      const text = start || notice;
+      return text && text !== 'Not applicable' ? { value: text, displayValue: text } : null;
+    }
+    case 'expectedCompensation': {
+      const comp = prefText(knowledge, 'compensation');
+      if (!comp || comp === 'Not decided' || comp === 'Not applicable') return null;
+      const currency = prefText(knowledge, 'currency');
+      const period = prefText(knowledge, 'paymentPeriod');
+      const formatted = [currency, comp, period && period !== 'Negotiable' ? `/ ${period}` : ''].filter(Boolean).join(' ');
+      return { value: formatted, displayValue: formatted };
+    }
+    case 'specialization': {
+      const v=knowledge.education[0]?.specialization?.trim();return v?{value:v,displayValue:v}:null;
+    }
+    case 'experience': {
+      const v=knowledge.experience.map(e=>[e.role,e.company,e.responsibilities].filter(Boolean).join(' — ')).join('\n');return v?{value:v,displayValue:v}:null;
+    }
+    case 'institution': {
+      const v = knowledge.education[0]?.institution?.trim();
+      return v ? { value: v, displayValue: v } : null;
+    }
+    case 'degree': {
+      const v = knowledge.education[0]?.degree?.trim();
+      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
+    }
+    case 'graduationYear': {
+      const v = knowledge.education[0]?.graduationYear?.trim();
+      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
+    }
+    case 'gpa': {
+      const v = knowledge.education[0]?.grade?.trim();
+      return v ? { value: v, displayValue: v } : null;
+    }
+    case 'company': {
+      const v = knowledge.experience[0]?.company?.trim();
+      return v ? { value: v, displayValue: v } : null;
+    }
+    case 'role': {
+      const v = knowledge.experience[0]?.role?.trim();
+      return v ? { value: v, displayValue: v } : null;
+    }
+    case 'skills': {
+      if (!knowledge.skills.length) return null;
+      const v = knowledge.skills.join(', ');
+      return { value: v, displayValue: v };
+    }
+    default:
+      return null;
+  }
+}
+
+export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opts: MatchOptions = {}): FillPlanItem[] {
+  const items: FillPlanItem[] = [];
+  for (const field of fields) {
+    // Never surface passwords, hidden inputs, buttons or CAPTCHAs in the user UI.
+    if (field.status === 'ignored') continue;
+
+    const label = field.label || 'Untitled question';
+
+    if (field.existingValue) {
+      items.push({
+        key: field.key,
+        label,
+        type: field.role || field.type,
+        status: 'existing',
+        value: '',
+        displayValue: field.currentValue||'',
+        selected: false,
+        note: 'Completed on website'
+      });
+      continue;
+    }
+
+    const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
+    const resolvedPreview = resolveCandidateValue(field, knowledge, opts);
+    let path=paths[field.canonical||''];if(path==='links'){const index=knowledge.links.findIndex(l=>l.url===resolvedPreview?.value);path=index>=0?'links.'+index:path;}
+    const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
+    const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role'].includes(field.canonical||'')&&knowledge.experience.length>1);
+    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',selected:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
+    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',selected:false,note:'Question is ambiguous — answer manually'});continue;}
+    if (field.status === 'unsupported') {
+      const match = resolveCandidateValue(field, knowledge, opts);
+      items.push({
+        key: field.key,
+        label,
+        type: field.role || field.type,
+        status: 'manual',
+        value: match?.value || '',
+        displayValue: match?.displayValue || '',
+        selected: false,
+        note: 'Select directly on page'
+      });
+      continue;
+    }
+
+    const match = resolveCandidateValue(field, knowledge, opts);
+    if(match&&field.options?.length&&!match.matchedOption)match.matchedOption=matchOption(field.options,[match.value]);
+    if(match&&field.options?.length&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,selected:false,note:'Saved answer available — select the matching option manually'});continue;}
+    if (match && (!field.options?.length || match.matchedOption)) {
+      items.push({
+        key: field.key,
+        label,
+        type: field.role || field.type,
+        status: 'ready',
+        value: match.value,
+        displayValue: match.displayValue,
+        matchedOption: match.matchedOption,
+        isFile: match.isFile,
+        fileName: match.fileName,
+        fileDocId: match.fileDocId,
+        selected: true
+      });
+      continue;
+    }
+
+    items.push({
+      key: field.key,
+      label,
+      type: field.role || field.type,
+      status: 'missing',
+      value: '',
+      displayValue: '',
+      selected: false,
+      note: 'No saved answer yet'
+    });
+  }
+  return items;
+}

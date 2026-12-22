@@ -1,0 +1,49 @@
+# ApplyPilot
+
+Phase 1–3: a local-first Chrome MV3 candidate knowledge workspace with job-form detection, deterministic field matching, and consent-gated autofill with assisted copy. No AI service or automatic application submission is implemented.
+
+## Development
+
+Use Node 22.12+ (development environment: Node 24). Run `npm install`, `npm run build`, then open `chrome://extensions`, enable Developer mode, choose **Load unpacked** and select `dist/`. Click the toolbar action to open onboarding. The same UI is registered as a side panel.
+
+`npm run dev` rebuilds on changes; refresh the onboarding page after a rebuild. Reload the extension in chrome://extensions when changing the manifest or service worker. Automatic extension reload is not implemented. `npm run mock` serves the isolated form fixture on localhost. `npm test` runs unit tests. Install Chromium with `npx playwright install chromium`, then run `npm run test:e2e`.
+
+No environment variables or credentials are required. `.env.example` records the policy: never put secrets in a frontend/VITE variable. Do not commit candidate exports or resumes.
+
+## Use
+
+Enter basic information and save. Import a PDF, DOCX or UTF-8 TXT file, review warnings, correct extracted text and approve. A deterministic parser prepopulates a structured draft for review. Conflicting existing basic values are preserved. Add project details through repeatable onboarding fields, use the detailed JSON template, or generate a prompt to manually use in a chatbot and paste its report. Report validation checks structure, not truth. Review every claim and supporting path before approval.
+
+Export downloads JSON. Deletion clears extension data, not previously exported files. Chrome local storage is not application-level encrypted. Original resume files from new imports are retained locally in IndexedDB after approval and can be downloaded. Website upload remains out of scope. Older imports can recover their original file by importing the same resume again. Profile JSON export excludes binaries; download originals separately.
+
+## Engineering choices
+
+TypeScript and Vite give a small modular build without a UI framework. PDF.js extracts text and annotation links locally; Mammoth converts DOCX into a detached document from which only text and safe links are read. Imported HTML is never inserted into the UI. Zod validates profile and project structures. Vitest covers deterministic logic; Playwright loads the actual extension into persistent Chromium, following https://playwright.dev/docs/chrome-extensions.
+
+See ARCHITECTURE.md, ROADMAP.md and TESTING.md for boundaries and limitations. PRODUCT_SPEC.md preserves the complete agreed specification.
+
+## Structured onboarding update
+
+Onboarding starts with resume upload or Continue without resume, then shows a single editable profile. Saving advances to optional job preferences, followed by optional additional knowledge. Saved profiles remain editable through the Profile step. Skills use searchable removable chips, a local categorized vocabulary, aliases and custom values. Location suggestions use a bundled geographic database and accept manual values; no search text leaves the extension. Education, employment, projects and achievements support multiple editable entries. Job preferences include role/employment/work-mode chips, availability, compensation, writing style and custom options.
+
+Resume import now creates a structured draft. Review and edit it, then approve the details together. Saved conflicting basic values are preserved and listed; distinct list entries are appended, so review possible near-duplicates. Original extracted text and normalized text remain separate. Recognition uses conservative section patterns, a skill dictionary, geometric PDF ordering and nearby link evidence. It cannot reliably understand every resume: ambiguous dates remain in source descriptions rather than being converted to invented dates. No personal contributions are inferred.
+
+Existing version-1 profiles migrate on load: basic fields and skills populate the editor, and previous free-text sections remain editable under “Previous profile notes”. Save once to persist the migration. Export includes the structured `knowledge` object and provenance. User entry does not mean independently verified. Report import offers an explicit manual/AI origin selection.
+
+Geographic data attribution, upstream notices and redistribution details: THIRD_PARTY.md. `npm run locations` reproducibly generates the local index, and runs automatically before production builds. Reload the extension in chrome://extensions after rebuilding.
+
+## Two-step onboarding
+
+New users now upload a resume (or skip), review only contact details plus a compact extraction summary, and choose **Finish onboarding**. Missing location is optional. Detailed extracted claims are saved as **resume-extracted**, not silently approved. The dashboard provides collapsed editable sections with counts; open a section and save it when ready. Preferences, resumes and detailed knowledge remain available from navigation. Per-field repetitive status labels have been removed; extraction diagnostics remain under an advanced disclosure.
+
+The latest flow supersedes the earlier multi-step onboarding described above. See EXTRACTION_EVALUATION.md for parser changes, limitations, the proposed one-request AI comparison, and the future progressive-collection contract.
+
+## Autofill reliability audit (2026-12-22)
+
+See AUDIT.md for root causes, corrected data flow and remaining unsupported controls. Reload ApplyPilot in chrome://extensions after `npm run build`, then reload the job page so the new content script is installed. Open **This page**, inspect the proposed values and click **Autofill**. Approved saved profile updates now refresh the panel without reopening it. Review extracted sections before reusing their claims. Custom controls, ambiguous questions and unmatched dropdown choices retain manual/copy fallback. Never submit until you personally review the application.
+
+A native upload field can receive a saved original resume after explicit Autofill; this does not verify the server uploaded it. Earlier text calling all website uploads out of scope is historical. Real ATS compatibility remains unverified. No user data reset is required for these fixes.
+
+## Interactive application workspace
+
+On **This page**, native application fields now have answer controls. Website edits appear after a short debounce. Use **Save for future applications** to remember a completed website answer, or **Save & Autofill** to save and attempt a panel answer. A conflicting saved value prompts before replacement. Failed fills retain the saved answer for Copy/manual use. Existing website values remain protected. Custom question reuse is limited to the exact question and application origin/path/query; inspect each suggestion before applying it.

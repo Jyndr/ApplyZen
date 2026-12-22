@@ -1,0 +1,144 @@
+# Testing and debugging
+
+## Commands
+
+- `npm test`: deterministic profile, safe-link, prompt and report-validation tests.
+- `npm run test:e2e`: builds and loads the real MV3 extension in Playwright Chromium. Covers profile persistence, TXT approval, duplicate detection, invalid report rejection, deletion, generated PDF/DOCX imports, DOCX hyperlinks, sparse PDF warnings and corrupt PDF errors.
+- `npm run mock`: local application fixture with aliases, ambiguous labels, selects, checkbox/radio groups, file upload, custom component, dynamic fields, multi-step navigation and an existing value. Submission is intercepted. Phase 1 does not fill fields.
+
+## Debugging
+
+Open onboarding from the toolbar action, then right-click → Inspect for UI and extraction errors. Inspect the side panel separately. In chrome://extensions select ApplyPilot's service-worker Inspect link for background errors. Inspect `chrome.storage.local.get(null)` from an extension context to view storage; do not paste personal data into public issue reports. No content scripts or backend exist yet; website compatibility and AI request debugging begin in later phases. Reload the extension after manifest/background edits; refresh pages after watch rebuilds.
+
+## Limits of current coverage
+
+Generated fixtures are smoke tests, not representative resume accuracy benchmarks. Multi-column ordering, real image-scanned PDFs, PDF annotation hyperlinks, complex DOCX tables, encrypted PDFs, corrupt DOCX archives, decompression bombs and near-quota datasets need a larger corpus. Missing/conflicting email suggestions are unit-tested. Full extraction precision/recall, latency distributions and memory ceilings have not been measured. AI and form-recognition metrics do not apply in Phase 1. No AI-related feature is claimed tested.
+
+OCR is unavailable. Sparse-page warnings ask users to provide readable text. The PDF parser preserves content order, not guaranteed multi-column reading order. DOCX visual layout is lost. No claim verification against live repositories is performed. Imported reports must be reviewed manually. Concurrent editors can overwrite whole-state changes; use one onboarding tab. Imported documents are limited to 10 MB / 100 PDF pages / 500,000 extracted characters, but these are not complete protection from hostile document resource consumption.
+
+## Execution results
+
+See the final execution record below; do not infer success from test presence.
+
+### 2026-12-21 execution record
+
+- `npm run build`: PASS, TypeScript and Vite production build. Nonfatal upstream Zod annotation warnings and large-bundle warning remain (~855 kB application JS and ~1.27 MB PDF worker, uncompressed).
+- `npm test`: PASS, 1 file / 6 tests, 124 ms final run.
+- `npx playwright test`: PASS, 2 Chromium integration tests, 2.2 s. Initial sandbox launch failed (SIGABRT/EPERM); rerunning with approved process permissions passed both tests.
+- Dependency installation after upgrading PDF.js to 6.5.438 and Vitest to 5.1.2: npm audited 138 packages and reported 0 known vulnerabilities.
+- PDF fixture contains text and a printed URL; DOCX fixture contains an embedded hyperlink. Sparse PDF fixture is an empty page, not a real scanned resume. No broader precision/recall claim follows from these smoke tests.
+
+## Structured onboarding validation — 2026-12-21
+
+The updated production build passed. Unit tests: **14 passed across 2 files** (130 ms verbose run). The synthetic multi-entry fixture had **12/12 expected checks correct, 0 failed expected checks**, with recognition latency **3.53 ms** in that run. This denominator covers selected facts and entry counts only; it is not whole-document precision/recall and does not count all possible false positives. It must not be represented as real-world extraction accuracy.
+
+Additional unit coverage includes spaced headings, preservation of genuine words, alternate section names, exact ISO employment dates, wrapped descriptions, two-column fragment ordering, ambiguous email, source approval, conflict preservation, skill aliases and duplicate handling. Browser tests retain PDF, DOCX, TXT, malformed report, corruption, sparse-page, duplicate and deletion checks; add local geography, custom chips, preferences, editor reopening, legacy migration and full browser restart persistence.
+
+No personal resume was used. The user clarified that varied-layout robustness is the goal. Current fixtures are synthetic and do not demonstrate support for the “worst” possible resume. Real OCR, arbitrary/asymmetric columns, icon-only contact details, arbitrary broken-word reconstruction, nuanced date parsing, and semantic near-duplicate resolution remain limitations. Original and normalized text are separately retained for review. Safe normalization deliberately does not guess whether arbitrary word fragments should be joined.
+
+Final Chromium execution: **4 tests passed in 3.7 seconds**, including closing and relaunching Chromium with the same temporary browser profile. The full-restart test also verifies legacy name/email and preserved free-text education migration. No real application was visited or submitted. Geographic index: 177,929 rows, approximately 12 MB JSON; autocomplete fetches only an extension-local resource.
+
+## Resume-first onboarding — final validation, 2026-12-21
+
+- Production build: PASS (existing nonfatal dependency annotation / bundle-size warnings remain).
+- Unit tests: **15 passed across 2 files**, 115 ms. Includes explicit C++/C# versus standalone C matching.
+- Chromium integration: **5 passed in 5.1 seconds**. Tests cover upload-first and skip-resume routes, a single personal profile, prepopulation, collapsed diagnostics, optional preferences, discovered repository reuse, byte-identical original download, second-resume conflict preservation, saved profile editing, original-file deletion, PDF/DOCX/TXT imports, legacy migration and browser restart persistence.
+- Initial revised runs exposed missing embedded-link diagnostic text, label changes affecting autocomplete tests, and a collision between personal-name and project-name field names. Fixed and reran the complete suite successfully.
+
+Original resume binaries are stored locally only after profile approval; a failed extraction does not preserve the file. Legacy sources lack binaries until reimported. Profile JSON export excludes original binaries; use each source's Download original resume button. Browser storage deletion/uninstall removes originals. IndexedDB and chrome.storage writes are not crash-atomic across stores. Unsaved drafts are in memory and do not survive page reload. Arbitrary resume parsing/OCR limitations documented above remain unchanged.
+
+## Two-step onboarding and compact profile management — final validation, 2026-12-21
+
+- `npm run build`: PASS (`locations.json` regenerated with 177,929 rows; `tsc --noEmit` and Vite build succeeded in 882 ms; existing nonfatal Zod annotation and bundle-size warnings remain: `dist/app.js` 888.05 kB, `dist/assets/pdf.worker.min-CIqJB0yW.mjs` 1,271.92 kB).
+- `npm test`: PASS, **17 passed across 2 files** (111 ms). Includes `synthetic-multi-entry` (12/12 expected checks, 3.35 ms), C/C++/C# distinction, education field splitting, explicit non-catalog skills, URL exclusion from technologies, achievement bullets, and coordinate-based PDF annotation association.
+- `npx playwright test --reporter=list`: PASS, **6 passed in 6.6 seconds**. Includes `generated-pdf-hyperlinks` (11/11 expected checks, 199 ms), confirming repeated hyperlink labels (`GitHub` / `Live demo`) attach to the right projects, explicit technologies preserve non-catalog tools, and extracted claims stay `resume-extracted` while confirmed contact fields become `user-reviewed`.
+- Fixed issues found at takeover:
+  - Added a `saving` guard in `src/main.ts` so actions and file imports cannot race with an in-flight IndexedDB/`chrome.storage.local` profile save (which previously let a rapid second import clash with `pending` and then get cleared when `persistProfile` finished).
+  - Removed the duplicate `"Save job preferences"` button inside the moved `[data-preferences]` `<details>` section in `src/editor.ts` (the Preferences view already renders `"Save preferences"`).
+  - Added explicit waits for `saved locally` after clicking `Finish onboarding` in `tests/browser/extension.spec.ts` before starting subsequent imports or reloads.
+- Note: The earlier `test-results/` snapshot also recorded a 60 s timeout in `structured onboarding, local geography, chips, preferences and restart persistence`; it did not reproduce across two consecutive full runs (1.0 s each).
+
+## Extraction hardening & UI refresh — final validation, 2026-12-21
+
+- `npm run build`: PASS (`locations.json` 177,929 rows; `tsc --noEmit` and Vite build in 888 ms; `dist/app.js` 898.51 kB, `dist/assets/app-D-yL6x0I.css` 13.50 kB, `dist/assets/pdf.worker.min-CIqJB0yW.mjs` 1,271.92 kB; existing nonfatal Zod annotation and bundle-size warnings remain).
+- `npm test`: PASS, **19 passed across 2 files** (127 ms). Added unit regression tests covering compound achievement headings (`PROBLEM SOLVING & ACHIEVEMENTS`), en-dash bullet splitting, `Core CS:` prefix stripping, zero-gap PDF dates next to hyperlink annotations, trailing-slash URL deduplication, and `Live demo` / `Coding profile` / `Certificate` link classification.
+- `npx playwright test --reporter=list`: PASS, **7 passed in 7.2 seconds**. Added an end-to-end PDF regression test verifying compound achievement headings stay out of skills and right-aligned dates (`Nov 2025`) never merge into adjacent annotation URLs. `generated-pdf-hyperlinks`: 11/11 expected checks (175 ms).
+- Note: Previously saved browser data in `chrome.storage.local` is not rewritten automatically; clear old data via **Data & privacy → Delete all data** and re-import the resume to see the cleaned extraction.
+
+## Conservative association, manual correction & storage hardening — 2026-12-21
+
+- `npm run build`: PASS (`locations.json` 177,929 rows; `tsc --noEmit` + Vite build in 877 ms; `dist/app.js` 904.25 kB, `dist/assets/app-BzZuUC_l.css` 13.74 kB, `dist/assets/pdf.worker.min-CIqJB0yW.mjs` 1,271.92 kB; existing nonfatal Zod annotation and bundle-size warnings remain).
+- `npm test`: PASS, **20 passed across 2 files** (124 ms). Added unit coverage verifying competitive programming entries classify as `Competitive Programming` (never `Certification`), mismatched certificate URLs stay unassigned in `Professional profiles` with an ambiguity warning, pure `CERTIFICATIONS` headings still classify as `Certification`, and `recognize()` returns the modular `ExtractorResult` contract (`engine: 'deterministic'`).
+- `npx playwright test --reporter=list`: PASS, **7 passed in 7.2 seconds**. Extended the PDF regression test to place a `Certificate` annotation on a `LeetCode Knight` line and verify it remains unassigned (`supportingLink === ''`), surfaces as `1 unassigned link` in **Professional profiles**, allows editing via the achievement `Type` `<select>` and `Move to…` section selector, and reports `Local storage used:` inside **Data & privacy**. `generated-pdf-hyperlinks`: 11/11 expected checks (207 ms).
+
+## Phase 2 — application detection & deterministic field understanding, 2026-12-21
+
+- `npm run build`: PASS (`tsc --noEmit`, Vite app build in 905 ms, standalone IIFE `dist/content.js` 12.36 kB in 41 ms; `dist/app.js` 910.11 kB, `dist/assets/app-CyuFyiFq.css` 16.03 kB, `dist/assets/pdf.worker.min-CIqJB0yW.mjs` 1,271.92 kB; existing nonfatal Zod annotation and bundle-size warnings remain).
+- `npm test`: PASS, **26 passed across 3 files** (129 ms). Added `tests/fields.test.ts` (6 tests covering `autocomplete`, label aliases, file uploads, ambiguous labels, custom ARIA widgets, password/OTP/CAPTCHA/hidden exclusions, summary counts, and accuracy evaluation).
+- `npx playwright test --reporter=list` (sandboxed): **7/8 passed** (8.0 s). Test 8 (`Phase 2: detects mock application fields...`) was blocked by sandbox network isolation (`net::ERR_ACCESS_DENIED` connecting to `http://127.0.0.1:50974/`).
+- `npx playwright test --grep "Phase 2" --reporter=list` (unsandboxed localhost only): **1 passed in 1.9 s**. `mock-application-phase2`: **12/12 expected checks correct, 0 incorrect, 1 ms scan latency**. Confirmed `Account password` is ignored (`never-read-this` absent from output), `Phone number` existing value is flagged and untouched, `Custom unsupported selector` is `unsupported`, `Ambiguous: code` is `ambiguous`, `Portfolio` appears after clicking **Next step**, `Dynamic question` appears after clicking **Add dynamic field**, and the **This page** UI tab renders cleanly.
+- Limits: Tested against `mock/index.html` only; cross-origin iframes, shadow DOM portals, and real ATS websites (Workday, Greenhouse, Lever, etc.) remain untested. Phase 3 (autofill/copy assistance) and Phase 5 (AI) have not been started.
+- Follow-up fix (`manifest.json`, `background.ts`, `content.ts`, `fields.ts`, `scanner-ui.ts`): enabled `all_frames: true` for embedded ATS iframes (Greenhouse/Lever/Ashby), attached the debounced `MutationObserver` unconditionally so late-hydrating SPA forms trigger the badge & popup, scoped login-form exclusion to password-bearing forms, aggregated per-frame badge state in `background.ts`, checked `chrome.permissions.contains` with an **`Enable job-site access`** button, and stopped swallowing real Chrome scan errors (now reports sanitized scheme/origin + exact Chrome error). Verified: `npm run build` PASS (`dist/content.js` 15.55 kB, `dist/background.js` 1.55 kB), `npm test` **28/28 PASS** (including login-modal coexistence), unsandboxed Phase 2 Playwright **2/2 PASS** (`mock-application-phase2` 12/12 in 1 ms + late-rendering SPA form auto-popup and badge `3`). Note: the 7 Phase 1 sandboxed Playwright tests were unchanged and not re-run after this tweak.
+
+## Phase 3 — consent-gated autofill & clean UI, 2026-12-21
+
+- `npm run build`: PASS (`tsc --noEmit`, Vite app build in 898 ms, standalone `dist/content.js` 18.82 kB in 50 ms; `dist/app.js` 920.80 kB, `dist/background.js` 1.75 kB, `dist/assets/app-BabGpeVw.css` 16.16 kB; existing nonfatal Zod annotation and bundle-size warnings remain).
+- `npm test`: PASS, **31 passed across 4 files** (139 ms). Added `tests/match.test.ts` (3 tests covering profile-to-field matching, select/radio/checkbox/file matching, first/last name splitting, existing-value skipping, ignored-field hiding, and refusing to map certificate URLs to Portfolio).
+- `npx playwright test --grep-invert "Phase 2" --reporter=list` (sandboxed): **7/7 passed** (7.5 s).
+- `npx playwright test --grep "Phase 2" --reporter=list` (unsandboxed localhost): **2/2 passed** (3.1 s). `mock-application-phase2`: **12/12 checks, 1.1 ms**; verified direct jump to the clean Autofill panel (no `confidence`, `autocomplete=`, or `Account password` jargon), one-click **Autofill** populating `Full name`, `E-mail`, `Location` (`Remote`), `Willing to relocate` (checked), `Portfolio`, and `Resume` (`files.length === 1`), while preserving `Phone number` (`Existing user value`) and leaving `Account password` untouched. Late-rendering SPA form test passed with automatic popup and badge `3`.
+- Limits: Tested on `mock/index.html` and a synthetic SPA fixture only. Real ATS portals with custom React/Shadow-DOM widgets, cross-origin file-upload restrictions, and live AI answer generation (Phase 5) remain untested / unstarted.
+
+## Autofill reliability audit — 2026-12-22 (current results)
+
+- `npm run build`: PASS, TypeScript, extension app and standalone content bundle. Existing annotation and bundle-size warnings remain.
+- `npm test`: **35 passed / 4 files**, 146 ms final run.
+- `npx playwright test --reporter=list --timeout=20000`: **11 passed**, 12.0 s final run, outside sandbox for localhost access.
+- New regressions: exact city/state option matching; saved-but-unmatched copy fallback; ambiguous fields; unreviewed/multiple records; custom-control semantic fallback; camelCase mobileNumber; stable targets after insertion; delayed value rejection; preservation of index-zero meaningful select value and checked checkbox; live saved-profile updates while panel remains open; explicit iframe targeting without filling parent email.
+- Retained tests: onboarding, PDF/DOCX/TXT extraction, duplicate handling, file retention/download/deletion, legacy migration and browser restart, dynamic/multi-step forms, password exclusion, native resume attachment and scalar autofill.
+- Initial run: two unit expectations reflected old behavior (custom-widget reason text and ambiguous fields reported missing). Updated for intended semantics. First new browser test attempted to access navigation before onboarding state was loaded; corrected its setup by reloading after seeding the saved profile. Final full suite passed.
+
+Verified only on local mock applications, a synthetic SPA, an iframe fixture and a delayed-reset fixture. The delayed-reset fixture is NOT React. No real ATS, actual React-controlled input, Shadow DOM control, cross-origin iframe, or custom-dropdown adapter is claimed verified. File attachment verifies the browser FileList, not server-side upload completion. The 150 ms acceptance window cannot guarantee later validation will not reject a value. Unit counts and selected extraction checks are not product-wide autofill success percentages.
+
+To reproduce: `npm run build`, `npm test`, `npx playwright test --reporter=list`. Reload extension then job page. Confirm saved values and review provenance; open This page → inspect proposals → Autofill → review locally. Do not submit during testing.
+
+## Two-way synchronization — 2026-12-22
+
+Production build passed. Final unit run: **37 passed / 5 files**, 130 ms. Full Chromium suite: **12 passed in 12.1 s**. After tightening approved-answer scope to include query parameters, rebuilt and reran the affected two-way browser journey successfully.
+
+The added journey verifies manual website location appears without rescan, remains unsaved until approval, saves after consent, panel relocation saves and fills, custom question answers save/fill and reappear after reload, and password contents are absent. Prior tests cover saved-phone filling, existing values, dynamic/multi-step forms, delayed rejection, iframe routing, documents and persistence. An initial new-test failure exposed empty page values masking saved suggestions; fixed and rerun.
+
+Verified on local Chromium application fixtures, not live ATS or actual React components. Ambiguous controls are editable but their website values are not captured; custom ARIA widgets stay manual. Existing website values cannot be overwritten from the panel. Snapshot scans are debounced by 180 ms. Custom answer reuse requires matching question and origin/path/query; no broad cross-company reuse or AI is implemented. Completion labels reflect observed DOM state, not proof of who originally authored a preexisting value.
+
+## Mock application redesign — 2026-12-22
+
+Replaced the unstyled single-line fixture with a responsive fictional careers page, grouped application sections, resume upload area, dynamically revealed additional details, local-only completion feedback, and a separate compatibility lab. Added UTF-8 metadata to fix garbled punctuation. Password/privacy testing sits outside the application form so legitimate application synchronization is not excluded by the password-form guard.
+
+Existing mock autofill regression: **1 passed in 1.9 s**, 12/12 classification checks. Inspected desktop/mobile screenshots; measured no horizontal overflow at 390 px. No real applications or network submissions are involved.
+
+## Multi-step repair & final handoff validation — 2026-12-22
+
+- Codex stopped at `00:41 IST` (`usage_limit_exceeded`) right after the Northstar continuous-consent regression passed (`1 passed, 3.4 s`), before updating `TESTING.md` or delivering its final report.
+- Follow-up defects identified and fixed after reading Codex's rollout log and pasted handover attachment:
+  - `src/style.css`: added `.af-continuous-toggle` (fixing the continuous-consent checkbox previously inheriting `width: 100%; display: block;`), `.af-editor` spacing, `.pill-danger`, `.af-state-label`, and `.af-error-text`.
+  - `src/scanner-ui.ts`: restored original `baseLabel` (`Completed on website` / `Verified on website` / `Saved answer` / `Enter an answer`) when reverting a draft edit instead of resetting to `Ready`; added per-field `Invalid` pill + inline validation message; converted checkbox `displayValue` to `Yes`/`No` after single-field fill; tracked per-field `activeFills` so `Save & Autofill` on another field isn't dropped during a 150 ms verification window while `storage.onChanged` and continuous scans still wait until `isBusy()` clears; cleared `validationErrors` on session reset and edits.
+- `npm run build`: **PASS** (`tsc --noEmit`, Vite app build in 889 ms, standalone `dist/content.js` 21.76 kB in 49 ms; `dist/app.js` 833.27 kB, `dist/assets/app-BQMw5toI.css` 17.11 kB, `dist/assets/answers-BZQHvIIz.js` 98.44 kB, `dist/background.js` 1.75 kB; existing nonfatal Zod annotation and bundle-size warnings remain).
+- `npm test`: **PASS** — **38 passed across 5 files** (137 ms).
+- `npx playwright test --reporter=list`: **PASS** — **13 passed in 15.2 s** (unsandboxed for local `127.0.0.1` mock servers), including `generated-pdf-hyperlinks` (11/11 in 174 ms), `mock-application-phase2` (12/12 in 1.5 ms), delayed rejection, iframe targeting, two-way sync, and `Northstar continuous consent fills newly revealed approved fields and stops when disabled` (3.0 s).
+- Limits unchanged: verified on local synthetic/mock fixtures only; live ATS sites (Greenhouse, Lever, Ashby, Workday) and real React-controlled inputs remain unverified. No AI/RAG or auto-submission added.
+
+## Side Panel UX cleanup & Portfolio approval — 2026-12-22
+
+- Fixed all 6 user-reported Side Panel UX issues:
+  1. Page floating popup (`[data-applypilot-indicator]`) automatically dismisses when **Open ApplyPilot** succeeds or when the Side Panel scans with `panelOpen: true`.
+  2. Removed redundant inline `<input>` and `Save for future applications` controls from **`Filled`** and scalar **`Ready to fill`** rows (like Full name and Email).
+  3. **`Filled`** items now move into a compact collapsed **`Completed (N)`** disclosure without editors; **`Fill now`** (fill once, no save) and **`Save & Autofill`** (save & fill) both remove the editor once filled.
+  4. Omitted confusing `Ambiguous` / `Unsupported` compatibility-lab controls from the primary **Needs your input** list in `scanner-ui.ts` while keeping internal detection intact.
+  5. Quick onboarding (`editor.ts`, `main.ts`) now surfaces detected primary profile links (`LinkedIn`, `GitHub`, `Portfolio`, `Coding profile`) with an approval toggle so finishing onboarding confirms them (`user-reviewed`) for automatic Step 2 filling; unreviewed links still prefill their extracted URL cleanly in `match.ts` instead of showing a blank box, and `answers.ts` `remember()` promotes confirmed links inside `knowledge.links`.
+  6. Fixed sticky `.tabs` in `style.css` (`top: 0`, `flex-wrap: wrap`, compact padding) so all 5 tabs fit cleanly in the Side Panel without horizontal clipping.
+- Verification: `npm run build` **PASS** (`dist/app.js` 836.33 kB, `dist/content.js` 21.91 kB, `dist/assets/app-DPjM7KOS.css` 17.30 kB); `npm test` **39/39 PASS** across 5 files (142 ms); `npx playwright test --reporter=list` **13/13 PASS** in 15.7 s (including popup auto-dismissal, `Fill now` without saving, collapsed `Completed` rows without editors, and hidden `Ambiguous`/`Unsupported` noise).
+
+## Streamlined `This application` / `Profile` navigation & manual submit review — 2026-12-22
+
+- Replaced the 5-tab top bar with a segmented 2-tab bar (**`This application`** | **`Profile`**); nested **`Details`**, **`Preferences`**, **`Resumes`**, **`Knowledge`**, and **Data & privacy** inside the `Profile` workspace so they stay hidden while filling an application.
+- Redesigned the `This application` Side Panel UI with a summary hero card, live completion progress bar, custom pill switch for continuous autofill, `Required` badges on remaining fields, and a green **`Review & locate Submit ↗`** card (`focusSubmitButton` in `src/detect.ts` / `src/content.ts`) that scrolls/highlights the page's Submit button for final manual review without ever clicking submit.
+- Verification: `npm run build` **PASS** (`dist/app.js` 839.15 kB, `dist/content.js` 22.83 kB, `dist/assets/app-CglKs4Qb.css` 19.76 kB); `npm test` **39/39 PASS** across 5 files (136 ms); `npx playwright test --reporter=list` **13/13 PASS** in 16.1 s (including native quick-onboarding link confirmation without worker overrides, hidden Profile sub-tabs during `This application`, and safe manual Submit highlighting without submission).

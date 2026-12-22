@@ -1,0 +1,369 @@
+export type FieldStatus = 'recognized' | 'ambiguous' | 'unsupported' | 'ignored';
+export type FieldConfidence = 'high' | 'medium' | 'low';
+
+export type CanonicalField =
+  | 'fullName'
+  | 'firstName'
+  | 'lastName'
+  | 'email'
+  | 'phone'
+  | 'location'
+  | 'city'
+  | 'state'
+  | 'country'
+  | 'postalCode'
+  | 'street'
+  | 'linkedin'
+  | 'github'
+  | 'portfolio'
+  | 'codingProfile'
+  | 'resume'
+  | 'coverLetter'
+  | 'relocation'
+  | 'workAuthorization'
+  | 'availability'
+  | 'noticePeriod'
+  | 'expectedCompensation'
+  | 'specialization'
+  | 'experience'
+  | 'institution'
+  | 'degree'
+  | 'graduationYear'
+  | 'gpa'
+  | 'company'
+  | 'role'
+  | 'skills'
+  | 'openQuestion';
+
+export const canonicalFieldLabels: Record<CanonicalField, string> = {
+  fullName: 'Full name',
+  firstName: 'First name',
+  lastName: 'Last name',
+  email: 'Email',
+  phone: 'Phone',
+  location: 'Location',
+  city: 'City',
+  state: 'State / Province',
+  country: 'Country',
+  postalCode: 'Postal code',
+  street: 'Street address',
+  linkedin: 'LinkedIn URL',
+  github: 'GitHub URL',
+  portfolio: 'Portfolio / Website',
+  codingProfile: 'Coding profile',
+  resume: 'Resume / CV upload',
+  coverLetter: 'Cover letter',
+  relocation: 'Willing to relocate',
+  workAuthorization: 'Work authorization',
+  availability: 'Availability / Start date',
+  noticePeriod: 'Notice period',
+  expectedCompensation: 'Expected compensation',
+  specialization:'Field of study',
+  experience:'Work experience',
+  institution: 'Institution',
+  degree: 'Degree',
+  graduationYear: 'Graduation year',
+  gpa: 'CGPA / GPA',
+  company: 'Company',
+  role: 'Role / Title',
+  skills: 'Skills',
+  openQuestion: 'Open-ended question'
+};
+
+export interface RawFieldDescriptor {
+  key: string;
+  tag: string;
+  type: string;
+  role?: string;
+  label: string;
+  labelSource: 'aria-labelledby' | 'aria-label' | 'label-for' | 'wrapping-label' | 'legend' | 'placeholder' | 'attribute' | 'none';
+  name: string;
+  id: string;
+  autocomplete: string;
+  placeholder: string;
+  required: boolean;
+  accept?: string;
+  maxLength?: number;
+  options?: string[];
+  currentValue?: string;
+  existingValue: boolean;
+  isCustomWidget: boolean;
+  formIndex: number;
+}
+
+export interface DetectedField extends RawFieldDescriptor {
+  status: FieldStatus;
+  canonical?: CanonicalField;
+  confidence: FieldConfidence;
+  reason: string;
+}
+
+export interface ScanSummary {
+  total: number;
+  active: number;
+  recognized: number;
+  ambiguous: number;
+  unsupported: number;
+  ignored: number;
+  withExistingValue: number;
+  isApplicationForm: boolean;
+}
+
+export interface FormScanResult {
+  url: string;
+  title: string;
+  scannedAt: string;
+  latencyMs: number;
+  formCount: number;
+  summary: ScanSummary;
+  fields: DetectedField[];
+}
+
+const AUTOCOMPLETE_MAP: Record<string, CanonicalField> = {
+  name: 'fullName',
+  'given-name': 'firstName',
+  'family-name': 'lastName',
+  email: 'email',
+  tel: 'phone',
+  'tel-national': 'phone',
+  country: 'country',
+  'country-name': 'country',
+  'address-level1': 'state',
+  'address-level2': 'city',
+  'postal-code': 'postalCode',
+  'street-address': 'street',
+  'address-line1': 'street',
+  organization: 'company',
+  'organization-title': 'role'
+};
+
+const IGNORED_INPUT_TYPES = new Set(['password', 'hidden', 'submit', 'button', 'reset', 'image']);
+const IGNORED_AUTOCOMPLETE_RE = /\b(?:current-password|new-password|one-time-code|cc-[a-z-]+|transaction-[a-z-]+)\b/i;
+const CAPTCHA_RE = /\b(?:payment|credit card|debit card|card number|cvv|cvc|bank account|routing number|social security|ssn|passport|authentication|access token|api key|secret|password)\b|\b(?:captcha|recaptcha|hcaptcha|turnstile|verify you are human|security code|anti-?bot|otp|one[- ]time password)\b/i;
+const AMBIGUOUS_LABEL_RE = /^(?:code|other|misc|id|ref|reference|value|field|input|answer|question|dynamic question|select|choose|option|text|info|details?)$/i;
+
+const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: FieldConfidence; label: string }> = [
+  { field: 'linkedin', pattern: /\blinked\s*-?\s*in\b/i, confidence: 'high', label: 'LinkedIn alias' },
+  { field: 'github', pattern: /\bgit\s*-?\s*hub\b/i, confidence: 'high', label: 'GitHub alias' },
+  { field: 'codingProfile', pattern: /\b(?:leetcode|codeforces|codechef|hackerrank|codolio|coding profile|competitive programming profile)\b/i, confidence: 'high', label: 'coding profile alias' },
+  { field: 'portfolio', pattern: /\b(?:portfolio|personal website|personal site|website url|homepage|blog url)\b/i, confidence: 'high', label: 'portfolio/website alias' },
+  { field: 'coverLetter', pattern: /\bcover\s*letter\b/i, confidence: 'high', label: 'cover letter alias' },
+  { field: 'resume', pattern: /\b(?:resume|cv|curriculum vitae)\b/i, confidence: 'high', label: 'resume upload alias' },
+  { field: 'email', pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?)\b/i, confidence: 'high', label: 'email alias' },
+  { field: 'phone', pattern: /\b(?:phone(?:\s+number)?|mobile(?:\s+number)?|contact\s+number|telephone|whatsapp)\b/i, confidence: 'high', label: 'phone alias' },
+  { field: 'firstName', pattern: /\b(?:first\s+name|given\s+name|forename)\b/i, confidence: 'high', label: 'first name alias' },
+  { field: 'lastName', pattern: /\b(?:last\s+name|family\s+name|surname)\b/i, confidence: 'high', label: 'last name alias' },
+  { field: 'fullName', pattern: /\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|^name$)\b/i, confidence: 'high', label: 'full name alias' },
+  { field: 'relocation', pattern: /\b(?:willing\s+to\s+relocate|relocation|open\s+to\s+relocat)\b/i, confidence: 'high', label: 'relocation alias' },
+  { field: 'workAuthorization', pattern: /\b(?:work\s+authori[sz]ation|visa\s+sponsorship|require\s+sponsorship|authorized\s+to\s+work|eligible\s+to\s+work)\b/i, confidence: 'high', label: 'work authorization alias' },
+  { field: 'noticePeriod', pattern: /\bnotice\s+period\b/i, confidence: 'high', label: 'notice period alias' },
+  { field: 'availability', pattern: /\b(?:availability|available\s+to\s+start|earliest\s+start|start\s+date|when\s+can\s+you\s+start|joining\s+date)\b/i, confidence: 'high', label: 'availability alias' },
+  { field: 'expectedCompensation', pattern: /\b(?:expected\s+(?:salary|ctc|compensation|pay)|salary\s+expectation|desired\s+salary|compensation)\b/i, confidence: 'high', label: 'compensation alias' },
+  { field: 'postalCode', pattern: /\b(?:postal\s+code|zip\s*code|pin\s*code)\b/i, confidence: 'high', label: 'postal code alias' },
+  { field: 'street', pattern: /\b(?:street\s+address|address\s+line)\b/i, confidence: 'high', label: 'street address alias' },
+  { field: 'city', pattern: /\b(?:current\s+)?city\b/i, confidence: 'medium', label: 'city alias' },
+  { field: 'state', pattern: /\b(?:state|province|region)\b/i, confidence: 'medium', label: 'state/province alias' },
+  { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
+  { field: 'location', pattern: /\b(?:location|where\s+are\s+you\s+based|work\s+mode|remote|on[\s-]?site|hybrid)\b/i, confidence: 'medium', label: 'location alias' },
+  { field:'specialization',pattern:/\b(?:field of study|major|speciali[sz]ation)\b/i,confidence:'high',label:'field of study'},
+  { field:'experience',pattern:/\b(?:work experience|employment history|professional experience)\b/i,confidence:'medium',label:'work history'},
+  { field: 'institution', pattern: /\b(?:university|college|school|institution|alma\s+mater)\b/i, confidence: 'medium', label: 'institution alias' },
+  { field: 'degree', pattern: /\b(?:degree|qualification|program\s+of\s+study)\b/i, confidence: 'medium', label: 'degree alias' },
+  { field: 'graduationYear', pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation)\b/i, confidence: 'high', label: 'graduation year alias' },
+  { field: 'gpa', pattern: /\b(?:cgpa|gpa|grade\s+point)\b/i, confidence: 'high', label: 'GPA/CGPA alias' },
+  { field: 'company', pattern: /\b(?:current\s+company|employer|organization|company\s+name)\b/i, confidence: 'medium', label: 'company alias' },
+  { field: 'role', pattern: /\b(?:job\s+title|current\s+role|position\s+title|designation)\b/i, confidence: 'medium', label: 'role alias' },
+  { field: 'skills', pattern: /\b(?:skills|technologies|tech\s+stack|programming\s+languages)\b/i, confidence: 'medium', label: 'skills alias' },
+  { field: 'openQuestion', pattern: /\b(?:tell\s+us\s+more|about\s+yourself|why\s+do\s+you\s+want|why\s+this\s+company|additional\s+information|anything\s+else|summary|bio)\b/i, confidence: 'medium', label: 'open-ended prompt' }
+];
+
+function normalizeText(value: string): string {
+  return value.replace(/[*:\s]+$/g, '').replace(/\s+/g, ' ').trim();
+}
+
+export function classifyField(raw: RawFieldDescriptor): DetectedField {
+  const inputType = raw.type.toLowerCase();
+  const label = normalizeText(raw.label);
+  const autoTokens = raw.autocomplete.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const combinedHint = [label, raw.name, raw.id, raw.placeholder].filter(Boolean).join(' ');
+
+  if (IGNORED_INPUT_TYPES.has(inputType)) {
+    return {
+      ...raw,
+      status: 'ignored',
+      confidence: 'high',
+      reason: inputType === 'password' ? 'excluded password field (never collected)' : `excluded non-entry input type "${inputType}"`
+    };
+  }
+
+  if (IGNORED_AUTOCOMPLETE_RE.test(raw.autocomplete)) {
+    return {
+      ...raw,
+      status: 'ignored',
+      confidence: 'high',
+      reason: `excluded sensitive autocomplete "${raw.autocomplete}"`
+    };
+  }
+
+  if (CAPTCHA_RE.test(combinedHint)) {
+    return {
+      ...raw,
+      status: 'ignored',
+      confidence: 'high',
+      reason: 'excluded verification / anti-bot field'
+    };
+  }
+
+  if(raw.isCustomWidget){const classified=classifyField({...raw,isCustomWidget:false});return {...classified,isCustomWidget:true,status:'unsupported',reason:`Custom ${raw.role||'control'} — select manually; saved answers remain copyable`};}
+
+  for (const token of autoTokens) {
+    const mapped = AUTOCOMPLETE_MAP[token];
+    if (mapped) {
+      return {
+        ...raw,
+        status: 'recognized',
+        canonical: mapped,
+        confidence: 'high',
+        reason: `autocomplete="${token}"`
+      };
+    }
+  }
+
+  // Prefer explicit accessible labels first; avoid blindly guessing from vague tokens.
+  const primaryText = label || normalizeText(raw.placeholder);
+  if (primaryText && !AMBIGUOUS_LABEL_RE.test(primaryText) && !/^ambiguous\b/i.test(primaryText)) {
+    for (const rule of ALIAS_RULES) {
+      if (rule.pattern.test(primaryText)) {
+        if (inputType === 'file' && rule.field !== 'resume' && rule.field !== 'coverLetter') continue;
+        return {
+          ...raw,
+          status: 'recognized',
+          canonical: rule.field,
+          confidence: raw.labelSource === 'attribute' ? 'medium' : rule.confidence,
+          reason: `matched ${rule.label} ("${primaryText}")`
+        };
+      }
+    }
+  }
+
+  // Fallback to semantic native input types when label is absent or too generic.
+  if (inputType === 'email') {
+    return { ...raw, status: 'recognized', canonical: 'email', confidence: 'high', reason: 'input type="email"' };
+  }
+  if (inputType === 'tel' && (!primaryText || /phone|mobile|tel|contact/i.test(primaryText))) {
+    return { ...raw, status: 'recognized', canonical: 'phone', confidence: 'medium', reason: 'input type="tel"' };
+  }
+
+  // Check name/id attribute only when label wasn't explicitly marked ambiguous.
+  const attrText = normalizeText(`${raw.name} ${raw.id}`.replace(/([a-z])([A-Z])/g,'$1 $2').replace(/[_-]+/g, ' '));
+  if (attrText && !/^ambiguous\b/i.test(label) && !AMBIGUOUS_LABEL_RE.test(label)) {
+    for (const rule of ALIAS_RULES) {
+      if (rule.pattern.test(attrText)) {
+        if (inputType === 'file' && rule.field !== 'resume' && rule.field !== 'coverLetter') continue;
+        return {
+          ...raw,
+          status: 'recognized',
+          canonical: rule.field,
+          confidence: 'medium',
+          reason: `matched ${rule.label} from attribute ("${attrText}")`
+        };
+      }
+    }
+  }
+
+  if (raw.tag === 'textarea' && primaryText.length > 0 && !AMBIGUOUS_LABEL_RE.test(primaryText)) {
+    return {
+      ...raw,
+      status: 'recognized',
+      canonical: 'openQuestion',
+      confidence: 'low',
+      reason: 'free-text textarea prompt'
+    };
+  }
+
+  return {
+    ...raw,
+    status: 'ambiguous',
+    confidence: 'low',
+    reason: !primaryText
+      ? 'missing accessible label'
+      : `label "${primaryText}" is ambiguous for deterministic matching`
+  };
+}
+
+export function summarizeScan(fields: DetectedField[], formCount: number): ScanSummary {
+  const recognized = fields.filter(f => f.status === 'recognized').length;
+  const ambiguous = fields.filter(f => f.status === 'ambiguous').length;
+  const unsupported = fields.filter(f => f.status === 'unsupported').length;
+  const ignored = fields.filter(f => f.status === 'ignored').length;
+  const active = recognized + ambiguous + unsupported;
+  const withExistingValue = fields.filter(f => f.status !== 'ignored' && f.existingValue).length;
+
+  const hasResumeOrCover = fields.some(f => f.status === 'recognized' && (f.canonical === 'resume' || f.canonical === 'coverLetter'));
+  // Scope login detection to forms that contain a password field so an unrelated login modal
+  // does not hide a real job application form elsewhere on the page.
+  const passwordForms = new Set(fields.filter(f => f.type.toLowerCase() === 'password').map(f => f.formIndex));
+  const nonPasswordFields = fields.filter(f => !passwordForms.has(f.formIndex) && f.status !== 'ignored');
+  const activeOutsidePasswordForms = nonPasswordFields.length;
+  const appSignals = fields.filter(
+    f =>
+      f.status === 'recognized' &&
+      f.canonical &&
+      [
+        'resume',
+        'coverLetter',
+        'email',
+        'phone',
+        'fullName',
+        'firstName',
+        'lastName',
+        'linkedin',
+        'github',
+        'portfolio',
+        'codingProfile',
+        'relocation',
+        'availability',
+        'noticePeriod',
+        'workAuthorization',
+        'expectedCompensation',
+        'institution',
+        'degree',
+        'graduationYear',
+        'gpa',
+        'openQuestion'
+      ].includes(f.canonical)
+  ).length;
+  const looksLikeLoginOnly = passwordForms.size > 0 && active < 4 && activeOutsidePasswordForms === 0 && !hasResumeOrCover;
+  const isApplicationForm = !looksLikeLoginOnly && ((hasResumeOrCover && active >= 2) || (active >= 3 && appSignals >= 2));
+
+  return {
+    total: fields.length,
+    active,
+    recognized,
+    ambiguous,
+    unsupported,
+    ignored,
+    withExistingValue,
+    isApplicationForm
+  };
+}
+
+export function evaluateFieldAccuracy(
+  predictions: DetectedField[],
+  expected: Record<string, { status: FieldStatus; canonical?: CanonicalField }>
+): { correct: number; total: number; accuracy: number; mismatches: string[] } {
+  const entries = Object.entries(expected);
+  const mismatches: string[] = [];
+  let correct = 0;
+  for (const [label, target] of entries) {
+    const match = predictions.find(f => normalizeText(f.label).toLowerCase() === label.toLowerCase());
+    if (!match) {
+      mismatches.push(`Missing field "${label}"`);
+      continue;
+    }
+    const ok = match.status === target.status && (target.canonical === undefined || match.canonical === target.canonical);
+    if (ok) correct++;
+    else mismatches.push(`"${label}": got (${match.status}, ${match.canonical ?? 'none'}), expected (${target.status}, ${target.canonical ?? 'none'})`);
+  }
+  return { correct, total: entries.length, accuracy: entries.length ? correct / entries.length : 1, mismatches };
+}

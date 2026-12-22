@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.env*
+!.env.example
+test-results/
+playwright-report/
+*.log
+# Never commit personal regression material
+private-fixtures/
+applypilot-data*.json
