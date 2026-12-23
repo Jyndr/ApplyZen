@@ -160,3 +160,6 @@ existing callers. The algorithms and calling-code table are unchanged; this modu
 boundary does not establish international naming or phone-number correctness.
 Profile JSON export now uses the existing `files.download` blob-download lifecycle.
 Storage keys, serialization and download filenames remain unchanged.
+# Progressive learning addition — 2026-12-23
+
+An explicitly activated content scan reports current field values to the existing side panel. `LearningSession` compares values with its initial page baseline and retains only final, non-sensitive observations in panel memory. Verified submission opens an item-by-item approval review. Approval calls the existing scoped `remember` path; `approvedAnswers` remains the only persistent answer memory. Learned entries carry approval origin and review dates where needed. The transient observer is cleared when the scan ends, except while its confirmed-submission review is displayed. Visible confirmation text after a website submit click can establish success in the same live document; cross-document submissions outside the extension need a manual confirmation path and remain a known limitation.

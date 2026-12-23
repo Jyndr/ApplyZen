@@ -47,3 +47,6 @@ A native upload field can receive a saved original resume after explicit Autofil
 ## Interactive application workspace
 
 On **This page**, native application fields now have answer controls. Website edits appear after a short debounce. Use **Save for future applications** to remember a completed website answer, or **Save & Autofill** to save and attempt a panel answer. A conflicting saved value prompts before replacement. Failed fills retain the saved answer for Copy/manual use. Existing website values remain protected. Custom question reuse is limited to the exact question and application origin/path/query; inspect each suggestion before applying it.
+# Progressive learning (in development)
+
+Start a scan on an application page to activate temporary observation. After ApplyPilot detects an explicit submission confirmation, review each new answer, edit it, choose its reuse scope and approve or skip it. Approved answers are kept in the existing local answer memory; unapproved observations are cleared when the scan ends. A public resume link can be reused for equivalent resume/CV link questions. The extension uses one light cream-and-black interface. Cross-document submission performed directly on a website, broad ATS compatibility and the complete 500-case benchmark are still being qualified; see `TESTING.md` and `CURATED_TESTING.md`.

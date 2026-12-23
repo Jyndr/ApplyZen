@@ -116,6 +116,10 @@ export interface QuestionLimits {
   minLength?: number;
   wordLimit?: number;
   charLimit?: number;
+  minSelect?: number;
+  maxSelect?: number;
+  exactSelect?: number;
+  selectAll?: boolean;
 }
 
 export interface QuestionSubField {
@@ -124,6 +128,7 @@ export interface QuestionSubField {
   controlKey?: string;
   options?: string[];
   required: RequiredStatus;
+  currentValue?: string;
 }
 
 /**

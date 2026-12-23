@@ -24,7 +24,7 @@ function configureSidePanel() {
       // Older Chromium builds may reject setPanelBehavior.
     });
   }
-  void chrome.action.setBadgeBackgroundColor({ color: '#2563eb' });
+  void chrome.action.setBadgeBackgroundColor({ color: '#171717' });
 }
 
 function recordToolbarActivation(tabId: number, url?: string) {
@@ -131,7 +131,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     }
   }
   if (msg?.type === 'applypilot:expect-step-nav') {
-    const tabId = Number(msg.tabId);
+    const tabId = Number(msg.tabId ?? sender.tab?.id);
     if (!Number.isFinite(tabId) || typeof msg.origin !== 'string' || !msg.origin) return false;
     pendingNavByTab.set(tabId, {
       tabId,
@@ -140,6 +140,9 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       isFinalSubmission: !!msg.isFinalSubmission,
       expiresAt: Date.now() + 20_000
     });
+  }
+  if(msg?.type==='applypilot:website-submit' && sender.tab?.id!==undefined && typeof msg.origin==='string'){
+    pendingNavByTab.set(sender.tab.id,{tabId:sender.tab.id,sessionId:String(msg.sessionId||''),origin:msg.origin,isFinalSubmission:true,expiresAt:Date.now()+20_000});
   }
   if (msg?.type === 'applypilot:clear-step-nav') {
     const tabId = Number(msg.tabId);

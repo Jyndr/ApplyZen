@@ -418,7 +418,6 @@ test('Phase D: Google Forms ARIA radio/checkbox/listbox, multi-section Next, man
     await expect(page.locator('#gf-listbox [role="option"][aria-selected="true"]')).toHaveText('Immediate');
 
     await panel.getByLabel('Why do you want to join?', { exact: true }).fill('I enjoy backend engineering.');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Why do you want to join?' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(page.locator('#gf-why')).toHaveValue('I enjoy backend engineering.');
 
     await page.locator('#gf-next').click();

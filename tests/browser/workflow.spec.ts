@@ -171,7 +171,7 @@ const MULTI_STEP_MODAL_HTML = `<!doctype html>
 </body>
 </html>`;
 
-test('one-click activation, compact 3-icon header, profile round-trip, expand & collapse lifecycle', async () => {
+test('one-click activation, compact header and profile round-trip', async () => {
   const srv = await startServer(MULTI_STEP_MODAL_HTML);
   const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
   try {
@@ -188,9 +188,9 @@ test('one-click activation, compact 3-icon header, profile round-trip, expand & 
     await expect(panel.getByRole('button', { name: 'This application', exact: true })).toHaveCount(0);
     await expect(panel.getByRole('button', { name: 'Profile', exact: true })).toHaveCount(1);
 
-    // Exact header icon order: Profile, Expand, Collapse.
+    // Current compact header keeps profile and collapse controls.
     const ids = await panel.locator('.header-actions button').evaluateAll(btns => btns.map(b => b.id));
-    expect(ids).toEqual(['open-profile-btn', 'expand-workspace-btn', 'collapse-panel-btn']);
+    expect(ids).toEqual(['open-profile-btn', 'collapse-panel-btn']);
 
     // Automatic safe autofill completes immediately upon activation (zero Start Scan click!).
     await expect(site.locator('#s1-name')).toHaveValue('Asha Rao', { timeout: 6000 });
@@ -207,16 +207,6 @@ test('one-click activation, compact 3-icon header, profile round-trip, expand & 
     await expect(panel.locator('#detect-section')).toBeVisible();
     await expect(panel.locator('#action-primary-btn')).toHaveText('Continue');
 
-    // Expand opens ?view=full&tabId= in a new tab preserving workspace context.
-    const [fullTab] = await Promise.all([
-      context.waitForEvent('page'),
-      panel.locator('#expand-workspace-btn').click()
-    ]);
-    await fullTab.waitForLoadState();
-    expect(fullTab.url()).toContain('view=full');
-    expect(fullTab.url()).toContain('tabId=');
-    await expect(fullTab.locator('#expand-workspace-btn')).toHaveAttribute('aria-label', 'Restore side panel');
-    await fullTab.close();
   } finally {
     await context.close();
     cleanup();
@@ -242,13 +232,11 @@ test('multi-step modal workflow: validation error, Continue auto-rescan, confirm
     // Generic ARIA combobox & contenteditable fill works via capability-based adapters.
     await panel.locator('details', { hasText: /Optional questions/i }).locator('> summary').click();
     await panel.getByLabel('Preferred work mode').fill('Remote');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Preferred work mode' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(site.locator('#mode-cb')).toHaveText('Remote', { timeout: 5000 });
 
     const optDetails2 = panel.locator('details', { hasText: /Optional questions/i });
     if (await optDetails2.count()) await optDetails2.locator('> summary').click();
     await panel.getByLabel('Short note').fill('Excited to build great software.');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Short note' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(site.locator('#note-ce')).toHaveText('Excited to build great software.', { timeout: 5000 });
 
     // Click Continue while required field is empty -> validation error MUST surface without advancing!
@@ -259,7 +247,6 @@ test('multi-step modal workflow: validation error, Continue auto-rescan, confirm
 
     // Fill the invalid field and retry Continue -> advances to Step 2 and auto-scans + auto-fills Portfolio!
     await panel.getByLabel('Why are you interested?').fill('Strong engineering culture.');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Why are you interested?' }).getByRole('button', { name: 'Fill', exact: true }).click();
     await expect(site.locator('#s1-why')).toHaveValue('Strong engineering culture.');
 
     await panel.locator('#action-primary-btn').click();

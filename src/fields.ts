@@ -103,6 +103,16 @@ export interface RawFieldDescriptor {
   accept?: string;
   maxLength?: number;
   options?: string[];
+  instructions?: string;
+  limits?: {
+    minSelect?: number;
+    maxSelect?: number;
+    exactSelect?: number;
+    selectAll?: boolean;
+    maxLength?: number;
+    wordLimit?: number;
+    charLimit?: number;
+  };
   currentValue?: string;
   existingValue: boolean;
   isCustomWidget: boolean;
@@ -263,7 +273,8 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   }
 
   // Resolve question intent before factual aliases or browser autocomplete.
-  const question = label || raw.placeholder;
+  // Combine label and associated description/instructions so constraints like "Select top 3" are never missed.
+  const question = [label || raw.placeholder, raw.instructions ? normalizeText(raw.instructions) : ''].filter(Boolean).join(' ');
   const defer = (reason: string): DetectedField => ({...raw, status:'ambiguous', confidence:'low', reason});
   // The profile stores primary contact and current residence only. A qualifier
   // requesting a different fact must not inherit those values through an alias.
@@ -272,10 +283,50 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   if (/\b(?:phone|mobile|telephone)(?:\s+no\.?)?\b.*\b(?:including|with|incl\.?)\s+(?:the\s+)?(?:country\s+code|isd)\b/i.test(question))
     return {...raw,status:'recognized',canonical:'phone',confidence:'high',reason:'Complete international phone number requested'};
 
+  // File upload requirements vs plain URL/link text fields (never misclassify Drive/URL inputs as resume file uploads).
+  if (inputType !== 'file' && /\b(?:resume|cv|curriculum\s+vitae|transcript|certificate)\b/i.test(question) && /\b(?:link|url|drive|dropbox|onedrive|hosted|shareable|paste)\b/i.test(question))
+    return defer('Requests a document link/URL rather than a file upload or personal website');
+  if (inputType !== 'file' && /\bportfolio\b/i.test(question) && /\b(?:drive|dropbox|onedrive|pdf|shareable)\b/i.test(question))
+    return defer('Requests a hosted document link rather than a personal portfolio website');
+
+  // Personal profile URLs vs project-specific repository / demo URLs.
+  if (/\b(?:project|repo(?:sitory)?|app|solution|submission|assignment|case\s+study|deployed|live\s+demo|best\s+work)\b/i.test(question) && /\b(?:git\s*-?\s*hub|url|link|repo(?:sitory)?|demo|website|site|code\s+sample)\b/i.test(question))
+    return defer('Requests a specific project repository or demo URL, not a personal profile URL');
+
+  // University information vs academic / cohort / entrance rankings, percentiles, or tiers.
+  if (/\b(?:rank(?:ing|ed)?|tier|percentile|top\s+\d+%|cohort|standing|position\s+in\s+(?:class|cohort|batch)|merit\s+list)\b/i.test(question))
+    return defer('Requests an academic, institution, or cohort ranking rather than institution identity or GPA');
+
+  // Research / subjective / opinion / candidate-specific prompts.
+  if (/\b(?:research\s+(?:area|interest|topic|paper|focus|experience)|published\s+paper|publication|thesis|dissertation|greatest\s+(?:strength|weakness)|biggest\s+(?:challenge|mistake|failure|achievement|struggle)|proud\s+of|good\s+fit|strong\s+candidate|stand\s+out|value\s+will\s+you\s+bring|career\s+goals?|long[- ]term\s+goals?|where\s+do\s+you\s+see\s+yourself|passion|opinion|thoughts\s+on)\b/i.test(question))
+    return {...raw,status:'recognized',canonical:'openQuestion',confidence:'medium',reason:'Subjective, research, or candidate-specific question — review manually'};
+
+  // Skills vs skill proficiency, years with a specific skill, or constrained skill selection.
+  if (/\b(?:proficienc|rate\s+your|level\s+(?:of|in)|self[- ]?assess|expertise\s+in|comfort(?:able)?\s+with|strength\s+in|familiar(?:ity)?\s+with|want\s+to\s+(?:learn|improve))\b/i.test(question) && /\b(?:skills?|tech(?:nolog)?|languages?|python|javascript|typescript|java|c\+\+|react|node|sql|aws|docker|git|redis|mongodb|linux)\b/i.test(question))
+    return defer('Requests skill proficiency or self-rating rather than the full skills list');
+  if (/\b(?:years?|months?)\s+(?:of\s+)?(?:experience\s+)?(?:in|with|using)\b/i.test(question))
+    return defer('Requests duration for a specific skill or domain rather than total profile facts');
+  if (raw.multiple && (raw.limits?.maxSelect !== undefined || raw.limits?.exactSelect !== undefined || raw.limits?.minSelect !== undefined))
+    return defer('Constrained multi-selection requires user choice rather than dumping a flat list');
+  if (/\b(?:choose|select|pick)\s+(?:your\s+)?(?:top|up\s+to|at\s+most|exactly|only)\s+(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten)\b/i.test(question) && !/\b(?:choose|select|pick)\s+one\b/i.test(question))
+    return defer('Constrained selection requires user choice rather than dumping a flat list');
+
+  // Graduation year vs availability / experience wording.
+  if (/\b(?:after|since|before)\s+(?:graduation|graduating|degree)\b/i.test(question) && /\b(?:experience|years?|months?|start|available|join)\b/i.test(question))
+    return defer('Combines graduation with availability or experience — needs explicit clarification');
+
   if (/\b(?:reference|referee|emergency contact|managers?|supervisors?)(?:['’]s)?\b/i.test(question))
     return defer('Question concerns another person — needs clarification');
   if (/\b(?:current|present|previous|currently)\b.*\b(?:salary|compensation|pay|ctc)\b|\bcompensation\b.*\bcurrently\b|\b(?:already|not|never|if|unless|only)\b.*\brelocat|\brelocat\w*\b.*\b(?:if|unless|only)\b|\bgithub\b.*\bexperience\b/i.test(question))
     return defer('Question needs a distinct fact or conditional interpretation');
+  if (/\b(?:former|previous|maiden)\b.*\bname\b|\bname\s+(?:pronunciation|suffix|prefix|in\s+(?:local|native)\s+script|on\s+(?:passport|academic\s+records?))\b|\b(?:native|local)\s+script\b|\bpronunciation\b/i.test(question))
+    return defer('Alternate or non-primary name variant is not represented by the legal name');
+  if (/\b(?:authorization\s+to\s+work|work\s+permit|sponsorship\s+need|visa\s+status|immigration\s+status)\b|\bif\s+(?:remote\s+work|the\s+position|the\s+role)\b/i.test(question))
+    return defer('Legal authorization or conditional requirement needs explicit user review');
+  if (/\b(?:database\s+technologies|frontend\s+frameworks?|backend\s+frameworks?|cloud\s+services?|devops\s+tools?|testing\s+frameworks?)\b/i.test(question))
+    return defer('Filtered technology subset is not represented safely by the full skills list');
+  if (/\b(?:previous\s+employer|issuing\s+organization|previous\s+employment|motivation\s+for\s+this\s+company|whether\s+professional\s+experience|excludes?\s+internships?)\b|\bemployer\s+and\s+(?:job\s+)?title\b/i.test(question))
+    return defer('Question requests a distinct, historical, or compound fact');
   if (inputType === 'checkbox' && /\b(?:i\s+(?:agree|consent|acknowledge|certify|attest|confirm|declare|understand|have\s+read)|privacy\s+(?:policy|notice|statement)|terms\s+(?:and\s+conditions|of\s+(?:use|service))|gdpr|declaration|consent\s+to)\b/i.test(question)) {
     return { ...raw, status: 'recognized', canonical: 'consent', confidence: 'high', reason: 'Legal declaration or consent requires direct user action' };
   }

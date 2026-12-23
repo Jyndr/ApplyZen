@@ -321,13 +321,13 @@ action('collapse-panel-btn',async()=>{
 });
 
 async function initSettings(){
- const saved=(await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {autoFillEnabled?:boolean;developerMode?:boolean}|undefined;
+ const saved=(await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {autoFillEnabled?:boolean;developerMode?:boolean;theme?:'light'|'dark'|'system'}|undefined;
  const autoBox=$<HTMLInputElement>('setting-autofill');
  const devBox=$<HTMLInputElement>('setting-devmode');
  autoBox.checked=saved?.autoFillEnabled??true;
  devBox.checked=saved?.developerMode??false;
  const persist=async()=>{
-  await chrome.storage.local.set({applypilotSettings:{autoFillEnabled:autoBox.checked,developerMode:devBox.checked}});
+  await chrome.storage.local.set({applypilotSettings:{...saved,autoFillEnabled:autoBox.checked,developerMode:devBox.checked}});
  };
  autoBox.onchange=()=>void persist();
  devBox.onchange=()=>void persist();

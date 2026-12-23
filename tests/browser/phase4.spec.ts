@@ -29,11 +29,10 @@ test('Phase 4: application-scoped answer memory, stale fill rejection and same-U
     await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
     await expect(page.locator('#name')).toHaveValue('Test Person', { timeout: 5000 });
 
-    // Single Fill action persists with conservative default scope (no per-card scope dropdowns in consumer UI).
+    // Auto-sync persists with conservative default scope (no per-card scope dropdowns or Fill clicks in consumer UI).
     const q = 'Describe distributed systems experience';
     await panel.getByLabel(q, { exact: true }).fill('I tested replication and recovery.');
-    await panel.locator('[data-field-key]').filter({ hasText: q }).getByRole('button', { name: 'Fill', exact: true }).click();
-    await expect(page.locator('#answer')).toHaveValue('I tested replication and recovery.');
+    await expect(page.locator('#answer')).toHaveValue('I tested replication and recovery.', { timeout: 5000 });
     await expect(panel.locator('#scan-results')).not.toContainText('Reuse scope');
 
     // Cross-document navigation invalidates previous session -> fresh Start Scan required.
@@ -42,8 +41,7 @@ test('Phase 4: application-scoped answer memory, stale fill rejection and same-U
     await panel.locator('#start-scan-btn').click();
 
     await panel.getByLabel('Why this company?', { exact: true }).fill('Acme matches my interests.');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Why this company?' }).getByRole('button', { name: 'Fill', exact: true }).click();
-    await expect(page.locator('#company-answer')).toHaveValue('Acme matches my interests.');
+    await expect(page.locator('#company-answer')).toHaveValue('Acme matches my interests.', { timeout: 5000 });
     await expect(panel.getByRole('status')).toContainText('Filled Why this company?');
 
     // Same-URL identity change causes content script to reject stale fills.
@@ -67,10 +65,10 @@ test('Phase 4: application-scoped answer memory, stale fill rejection and same-U
     await expect(page.locator('#company-answer')).toHaveValue('');
     await expect(panel.getByLabel('Why this company?', { exact: true })).toHaveValue('');
 
-    // Settings → Advanced answer memory lets users inspect/remove saved entries.
+    // Settings → Advanced answer memory only stores explicitly approved post-submission answers (never unreviewed inline drafts).
     await panel.locator('#open-profile-btn').click();
     await panel.locator('#settings-tools > summary').click();
-    await expect(panel.locator('#advanced-memory-list')).toContainText(q);
+    await expect(panel.locator('#advanced-memory-list')).toContainText('No saved custom answers yet.');
   } finally {
     await context.close();
     cleanup();

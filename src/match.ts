@@ -14,6 +14,7 @@ export interface FillPlanItem {
   value: string;
   displayValue: string;
   matchedOption?: string;
+  otherText?: string;
   widgetAdapter?: WidgetAdapter;
   isFile?: boolean;
   fileName?: string;
@@ -21,6 +22,10 @@ export interface FillPlanItem {
   selected: boolean;
   /** True only when the answer is verified, unambiguous, non-consent, non-password and supported. */
   autoFillEligible?: boolean;
+  /** Evidence-backed 3-tier decision outcome (no arbitrary numeric scores). */
+  decision?: 'autofill' | 'suggest' | 'abstain';
+  decisionReason?: string;
+  evidence?: string[];
   note?: string;
 }
 
@@ -29,14 +34,26 @@ export interface FillPayloadItem {
   type: string;
   value: string;
   matchedOption?: string;
+  otherText?: string;
+  /** True ONLY for direct user edits in the side panel; automatic autofill never sets this. */
+  allowOverwrite?: boolean;
   widgetAdapter?: WidgetAdapter;
   file?: { name: string; mimeType: string; base64: string };
+}
+
+export interface PostFillVerification {
+  targetMatched: boolean;
+  valueApplied: boolean;
+  constraintsSatisfied: boolean;
+  acceptedByPage: boolean;
+  unrelatedUnchanged: boolean;
 }
 
 export interface FillResultItem {
   key: string;
   ok: boolean;
   reason?: string;
+  verification?: PostFillVerification;
 }
 
 export interface MatchOptions {
@@ -64,14 +81,98 @@ function normalizeOption(text: string): string {
   return text.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
 }
 
-function matchOption(options: string[] | undefined, candidates: string[]): string | undefined {
+const SEMANTIC_EQUIVALENTS: string[][] = [
+  ['yes', 'true', 'y'],
+  ['no', 'false', 'n'],
+  ['bs', 'b s', 'bsc', 'b sc', 'bachelor of science'],
+  ['ms', 'm s', 'msc', 'm sc', 'master of science'],
+  ['btech', 'b tech', 'be', 'b e', 'bachelor of technology', 'bachelor of engineering'],
+  ['mtech', 'm tech', 'me', 'm e', 'master of technology', 'master of engineering'],
+  ['ba', 'b a', 'bachelor of arts'],
+  ['ma', 'm a', 'master of arts'],
+  ['phd', 'ph d', 'doctorate', 'doctor of philosophy'],
+  ['remote', 'work from home', 'wfh', 'fully remote'],
+  ['onsite', 'on site', 'in office', 'in person'],
+  ['immediate', 'immediately', 'asap', 'right away']
+];
+
+const OTHER_OPTION_RE = /^other(?:\s*[:(\-].*|\s+please\s+specify)?$/i;
+
+function equivalentGroup(norm: string): string[] | undefined {
+  return SEMANTIC_EQUIVALENTS.find(g => g.includes(norm));
+}
+
+function stripTechSuffix(norm: string): string {
+  return norm.replace(/\s+(?:js|ts)$/, '').trim();
+}
+
+/**
+ * 5-level deterministic option matcher:
+ * 1. Exact string match
+ * 2. Normalized exact match
+ * 3. Unambiguous semantic / equivalent-format match
+ * (Levels 4 "Other" and 5 unresolved are handled by matchOptionWithOther / undefined return.)
+ */
+export function matchOption(options: string[] | undefined, candidates: string[]): string | undefined {
   if (!options?.length) return undefined;
   const cleaned = candidates.map(c => c.trim()).filter(Boolean);
+  const nonOther = options.filter(o => !OTHER_OPTION_RE.test(o.trim()));
+
+  // Level 1: Exact match
+  for (const candidate of cleaned) {
+    const exact = nonOther.find(o => o.trim() === candidate);
+    if (exact) return exact;
+  }
+
+  // Level 2: Normalized exact match
   for (const candidate of cleaned) {
     const norm = normalizeOption(candidate);
     if (!norm) continue;
-    const exact = options.find(o => normalizeOption(o) === norm);
-    if (exact) return exact;
+    const matches = nonOther.filter(o => normalizeOption(o) === norm);
+    if (matches.length === 1) return matches[0];
+  }
+
+  // Level 3: Unambiguous semantic / equivalent-format match
+  for (const candidate of cleaned) {
+    const norm = normalizeOption(candidate);
+    if (!norm) continue;
+    const group = equivalentGroup(norm);
+    if (group) {
+      const semMatches = nonOther.filter(o => group.includes(normalizeOption(o)));
+      if (semMatches.length === 1) return semMatches[0];
+    }
+    const base = stripTechSuffix(norm);
+    if (base) {
+      const baseMatches = nonOther.filter(o => {
+        const oNorm = normalizeOption(o);
+        const oBase = stripTechSuffix(oNorm);
+        return oBase === base && (base !== norm || oBase !== oNorm);
+      });
+      if (baseMatches.length === 1) return baseMatches[0];
+    }
+    const sorted = norm.split(' ').sort().join(' ');
+    if (sorted.includes(' ')) {
+      const wsMatches = nonOther.filter(o => normalizeOption(o).split(' ').sort().join(' ') === sorted);
+      if (wsMatches.length === 1) return wsMatches[0];
+    }
+  }
+
+  return undefined;
+}
+
+/** Match using priority 1-3, falling back to an unambiguous "Other" option ONLY when no valid option exists. */
+export function matchOptionWithOther(
+  options: string[] | undefined,
+  candidates: string[]
+): { option: string; otherText?: string } | undefined {
+  if (!options?.length) return undefined;
+  const direct = matchOption(options, candidates);
+  if (direct) return { option: direct };
+  const primary = candidates.map(c => c.trim()).find(Boolean);
+  if (!primary) return undefined;
+  const others = options.filter(o => OTHER_OPTION_RE.test(o.trim()));
+  if (others.length === 1) {
+    return { option: others[0], otherText: primary };
   }
   return undefined;
 }
@@ -159,10 +260,11 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
     case 'street': {
       const street = knowledge.location.street.trim();
       if (street) return { value: street, displayValue: street };
-      if (fullLocation && !/\bstreet|line\s*1\b/i.test(field.label)) {
-        return { value: fullLocation, displayValue: fullLocation };
-      }
-      return null;
+      // Never leak city/country into an explicit street/line field; only generic composite "Address" may fall back.
+      const streetOnly =
+        /\b(?:street|line\s*[12]|apt|apartment|suite|house|flat|building|door)\b/i.test(field.label) ||
+        /\b(?:street-address|address-line[12])\b/i.test(field.autocomplete);
+      return !streetOnly && fullLocation ? { value: fullLocation, displayValue: fullLocation } : null;
     }
     case 'location': {
       const workModes = prefList(knowledge, 'workMode');
@@ -170,6 +272,7 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
         const opt = matchOption(field.options, [...workModes, knowledge.location.city, knowledge.location.state, knowledge.location.country, fullLocation]);
         return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
       }
+      if (/\b(?:work\s+mode|preferred|desired|arrangement)\b/i.test(field.label)) return null;
       return fullLocation ? { value: fullLocation, displayValue: fullLocation } : null;
     }
     case 'linkedin': {
@@ -300,6 +403,16 @@ function resolveCandidateValue(field: DetectedField, knowledge: Knowledge, opts:
       if (!knowledge.skills.length) return null;
       // Never dump every skill as one comma-separated string into a single-choice select control.
       if (field.type === 'select' && !field.multiple && field.widgetAdapter !== 'zoho-skills') return null;
+      if (field.options?.length && field.multiple) {
+        const matched: string[] = [];
+        for (const skill of knowledge.skills) {
+          const hit = matchOption(field.options, [skill]);
+          if (hit && !matched.includes(hit)) matched.push(hit);
+        }
+        if (!matched.length) return null;
+        const v = matched.join(', ');
+        return { value: v, displayValue: v };
+      }
       const v = knowledge.skills.join(', ');
       return { value: v, displayValue: v };
     }
@@ -356,6 +469,9 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
+        decision: 'abstain',
+        decisionReason: 'Field already has a value on the website — preserved',
+        evidence: [field.reason, 'dom:existing-value'].filter(Boolean),
         note: 'Completed on website'
       });
       continue;
@@ -372,6 +488,9 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
+        decision: 'abstain',
+        decisionReason: 'Consent/declaration requires explicit candidate action on the website',
+        evidence: [field.reason, 'policy:never-auto-consent'].filter(Boolean),
         note: 'Review and accept directly on the website'
       });
       continue;
@@ -388,6 +507,9 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
+        decision: 'abstain',
+        decisionReason: 'Candidate name split is ambiguous — verify first/last name in Profile',
+        evidence: [field.reason, 'profile:name-uncertain'].filter(Boolean),
         note: 'Check your name in Profile before filling'
       });
       continue;
@@ -398,9 +520,9 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
     let path=paths[field.canonical||''];if(path==='links'){const index=knowledge.links.findIndex(l=>l.url===resolvedPreview?.value);path=index>=0?'links.'+index:path;}
     const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
     const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role','experienceSummary'].includes(field.canonical||'')&&knowledge.experience.length>1);
-    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
-    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Question is ambiguous — answer manually'});continue;}
-    if(field.canonical==='photo'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Upload photo manually if requested'});continue;}
+    if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:multiple?'abstain':'suggest',decisionReason:unreviewed?'Candidate value is unreviewed (resume/AI origin) — confirm before filling':'Multiple saved entries match — choose which applies',evidence:[field.reason,path?`profile:${path}`:''].filter(Boolean),note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
+    if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:'abstain',decisionReason:field.reason||'Question intent is ambiguous — answer manually',evidence:[field.reason].filter(Boolean),note:'Question is ambiguous — answer manually'});continue;}
+    if(field.canonical==='photo'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:'abstain',decisionReason:'Photo uploads require direct manual selection',evidence:[field.reason].filter(Boolean),note:'Upload photo manually if requested'});continue;}
     if (field.status === 'unsupported') {
       const match = resolveCandidateValue(field, knowledge, effOpts);
       items.push({
@@ -416,6 +538,13 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
+        decision: match?.value ? 'suggest' : 'abstain',
+        decisionReason: match?.isFile
+          ? 'File input requires user-triggered attachment or manual upload'
+          : match?.value
+            ? 'Control cannot be autofilled directly — copy prepared answer'
+            : field.reason || 'Unsupported control type',
+        evidence: [field.reason, path ? `profile:${path}` : ''].filter(Boolean),
         note: match?.isFile ? 'Upload via page file picker (download copy here)' : 'Select directly on page'
       });
       continue;
@@ -424,13 +553,55 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
     const match = resolveCandidateValue(field, knowledge, effOpts);
     if(match&&field.options?.length&&!match.matchedOption&&!field.multiple)match.matchedOption=matchOption(field.options,[match.value]);
     if(match&&(field.widgetAdapter==='zoho-dropdown'||field.widgetAdapter==='select2')&&!field.options?.length){
-      items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Saved answer available — choose matching option on page'});continue;
+      items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:'suggest',decisionReason:'Custom dropdown options not loaded yet — choose matching option on page',evidence:[field.reason,path?`profile:${path}`:''].filter(Boolean),note:'Saved answer available — choose matching option on page'});continue;
     }
-    if(match&&field.options?.length&&!field.multiple&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,note:'Saved answer available — select the matching option manually'});continue;}
+    if(match&&field.options?.length&&!field.multiple&&!match.matchedOption){items.push({key:field.key,label,type:field.type,status:'manual',value:match.value,displayValue:match.displayValue,widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:'suggest',decisionReason:'Saved value does not exactly match any available option',evidence:[field.reason,path?`profile:${path}`:''].filter(Boolean),note:'Saved answer available — select the matching option manually'});continue;}
     if (match && (!field.options?.length || field.multiple || match.matchedOption)) {
+      // Enforce selection constraints (e.g., "choose your top 3" / "at most two") — never auto-dump oversized lists.
+      if (field.multiple && field.limits) {
+        const count = match.value.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean).length;
+        const maxAllowed = field.limits.exactSelect ?? field.limits.maxSelect;
+        if (maxAllowed !== undefined && count > maxAllowed) {
+          items.push({
+            key: field.key,
+            label,
+            type: field.role || field.type,
+            status: 'manual',
+            value: '',
+            displayValue: match.displayValue,
+            widgetAdapter: field.widgetAdapter,
+            selected: false,
+            autoFillEligible: false,
+            decision: 'suggest',
+            decisionReason: `Selection limit (${maxAllowed}) is smaller than ${count} saved items — choose manually`,
+            evidence: [field.reason],
+            note: `Choose up to ${maxAllowed} from your saved list`
+          });
+          continue;
+        }
+        if (field.limits.minSelect !== undefined && count < field.limits.minSelect) {
+          items.push({
+            key: field.key,
+            label,
+            type: field.role || field.type,
+            status: 'manual',
+            value: '',
+            displayValue: match.displayValue,
+            widgetAdapter: field.widgetAdapter,
+            selected: false,
+            autoFillEligible: false,
+            decision: 'abstain',
+            decisionReason: `Requires at least ${field.limits.minSelect} selections; only ${count} verified`,
+            evidence: [field.reason],
+            note: `Select at least ${field.limits.minSelect} options manually`
+          });
+          continue;
+        }
+      }
       const autoFillEligible =
         field.canonical !== 'openQuestion' &&
-        field.canonical !== 'positionApplied';
+        field.canonical !== 'positionApplied' &&
+        field.confidence !== 'low';
       items.push({
         key: field.key,
         label,
@@ -444,7 +615,12 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
         fileName: match.fileName,
         fileDocId: match.fileDocId,
         selected: true,
-        autoFillEligible
+        autoFillEligible,
+        decision: autoFillEligible ? 'autofill' : 'suggest',
+        decisionReason: autoFillEligible
+          ? `Verified semantic match (${field.canonical})`
+          : `Requires candidate review (${field.reason})`,
+        evidence: [field.reason, path ? `profile:${path}` : 'profile'].filter(Boolean)
       });
       continue;
     }
@@ -459,6 +635,9 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
       widgetAdapter: field.widgetAdapter,
       selected: false,
       autoFillEligible: false,
+      decision: 'abstain',
+      decisionReason: field.canonical ? `No verified candidate value for ${field.canonical}` : field.reason || 'Unknown question intent',
+      evidence: [field.reason].filter(Boolean),
       note: 'No saved answer yet'
     });
   }

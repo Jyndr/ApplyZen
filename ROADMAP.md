@@ -1,5 +1,13 @@
 # Roadmap
 
+## Public release work in progress — 2026-12-23
+
+- [x] Add transient application-session answer observation, post-confirmation learning review, scoped approval, duplicate/conflict handling, and narrow resume-link reuse.
+- [x] Apply one cream-and-black light palette throughout the extension; hide the earlier theme selector and ignore saved theme preferences.
+- [ ] Qualify learning through representative multi-step, cross-document and real ATS browser fixtures. Current observation is limited to accessible scanned documents; a cross-document website submission outside ApplyPilot cannot always be confirmed.
+- [ ] Finish independently executable 500-case corpus. Current curated runner implements 73 question setups and enumerates 427 other scenarios without an oracle. See CURATED_TESTING.md.
+- [ ] Complete a whole-extension contrast and keyboard audit of the light interface.
+
 ## Phase 1 — implemented foundation; automated smoke tests passed
 
 - [x] MV3 extension build, onboarding and side-panel entry.

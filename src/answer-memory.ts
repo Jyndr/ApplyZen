@@ -1,10 +1,12 @@
 import {prepareAnswerContext, knowledgeEntries, retrieve, type ReuseScope} from './retrieval';
 import type {State} from './model';
 export type ApplicationContext={identity:string;session:string;company?:string;role?:string};
-export type Memory={version:2;reuseScope:ReuseScope;context:string;approvedAt:string;expiresAt?:string;sources:Record<string,string>;snapshot:string};
+export type Memory={version:2;reuseScope:ReuseScope;context:string;approvedAt:string;expiresAt?:string;sources:Record<string,string>;snapshot:string;origin?:'user-provided'|'learned-approved'};
 export type StoredAnswer={question:string;scope:string;value:string;savedAt:string;memory?:Memory};
 export const scopes:ReuseScope[]=['application','global-factual','preference','technical','project','role','company'];
 export function inferDefaultScope(question:string,canonical?:string):ReuseScope{
+ if(questionMeaning(question)==='resume-url')return 'global-factual';
+ if(canonical==='availability'||canonical==='noticePeriod'||canonical==='expectedCompensation')return 'preference';
  if(canonical&&['fullName','firstName','lastName','email','phone','phoneCountryCode','city','state','country','postalCode','street','linkedin','github','portfolio','codingProfile','institution','degree','specialization','graduationYear','gpa'].includes(canonical))return 'global-factual';
  if(/\b(?:how\s+did\s+you\s+hear|referral|source\s+category|recruitment\s+source|where\s+did\s+you\s+(?:find|see|hear))\b/i.test(question))return 'application';
  const r=restriction(question);
@@ -15,6 +17,7 @@ export function inferDefaultScope(question:string,canonical?:string):ReuseScope{
 export function questionMeaning(q:string){
  const text=q.toLowerCase().trim().replace(/[?!.'’]/g,'').replace(/\s+/g,' ');
  // Only narrowly equivalent factual questions are canonicalized. Narrative similarity is insufficient.
+ if(/\b(?:resume|résumé|curriculum vitae|\bcv\b)\b/.test(text)&&/\b(?:url|link|website|web address)\b/.test(text)&&!/\b(?:upload|attach|file|document)\b/.test(text))return 'resume-url';
  if(/^(?:(?:what is|whats|please provide|provide|enter) )?(?:your )?github (?:url|link|profile)(?: url)?$/.test(text))return 'github-url';
  if(/^(when can you start|what is your availability|earliest start date|when are you available to start)$/.test(text))return 'availability';
  return text;
@@ -40,7 +43,7 @@ export function createMemory(question:string,state:State,app:ApplicationContext,
  if((scope==='preference'||questionMeaning(question)==='availability')&&(!expiresAt||Date.parse(expiresAt)<=Date.now()))throw Error('Preferences require a future review date.');
  if(expiresAt&&(!Number.isFinite(Date.parse(expiresAt))||Date.parse(expiresAt)<=Date.now()))throw Error('Choose a future review date.');
  const sources=Object.fromEntries(retrieve(question,knowledgeEntries(state)).filter(e=>e.approved).map(e=>[e.id,e.text]));
- return {version:2,reuseScope:scope,context,approvedAt:new Date().toISOString(),expiresAt,sources,snapshot:snapshot(state)};
+ return {version:2,reuseScope:scope,context,approvedAt:new Date().toISOString(),expiresAt,sources,snapshot:snapshot(state),origin:'user-provided'};
 }
 export function answerMatches(a:StoredAnswer,question:string,app:ApplicationContext){
  const m=a.memory;if(!m||questionMeaning(a.question)!==questionMeaning(question))return false;

@@ -1,4 +1,4 @@
-import { clickApplicationAction } from './app-actions';
+import { clickApplicationAction, detectSubmissionOutcome } from './app-actions';
 import { applicationContext, applyFill, focusSubmitButton } from './detect';
 import {
   clearUniversalLocators,
@@ -18,6 +18,7 @@ if (!globalObj[FLAG]) {
   let incrementalRescans = 0;
   let preferredRegionId: string | undefined;
   let checkSubmissionPending = false;
+  let submissionBaseline = '';
   let observer: MutationObserver | undefined;
   let mutationTimer: ReturnType<typeof setTimeout> | undefined;
   let inputTimer: ReturnType<typeof setTimeout> | undefined;
@@ -26,7 +27,7 @@ if (!globalObj[FLAG]) {
   let lastUrl = '';
 
   const RELEVANT_NODE_RE =
-    'input, textarea, select, form, fieldset, dialog, h1, h2, [data-job-id], [data-application-id], [role="dialog"], [role="alert"], [aria-live], [aria-invalid], [role="listitem"], [role="radiogroup"], [role="listbox"], [role="combobox"], [role="checkbox"], [contenteditable="true"], lyte-dropdown, rec-form-component';
+    'input, textarea, select, form, fieldset, dialog, h1, h2, [data-job-id], [data-application-id], [role="dialog"], [role="alert"], [aria-live], [aria-invalid], [role="listitem"], [role="radiogroup"], [role="radio"], [role="listbox"], [role="option"], [role="combobox"], [role="checkbox"], [aria-checked], [aria-selected], [contenteditable="true"], lyte-dropdown, rec-form-component';
 
   function isRelevantMutation(mutation: MutationRecord): boolean {
     const target = mutation.target;
@@ -69,6 +70,9 @@ if (!globalObj[FLAG]) {
       preferredRegionId,
       checkSubmission: checkSubmissionPending
     });
+    if(result.submissionOutcome?.status==='verified' && submissionBaseline && result.submissionOutcome.message===submissionBaseline){
+      result.submissionOutcome={status:'unconfirmed',evidence:['Confirmation text was already visible before submission.']};
+    }
     lastUrl = location.href;
     return result;
   }
@@ -101,10 +105,29 @@ if (!globalObj[FLAG]) {
     inputTimer = setTimeout(() => emitUpdate('incremental'), 200);
   };
 
+  const onReset = (event: Event) => {
+    if (!active) return;
+    const t = event.target;
+    if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    if (inputTimer) clearTimeout(inputTimer);
+    inputTimer = setTimeout(() => emitUpdate('incremental'), 120);
+  };
+
   const onClick = (event: Event) => {
     if (!active) return;
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    const button=t instanceof Element?t.closest('button, input[type="submit"], [role="button"]'):null;
+    const label=(button?.textContent||button?.getAttribute('value')||'').trim();
+    const form=button?.closest('form');
+    const isFinal=!!button && (/^(?:submit|send)\s+(?:application|my application|your application)$/i.test(label) ||
+      (/^(?:submit|send)$/i.test(label) && !!form && form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), textarea, select, [role="listitem"]').length>=2));
+    if(isFinal){
+      submissionBaseline=detectSubmissionOutcome(document,window,true).message||'';
+      checkSubmissionPending=true;
+      emitUpdate('incremental');
+      void chrome.runtime.sendMessage({type:'applypilot:website-submit',sessionId,frameId,origin:location.origin}).catch(()=>{});
+    }
     if (clickTimer) clearTimeout(clickTimer);
     clickTimer = setTimeout(() => emitUpdate('incremental'), 450);
   };
@@ -173,6 +196,7 @@ if (!globalObj[FLAG]) {
         'aria-expanded',
         'aria-checked',
         'aria-selected',
+        'aria-invalid',
         'open',
         'required',
         'aria-required',
@@ -186,6 +210,7 @@ if (!globalObj[FLAG]) {
     observeOpenRoots(document.body, options);
     document.addEventListener('input', onInput, true);
     document.addEventListener('change', onInput, true);
+    document.addEventListener('reset', onReset, true);
     document.addEventListener('click', onClick, true);
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('hashchange', onRouteChange);
@@ -197,6 +222,7 @@ if (!globalObj[FLAG]) {
     incrementalRescans = 0;
     preferredRegionId = undefined;
     checkSubmissionPending = false;
+    submissionBaseline = '';
     for (const t of actionTimers) clearTimeout(t);
     actionTimers = [];
     if (observer) {
@@ -218,6 +244,7 @@ if (!globalObj[FLAG]) {
     }
     document.removeEventListener('input', onInput, true);
     document.removeEventListener('change', onInput, true);
+    document.removeEventListener('reset', onReset, true);
     document.removeEventListener('click', onClick, true);
     window.removeEventListener('popstate', onRouteChange);
     window.removeEventListener('hashchange', onRouteChange);
@@ -234,6 +261,7 @@ if (!globalObj[FLAG]) {
       stopMonitoring();
       active = true;
       sessionId = typeof msg.sessionId === 'string' && msg.sessionId ? msg.sessionId : crypto.randomUUID();
+      checkSubmissionPending=!!msg.checkSubmission;
       frameId = typeof msg.frameId === 'number' ? msg.frameId : 0;
       incrementalRescans = 0;
       lastUrl = location.href;
@@ -296,6 +324,7 @@ if (!globalObj[FLAG]) {
         sendResponse({ ok: false, reason: 'Application changed — rescan before clicking.' });
         return false;
       }
+      if(msg.isFinalSubmission)submissionBaseline=detectSubmissionOutcome(document,window,true).message||'';
       const clickRes = clickApplicationAction(String(msg.actionKey || ''), String(msg.expectedLabel || ''));
       if (clickRes.ok) {
         if (msg.isFinalSubmission) {

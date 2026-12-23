@@ -1,13 +1,17 @@
-import {createMemory,type ApplicationContext,type StoredAnswer} from './answer-memory';
+import {createMemory,questionMeaning,type ApplicationContext,type StoredAnswer} from './answer-memory';
 import type {ReuseScope} from './retrieval';
 import {load,save} from './storage';
 import type {DetectedField} from './fields';
 export type Answer=StoredAnswer;
 export function answerKey(question:string,url:string){const u=new URL(url);return JSON.stringify([u.origin+u.pathname+u.search,question.trim().replace(/\s+/g,' ')]);}
 export async function approvedAnswers():Promise<Record<string,Answer>>{return (await chrome.storage.local.get('approvedAnswers')).approvedAnswers as Record<string,Answer>||{};}
-export async function remember(field:DetectedField,value:string,url:string,replace=false,reuse?:{app:ApplicationContext;scope:ReuseScope;project?:string;expiresAt?:string}):Promise<boolean>{
+export async function remember(field:DetectedField,value:string,url:string,replace=false,reuse?:{app:ApplicationContext;scope:ReuseScope;project?:string;expiresAt?:string;origin?:'learned-approved'}):Promise<boolean>{
  if(field.status==='ignored'||field.type==='file')throw Error('This field cannot be remembered.');
  if(value.length>50000)throw Error('Answer is too long.');
+ if(questionMeaning(field.label)==='resume-url'){
+  try{const parsed=new URL(value);if(!['http:','https:'].includes(parsed.protocol))throw Error();}
+  catch{throw Error('Enter a valid public HTTP or HTTPS resume link.');}
+ }
  const state=await load();const k=state.knowledge!;
  const scalar:Record<string,string>={fullName:'name',email:'email',phone:'phone'};
  const location:Record<string,string>={city:'city',state:'state',country:'country',postalCode:'postalCode',street:'street'};
@@ -20,5 +24,9 @@ export async function remember(field:DetectedField,value:string,url:string,repla
  else if(canonical==='location'&&!field.options?.length){old=k.legacy.location||[k.location.city,k.location.state,k.location.country].filter(Boolean).join(', ');set=()=>{k.legacy.location=value;k.provenance.location={origin:'user-provided'};};}
  else if(pref[canonical]&&canonical!=='workAuthorization'&&canonical!=='expectedCompensation'&&(canonical!=='availability'||field.type==='date')){const key=pref[canonical];const v=canonical==='relocation'?(value==='true'?'Yes':value==='false'?'No':value):value;old=String(k.preferences[key]||'');if(old===v)return true;set=()=>{k.preferences[key]=v;k.provenance.preferences={origin:'user-provided'};};}
  if(set&&(!reuse||reuse.scope==='application')){if(old&&old!==value&&!replace)return false;set();await save({...state,knowledge:k});return true;}
- const answers=await approvedAnswers();const memory=reuse?createMemory(field.label,state,reuse.app,reuse.scope,reuse.project,reuse.expiresAt):undefined;const key=memory?JSON.stringify([field.label,memory.reuseScope,memory.context]):answerKey(field.label,url);old=answers[key]?.value||'';if(old&&old!==value&&!replace)return false;answers[key]={question:field.label,scope:key,value,memory,savedAt:new Date().toISOString()};await chrome.storage.local.set({approvedAnswers:answers});return true;
+ const answers=await approvedAnswers();const memory=reuse?createMemory(field.label,state,reuse.app,reuse.scope,reuse.project,reuse.expiresAt):undefined;if(memory&&reuse?.origin)memory.origin=reuse.origin;
+ const key=memory?JSON.stringify([field.label,memory.reuseScope,memory.context]):answerKey(field.label,url);
+ const equivalent=memory?Object.entries(answers).find(([,a])=>a.memory?.reuseScope===memory.reuseScope&&a.memory.context===memory.context&&questionMeaning(a.question)===questionMeaning(field.label)):undefined;
+ const target=equivalent?.[0]||key;old=answers[target]?.value||'';if(old&&old!==value&&!replace)return false;
+ if(target!==key&&replace)delete answers[target];answers[key]={question:field.label,scope:key,value,memory,savedAt:new Date().toISOString()};await chrome.storage.local.set({approvedAnswers:answers});return true;
 }

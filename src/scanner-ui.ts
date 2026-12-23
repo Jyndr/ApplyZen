@@ -4,9 +4,11 @@ import { pickPrimaryAndBackActions } from './app-actions';
 import type { DetectedField } from './fields';
 import { download, getOriginal } from './files';
 import type { Knowledge } from './knowledge';
-import { buildFillPlan, type FillPayloadItem, type FillPlanItem, type FillResultItem } from './match';
+import { buildFillPlan, type FillPayloadItem, type FillPlanItem, type FillResultItem, type PostFillVerification } from './match';
 import type { Source } from './model';
 import { load } from './storage';
+import {LearningSession, type LearnedAnswer} from './learning';
+import {scopes, questionMeaning} from './answer-memory';
 import type {
   ApplicationAction,
   ApplicationHistoryEntry,
@@ -123,9 +125,17 @@ export function mountScanner(
 ) {
   const drafts = new Map<string, string>();
   const validationErrors = new Map<string, string>();
-  const outcomes = new Map<string, { value: string; ok: boolean; reason?: string; byApplyPilot: boolean }>();
+  const outcomes = new Map<string, { value: string; ok: boolean; reason?: string; byApplyPilot: boolean; verification?: PostFillVerification }>();
   const attempted = new Set<string>();
   const activeFills = new Set<string>();
+  const queuedFills = new Map<string, { q: UniversalQuestion; item: FillPlanItem; field: DetectedField; val: string; options: string[]; allowOverwrite: boolean }>();
+  const learning = new LearningSession();
+  let reviewAnswers: LearnedAnswer[] = [];
+  const reviewSelected=new Set<string>();
+  const reviewValues=new Map<string,string>();
+  const reviewScopes=new Map<string,typeof scopes[number]>();
+  const reviewDates=new Map<string,string>();
+  const reviewConflicts=new Set<string>();
 
   let settings: ApplyPilotSettings = { autoFillEnabled: true, developerMode: false };
   let phase: WorkflowPhase = 'idle';
@@ -231,8 +241,10 @@ export function mountScanner(
     plan = [];
     attempted.clear();
     outcomes.clear();
+    queuedFills.clear();
     drafts.clear();
     validationErrors.clear();
+    if(nextPhase!=='submitted'){learning.clear();reviewAnswers=[];}
   }
 
   function updateBadge(active: boolean, count: number) {
@@ -250,6 +262,15 @@ export function mountScanner(
         b.questions.length - a.questions.length ||
         Number(a.diagnostics.frameId === 0 ? -1 : 1) - Number(b.diagnostics.frameId === 0 ? -1 : 1)
     )[0];
+  }
+
+  function newAnswersForReview(){
+    return learning.values().filter(a=>{
+      if(Object.values(answers).some(saved=>questionMeaning(saved.question)===questionMeaning(a.question)&&saved.value.trim()===a.value))return false;
+      if(!savedState?.knowledge)return true;
+      const field={key:a.key,label:a.question,type:a.controlType,status:'recognized',canonical:a.canonical,options:a.options,existingValue:false,currentValue:''} as DetectedField;
+      return buildFillPlan([field],savedState.knowledge)[0]?.value?.trim()!==a.value;
+    });
   }
 
   function mergeFrameResults() {
@@ -296,11 +317,15 @@ export function mountScanner(
     }
 
     const primary = primaryExtraction();
+    if(sessionActive && phase!=='submitted' && phase!=='unconfirmed'){
+      const app=application();
+      learning.observe(allQuestions,app);
+    }
     if (primary?.regions?.length) allRegions = primary.regions;
     if (primary?.activeRegion) activeRegionInfo = primary.activeRegion;
 
     // Handle post-navigation or post-submission outcome transitions.
-    if (phase === 'submitting') {
+    if (phase === 'submitting' || (phase === 'active' && [...frameResults.values()].some(r=>r.submissionOutcome?.status==='verified'))) {
       const outcome = [...frameResults.values()]
         .map(r => r.submissionOutcome)
         .find(o => o?.status === 'verified');
@@ -319,6 +344,8 @@ export function mountScanner(
           referenceNumber: outcome.referenceNumber,
           status: 'verified'
         });
+        reviewAnswers=newAnswersForReview();
+        reviewSelected.clear();reviewAnswers.forEach(a=>reviewSelected.add(a.key));
         void stopScan(true, 'submitted');
         lastSubmissionOutcome = outcome;
         onStatus('Application submitted successfully.');
@@ -348,6 +375,16 @@ export function mountScanner(
     } else if (phase === 'validation-failed' && allValidationIssues.length === 0) {
       phase = 'active';
       lastActionNote = '';
+    }
+
+    if(phase==='active' && !navTimer && [...frameResults.values()].some(r=>r.submissionOutcome?.status==='unconfirmed')){
+      navTimer=setTimeout(()=>{
+        navTimer=undefined;
+        if(!sessionActive||phase!=='active')return;
+        phase='unconfirmed';
+        lastSubmissionOutcome={status:'unconfirmed',evidence:['No explicit confirmation was detected after the website submission action.']};
+        render();
+      },2200);
     }
 
     updateBadge(sessionActive, allQuestions.length);
@@ -413,6 +450,16 @@ export function mountScanner(
 
     plan = fresh.map(item => {
       const field = allDetectedFields.find(f => f.key === item.key)!;
+      const question=allQuestions.find(q=>q.controlKey===item.key);
+      if(question?.certainty==='unresolved'){
+        item.status='manual';
+        item.selected=false;
+        item.autoFillEligible=false;
+        item.decision='abstain';
+        item.decisionReason='Question text is unclear — review on the website';
+        item.note='Question text is unclear — review on the website';
+        return item;
+      }
       const itemFrameId = fieldFrameMap.get(item.key);
       const isOtherFrame = frameResults.size > 1 && primaryFrameId !== undefined && itemFrameId !== primaryFrameId;
 
@@ -429,6 +476,9 @@ export function mountScanner(
         item.status = 'manual';
         item.selected = false;
         item.autoFillEligible = false;
+        item.decision = 'suggest';
+        item.decisionReason = 'Saved answer is outdated or needs review';
+        item.evidence = [...(item.evidence || []), 'answer-memory:stale'];
         item.value = outdated.answer.value;
         item.displayValue = outdated.answer.value;
         item.note = 'Review saved answer before filling';
@@ -445,17 +495,44 @@ export function mountScanner(
               : 'ready';
         item.selected = item.status === 'ready' && !isOtherFrame;
         item.autoFillEligible = item.status === 'ready' && !isOtherFrame;
+        item.decision = item.autoFillEligible ? 'autofill' : 'suggest';
+        item.decisionReason = item.autoFillEligible
+          ? `Approved saved answer (${remembered.scope || 'application'})`
+          : 'Saved answer requires manual selection';
+        item.evidence = [...(item.evidence || []), `answer-memory:${remembered.scope || 'approved'}`];
         if (field.options?.includes(item.value)) item.matchedOption = item.value;
       }
 
       const outcome = outcomes.get(item.key);
       if (outcome) {
-        if (outcome.ok && (field.currentValue === outcome.value || (field.existingValue && !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))) {
-          drafts.delete(item.key);
-          return { ...item, value: outcome.value, displayValue: field.currentValue || outcome.value, status: 'filled', selected: false, autoFillEligible: false };
+        // Website is the single source of truth:
+        // If user cleared the field on the website, remove stale outcome so it returns to unresolved.
+        if (outcome.ok && !field.existingValue) {
+          outcomes.delete(item.key);
+          return item;
         }
-        if (!outcome.ok && !field.existingValue) {
-          return { ...item, value: outcome.value, displayValue: outcome.value, status: 'failed', note: outcome.reason, selected: false, autoFillEligible: false };
+        // If user changed the field on the website to a different value, drop stale ApplyPilot attribution.
+        if (outcome.ok && field.existingValue && field.currentValue !== undefined && field.currentValue.trim() !== outcome.value.trim()) {
+          outcomes.delete(item.key);
+          return item;
+        }
+        const v = outcome.verification;
+        const verifiedOk = !v || (v.targetMatched && v.valueApplied && v.constraintsSatisfied && v.acceptedByPage && v.unrelatedUnchanged);
+        if (outcome.ok && verifiedOk && (field.currentValue === outcome.value || (field.existingValue && !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))) {
+          drafts.delete(item.key);
+          return { ...item, value: outcome.value, displayValue: field.currentValue || outcome.value, status: 'filled', decision: 'autofill', decisionReason: 'Post-fill verification passed', selected: false, autoFillEligible: false };
+        }
+        if ((!outcome.ok || !verifiedOk) && !field.existingValue) {
+          const failReason = !verifiedOk && v
+            ? `Verification failed (${[
+                !v.targetMatched && 'target',
+                !v.valueApplied && 'value',
+                !v.constraintsSatisfied && 'constraints',
+                !v.acceptedByPage && 'rejected by page',
+                !v.unrelatedUnchanged && 'unrelated field changed'
+              ].filter(Boolean).join(', ')})`
+            : outcome.reason;
+          return { ...item, value: outcome.value, displayValue: outcome.value, status: 'failed', decision: 'abstain', decisionReason: failReason || 'Fill failed', note: failReason, selected: false, autoFillEligible: false };
         }
       }
 
@@ -516,86 +593,60 @@ export function mountScanner(
     }
   }
 
-  function displayAnswer(val: string | undefined): string {
+  function formatLimits(limits: UniversalQuestion['limits']): string {
+    const parts: string[] = [];
+    if (limits.selectAll) parts.push('Select all that apply');
+    else if (limits.exactSelect !== undefined) parts.push(`Select exactly ${limits.exactSelect}`);
+    else if (limits.minSelect !== undefined && limits.maxSelect !== undefined) parts.push(`Select ${limits.minSelect}–${limits.maxSelect}`);
+    else if (limits.maxSelect !== undefined) parts.push(`Select up to ${limits.maxSelect}`);
+    else if (limits.minSelect !== undefined) parts.push(`Select at least ${limits.minSelect}`);
+    if (limits.wordLimit !== undefined) parts.push(`Max ${limits.wordLimit} words`);
+    else if (limits.charLimit !== undefined) parts.push(`Max ${limits.charLimit} characters`);
+    return parts.join(' · ');
+  }
+
+  function partialReason(q: UniversalQuestion): string | undefined {
+    const hasMissingAux = q.subFields?.some(sf => sf.required === 'required' && !sf.currentValue?.trim());
+    if (q.currentValue && hasMissingAux) {
+      return 'Partially answered — complete the additional response on the website';
+    }
+    if (q.questionType === 'checkbox-group' && q.currentValue) {
+      const count = q.currentValue.split(/[,;\n]+/).map(s => s.trim()).filter(Boolean).length;
+      if (q.limits.exactSelect !== undefined && count !== q.limits.exactSelect) {
+        return `Partially answered — select exactly ${q.limits.exactSelect} (${count} selected)`;
+      }
+      if (q.limits.minSelect !== undefined && count < q.limits.minSelect) {
+        return `Partially answered — select at least ${q.limits.minSelect} (${count} selected)`;
+      }
+      if (q.limits.maxSelect !== undefined && count > q.limits.maxSelect) {
+        return `Too many selected — choose at most ${q.limits.maxSelect} (${count} selected)`;
+      }
+    }
+    return undefined;
+  }
+
+  function displayAnswer(val: string | undefined, qType?: UniversalQuestion['questionType']): string {
     if (!val) return '';
-    if (val === 'true') return 'Yes';
-    if (val === 'false') return 'No';
+    if (val === 'true') return qType === 'checkbox' ? 'Checked' : 'Yes';
+    if (val === 'false') return qType === 'checkbox' ? 'Unchecked' : 'No';
     return val;
   }
 
-  function makeInputControl(q: UniversalQuestion, item: FillPlanItem, field: DetectedField) {
-    const options = field.type === 'checkbox' && !q.options.length ? ['true', 'false'] : q.options;
-    const isLong =
-      field.type === 'textarea' ||
-      q.questionType === 'textarea' ||
-      q.questionType === 'open-prompt' ||
-      q.questionType === 'contenteditable';
-    const input = document.createElement(
-      options.length && !q.multiple ? 'select' : isLong ? 'textarea' : 'input'
-    ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
-
-    if (input instanceof HTMLSelectElement) {
-      for (const v of ['', ...options]) {
-        const opt = document.createElement('option');
-        opt.value = v;
-        opt.textContent = v === '' ? 'Choose an option' : v === 'true' ? 'Yes' : v === 'false' ? 'No' : v;
-        input.append(opt);
-      }
-    } else if (input instanceof HTMLInputElement) {
-      input.type =
-        field.type === 'tel'
-          ? 'tel'
-          : field.type === 'email'
-            ? 'email'
-            : field.type === 'date'
-              ? 'date'
-              : field.type === 'url' || ['portfolio', 'github', 'linkedin'].includes(field.canonical || '')
-                ? 'url'
-                : 'text';
-      input.placeholder = q.multiple ? 'Comma-separated options' : 'Enter your answer';
-    } else {
-      input.placeholder = 'Write your answer';
-    }
-
-    const baseValue = field.currentValue || item.value || '';
-    input.setAttribute('aria-label', item.label);
-    input.value = drafts.get(item.key) ?? baseValue;
-    return { input, options, baseValue };
-  }
-
-  async function fillSingleItem(
+  async function fillValueDirect(
     q: UniversalQuestion,
     item: FillPlanItem,
     field: DetectedField,
     val: string,
-    input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     options: string[],
-    persistAppOnly: boolean
+    allowOverwrite: boolean
   ) {
-    if (!sessionActive || activeFills.has(item.key)) return;
-    if (!val.trim() || !input.checkValidity()) {
-      const msg = options.length
-        ? `Choose ${options.map(v => (v === 'true' ? 'Yes' : v === 'false' ? 'No' : v)).join(' or ')}.`
-        : input.validationMessage || 'Please enter a valid answer.';
-      validationErrors.set(item.key, msg);
-      onStatus(`${item.label}: ${msg}`);
-      render();
+    if (!sessionActive) return;
+    if (activeFills.has(item.key)) {
+      queuedFills.set(item.key, { q, item, field, val, options, allowOverwrite });
       return;
     }
-
     validationErrors.delete(item.key);
     activeFills.add(item.key);
-    if (persistAppOnly && field.canonical !== 'consent') {
-      const url = activeTabUrl || q.frameUrl;
-      const appCtx = application();
-      // Default inline fills conservatively to application-only scope so unverified hostnames never leak answers across jobs.
-      try {
-        await remember(field, val, url, true, { app: appCtx, scope: 'application' });
-        answers = await approvedAnswers();
-      } catch {
-        // Keep fill attempt even if scoped memory refuses.
-      }
-    }
     try {
       const targetFrameId = fieldFrameMap.get(item.key) ?? q.frameId ?? 0;
       const response = await chrome.tabs.sendMessage(
@@ -610,41 +661,125 @@ export function mountScanner(
               type: field.type,
               value: val,
               matchedOption: options.includes(val) ? val : undefined,
+              allowOverwrite,
               widgetAdapter: field.widgetAdapter
             }
           ]
         },
         { frameId: targetFrameId }
       );
-      const result = response?.results?.[0];
-      outcomes.set(item.key, { value: val, ok: !!result?.ok, reason: result?.reason, byApplyPilot: true });
+      const result = response?.results?.[0] as FillResultItem | undefined;
       if (result?.ok) {
+        outcomes.set(item.key, { value: val, ok: true, reason: result?.reason, byApplyPilot: true, verification: result?.verification });
         drafts.delete(item.key);
+        if (response?.result) learning.observe((response.result as UniversalExtractionResult).questions, application(), 'extension');
+      } else {
+        outcomes.set(item.key, { value: val, ok: false, reason: result?.reason, byApplyPilot: true, verification: result?.verification });
       }
       if (response?.result) {
         adoptFrameResult(targetFrameId, response.result as UniversalExtractionResult);
         mergeFrameResults();
         rebuildPlan();
       }
-      onStatus(result?.ok ? `Filled ${item.label}.` : result?.reason || `Could not fill ${item.label} — complete it on the page.`);
+      const wasExisting = field.existingValue;
+      onStatus(result?.ok ? (wasExisting ? `Updated ${item.label}.` : `Filled ${item.label}.`) : result?.reason || `Could not update ${item.label} — complete it on the page.`);
       render();
     } catch (e) {
       onStatus(e instanceof Error ? e.message : String(e));
     } finally {
       activeFills.delete(item.key);
-      applyPendingUpdates();
-      scheduleAutoFill();
+      const next = queuedFills.get(item.key);
+      if (next) {
+        queuedFills.delete(item.key);
+        void fillValueDirect(next.q, next.item, next.field, next.val, next.options, next.allowOverwrite);
+      } else {
+        applyPendingUpdates();
+        scheduleAutoFill();
+      }
     }
+  }
+
+  function makeInputControl(q: UniversalQuestion, item: FillPlanItem, field: DetectedField) {
+    const options = q.options;
+    const isLong =
+      field.type === 'textarea' ||
+      q.questionType === 'textarea' ||
+      q.questionType === 'open-prompt' ||
+      q.questionType === 'contenteditable';
+    const input = document.createElement(
+      options.length ? 'select' : isLong ? 'textarea' : 'input'
+    ) as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+
+    if (input instanceof HTMLSelectElement) {
+      input.multiple = !!q.multiple;
+      if (input.multiple) input.size = Math.min(4, Math.max(2, options.length));
+      for (const v of input.multiple ? options : ['', ...options]) {
+        const opt = document.createElement('option');
+        opt.value = v;
+        opt.textContent = v === '' ? 'Choose an option' : v;
+        input.append(opt);
+      }
+    } else if (input instanceof HTMLInputElement) {
+      input.type =
+        field.type === 'tel' || q.questionType === 'phone'
+          ? 'tel'
+          : field.type === 'email' || q.questionType === 'email'
+            ? 'email'
+            : field.type === 'date' || q.questionType === 'date'
+              ? 'date'
+              : field.type === 'number' || q.questionType === 'number'
+                ? 'number'
+                : field.type === 'url' || q.questionType === 'url' || ['portfolio', 'github', 'linkedin'].includes(field.canonical || '')
+                  ? 'url'
+                  : 'text';
+      input.placeholder = q.multiple ? 'Comma-separated options' : 'Enter your answer';
+    } else {
+      input.placeholder = 'Write your answer';
+    }
+
+    const baseValue = field.currentValue || item.value || '';
+    input.setAttribute('aria-label', item.label);
+    const initial = drafts.get(item.key) ?? baseValue;
+    if (input instanceof HTMLSelectElement && input.multiple) {
+      const selected = new Set(initial.split(/[,;\n]+/).map(s => s.trim().toLowerCase()));
+      for (const option of Array.from(input.options)) option.selected = selected.has(option.value.toLowerCase());
+    } else {
+      input.value = initial;
+    }
+    return { input, options, baseValue };
+  }
+
+  async function fillSingleItem(
+    q: UniversalQuestion,
+    item: FillPlanItem,
+    field: DetectedField,
+    val: string,
+    input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
+    options: string[],
+    _persistAppOnly: boolean
+  ) {
+    if (!sessionActive || activeFills.has(item.key)) return;
+    if (!val.trim() || !input.checkValidity()) {
+      const msg = options.length
+        ? `Choose ${options.join(' or ')}.`
+        : input.validationMessage || 'Please enter a valid answer.';
+      validationErrors.set(item.key, msg);
+      onStatus(`${item.label}: ${msg}`);
+      render();
+      return;
+    }
+    await fillValueDirect(q, item, field, val, options, true);
   }
 
   function renderUnansweredCard(
     q: UniversalQuestion,
     item: FillPlanItem,
     field: DetectedField,
-    serverError?: string
+    serverError?: string,
+    partialNote?: string
   ): HTMLElement {
     const card = document.createElement('div');
-    card.className = serverError || validationErrors.has(item.key) ? 'ui-q-card is-invalid' : 'ui-q-card';
+    card.className = serverError || validationErrors.has(item.key) ? 'ui-q-card is-invalid' : partialNote ? 'ui-q-card is-partial' : 'ui-q-card';
     card.dataset.fieldKey = item.key;
 
     const head = document.createElement('div');
@@ -662,27 +797,127 @@ export function mountScanner(
     }
     card.append(head);
 
+    if (q.instructions) {
+      const desc = document.createElement('p');
+      desc.className = 'ui-q-desc';
+      desc.textContent = q.instructions;
+      card.append(desc);
+    }
+
+    const limitText = formatLimits(q.limits);
+    if (limitText && !q.instructions.toLowerCase().includes(limitText.toLowerCase())) {
+      const lim = document.createElement('p');
+      lim.className = 'ui-q-limit';
+      lim.textContent = limitText;
+      card.append(lim);
+    }
+
     const errText = validationErrors.get(item.key) || serverError;
-    if (errText || item.status === 'failed' || (item.status === 'manual' && item.note && /review|check your name/i.test(item.note))) {
+    if (errText || partialNote || item.status === 'failed' || (item.status === 'manual' && item.note && /review|check your name/i.test(item.note))) {
       const note = document.createElement('p');
       note.className = errText ? 'af-error-text ui-q-note' : 'ui-q-note';
-      note.textContent = errText || item.note || '';
+      note.textContent = errText || partialNote || item.note || '';
       card.append(note);
+    }
+
+    const isUnsupported = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
+
+    // Single native checkbox (never convert into a Yes/No dropdown)
+    if (q.questionType === 'checkbox' && !q.options.length && !isUnsupported) {
+      const row = document.createElement('label');
+      row.className = 'ui-single-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = q.currentValue === 'true';
+      cb.setAttribute('aria-label', q.originalText);
+      cb.onchange = () => void fillValueDirect(q, item, field, cb.checked ? 'true' : 'false', [], true);
+      const txt = document.createElement('span');
+      txt.textContent = q.currentValue === 'true' ? 'Checked' : 'Check to select';
+      row.append(cb, txt);
+      card.append(row);
+      return card;
+    }
+
+    // Grouped native radio / rating-scale question
+    if ((q.questionType === 'radio' || q.questionType === 'rating-scale') && q.options.length > 0 && !isUnsupported) {
+      const grp = document.createElement('div');
+      grp.className = 'ui-choice-group';
+      grp.setAttribute('role', 'radiogroup');
+      grp.setAttribute('aria-label', q.originalText);
+      const currentNorm = (q.currentValue || '').split(':')[0].trim().toLowerCase();
+      for (const opt of q.options) {
+        const lbl = document.createElement('label');
+        lbl.className = 'ui-choice-opt';
+        const r = document.createElement('input');
+        r.type = 'radio';
+        r.name = `ap-${q.controlKey || q.id}`;
+        r.value = opt;
+        r.checked = currentNorm === opt.trim().toLowerCase();
+        r.onchange = () => {
+          if (r.checked) void fillValueDirect(q, item, field, opt, q.options, true);
+        };
+        const span = document.createElement('span');
+        span.textContent = opt;
+        lbl.append(r, span);
+        grp.append(lbl);
+      }
+      card.append(grp);
+      return card;
+    }
+
+    // Grouped native checkbox-group question (one logical question with limit enforcement)
+    if (q.questionType === 'checkbox-group' && q.options.length > 0 && !isUnsupported) {
+      const grp = document.createElement('div');
+      grp.className = 'ui-choice-group';
+      grp.setAttribute('role', 'group');
+      grp.setAttribute('aria-label', q.originalText);
+      const selectedList = (q.currentValue || '')
+        .split(/[,;\n]+/)
+        .map(s => s.split(':')[0].trim().toLowerCase())
+        .filter(Boolean);
+      const selectedSet = new Set(selectedList);
+      const maxAllowed = q.limits.exactSelect ?? q.limits.maxSelect;
+      const boxes: HTMLInputElement[] = [];
+      for (const opt of q.options) {
+        const lbl = document.createElement('label');
+        lbl.className = 'ui-choice-opt';
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = opt;
+        cb.checked = selectedSet.has(opt.trim().toLowerCase());
+        if (maxAllowed !== undefined && !cb.checked && selectedSet.size >= maxAllowed) {
+          cb.disabled = true;
+        }
+        boxes.push(cb);
+        cb.onchange = () => {
+          const picked = boxes.filter(b => b.checked).map(b => b.value);
+          void fillValueDirect(q, item, field, picked.join(', '), q.options, true);
+        };
+        const span = document.createElement('span');
+        span.textContent = opt;
+        lbl.append(cb, span);
+        grp.append(lbl);
+      }
+      card.append(grp);
+      return card;
     }
 
     const { input, options, baseValue } = makeInputControl(q, item, field);
     const body = document.createElement('div');
     body.className = 'ui-q-row';
-    const isUnsupported = field.status === 'unsupported' || q.autofillStatus === 'manual-copy' || q.autofillStatus === 'unsupported';
     let syncTimer: ReturnType<typeof setTimeout> | undefined;
+    const enteredValue = () =>
+      input instanceof HTMLSelectElement && input.multiple
+        ? Array.from(input.selectedOptions).map(o => o.value).join(', ')
+        : input.value;
     const triggerSync = () => {
-      if (isUnsupported || !input.value.trim()) return;
-      void fillSingleItem(q, item, field, input.value, input, options, true);
+      if (isUnsupported || !enteredValue().trim()) return;
+      void fillSingleItem(q, item, field, enteredValue(), input, options, true);
     };
     input.oninput = () => {
       validationErrors.delete(item.key);
-      if (input.value === baseValue) drafts.delete(item.key);
-      else drafts.set(item.key, input.value);
+      if (enteredValue() === baseValue) drafts.delete(item.key);
+      else drafts.set(item.key, enteredValue());
       updateFillEnteredButton();
       // Live auto-sync after the user pauses typing (no repetitive Fill click needed).
       if (syncTimer) clearTimeout(syncTimer);
@@ -731,8 +966,8 @@ export function mountScanner(
     name.textContent = q.originalText;
     const val = document.createElement('span');
     val.className = 'ui-done-val';
-    const formatted = displayAnswer(item.displayValue || q.currentValue);
-    val.textContent = formatted || 'Filled';
+    const formatted = displayAnswer(item.displayValue || q.currentValue, q.questionType);
+    val.textContent = formatted || 'Answered';
     const check = document.createElement('span');
     check.className = 'ui-done-check';
     check.textContent = '✓';
@@ -757,7 +992,7 @@ export function mountScanner(
     return details;
   }
 
-  function renderWebsiteOnlyRow(label: string, note: string, fileDocId?: string, fileName?: string, copyVal?: string): HTMLElement {
+  function renderWebsiteOnlyRow(label: string, note: string, fileDocId?: string, fileName?: string, copyVal?: string, fileKey?:string, fileFrameId?:number): HTMLElement {
     const row = document.createElement('div');
     row.className = 'ui-manual-row';
     const text = document.createElement('div');
@@ -772,6 +1007,23 @@ export function mountScanner(
     row.append(text);
 
     if (fileDocId) {
+      if(fileKey && fileFrameId!==undefined){
+        const attach=document.createElement('button');attach.type='button';attach.className='btn-secondary btn-sm';attach.textContent='Attach resume';
+        attach.onclick=async()=>{
+          if(activeTabId===undefined)return;
+          const original=await getOriginal(fileDocId);
+          if(!original){onStatus('Original resume is unavailable. Re-import it in Profile.');return;}
+          attach.disabled=true;
+          try{
+            const response=await chrome.tabs.sendMessage(activeTabId,{type:'applypilot:fill',sessionId:activeSessionId,applicationSession:frameResults.get(fileFrameId)?.application?.session,items:[{key:fileKey,type:'file',value:original.name,file:{name:original.name,mimeType:original.type||'application/octet-stream',base64:await fileToBase64(original)}}]},{frameId:fileFrameId});
+            const result=response?.results?.[0] as FillResultItem|undefined;
+            onStatus(result?.reason||'Choose the resume in the website file picker.');
+            if(response?.result){adoptFrameResult(fileFrameId,response.result as UniversalExtractionResult);mergeFrameResults();rebuildPlan();render();}
+          }catch{onStatus('This uploader requires manual selection. Download the resume and choose it on the website.');}
+          finally{attach.disabled=false;}
+        };
+        row.append(attach);
+      }
       const dl = document.createElement('button');
       dl.type = 'button';
       dl.className = 'btn-secondary btn-sm';
@@ -846,6 +1098,43 @@ export function mountScanner(
       dl.append(dt, dd);
     }
     body.append(dl);
+
+    if (allQuestions.length) {
+      const qTitle = document.createElement('p');
+      qTitle.className = 'ux-diag-sub';
+      qTitle.textContent = `Logical questions (${allQuestions.length})`;
+      const ul = document.createElement('ul');
+      ul.className = 'ux-sublist';
+      for (const q of allQuestions) {
+        const li = document.createElement('li');
+        const item = q.controlKey ? plan.find(p => p.key === q.controlKey) : undefined;
+        const field = q.controlKey ? allDetectedFields.find(f => f.key === q.controlKey) : undefined;
+        const out = q.controlKey ? outcomes.get(q.controlKey) : undefined;
+        const limParts: string[] = [];
+        if (q.limits.minSelect !== undefined) limParts.push(`minSelect=${q.limits.minSelect}`);
+        if (q.limits.maxSelect !== undefined) limParts.push(`maxSelect=${q.limits.maxSelect}`);
+        if (q.limits.exactSelect !== undefined) limParts.push(`exactSelect=${q.limits.exactSelect}`);
+        if (q.limits.selectAll) limParts.push('selectAll');
+        if (q.limits.maxLength !== undefined) limParts.push(`maxLen=${q.limits.maxLength}`);
+        if (q.limits.wordLimit !== undefined) limParts.push(`maxWords=${q.limits.wordLimit}`);
+        const ver = out?.verification
+          ? `target=${out.verification.targetMatched} applied=${out.verification.valueApplied} constraints=${out.verification.constraintsSatisfied} accepted=${out.verification.acceptedByPage} unrelatedUnchanged=${out.verification.unrelatedUnchanged}`
+          : 'none';
+        li.textContent = [
+          `Q: ${q.originalText}${q.instructions ? ` (${q.instructions})` : ''}`,
+          `type=${q.questionType}${q.options.length ? ` options=[${q.options.slice(0, 6).join(', ')}${q.options.length > 6 ? '…' : ''}]` : ''}`,
+          `req=${q.required}${limParts.length ? ` constraints=${limParts.join(',')}` : ''}`,
+          `intent=${field?.canonical || q.canonical || 'unknown'}`,
+          `decision=${item?.decision || 'none'}`,
+          `answer=${item?.displayValue || item?.value || '—'}`,
+          `reason=${item?.decisionReason || item?.note || '—'}`,
+          `evidence=[${(item?.evidence || q.evidence || []).join('; ')}]`,
+          `verify=[${ver}]`
+        ].join(' | ');
+        ul.append(li);
+      }
+      body.append(qTitle, ul);
+    }
 
     if (allTextCandidates.length) {
       const p = document.createElement('p');
@@ -1122,6 +1411,18 @@ export function mountScanner(
   }
 
   function render() {
+    // Capture focus & caret inside the active side-panel input so background website updates never clobber typing.
+    const prevActive = document.activeElement;
+    let restoreFocus: { key?: string; aria?: string | null; start?: number | null; end?: number | null } | undefined;
+    if (prevActive && output.contains(prevActive) && (prevActive instanceof HTMLInputElement || prevActive instanceof HTMLTextAreaElement || prevActive instanceof HTMLSelectElement)) {
+      const card = prevActive.closest('[data-field-key]');
+      restoreFocus = {
+        key: card?.getAttribute('data-field-key') || undefined,
+        aria: prevActive.getAttribute('aria-label'),
+        start: prevActive instanceof HTMLInputElement || prevActive instanceof HTMLTextAreaElement ? prevActive.selectionStart : null,
+        end: prevActive instanceof HTMLInputElement || prevActive instanceof HTMLTextAreaElement ? prevActive.selectionEnd : null
+      };
+    }
     output.replaceChildren();
     fillEnteredBtn = undefined;
 
@@ -1140,7 +1441,7 @@ export function mountScanner(
       card.className = 'ui-submitted-card';
       card.id = 'submitted-card';
       const heading = document.createElement('h2');
-      heading.textContent = 'Application submitted successfully';
+      heading.textContent = lastSubmissionOutcome.status==='verified'?'Application submitted successfully':'Submission confirmed by you';
       const sub = document.createElement('p');
       sub.textContent = lastSubmissionOutcome.message || 'Confirmed on the webpage. Active scanning has stopped.';
       card.append(heading, sub);
@@ -1152,12 +1453,41 @@ export function mountScanner(
       }
       const doneBtn = document.createElement('button');
       doneBtn.type = 'button';
-      doneBtn.className = 'af-primary-btn';
+      doneBtn.className = 'btn-ghost';
       doneBtn.textContent = 'Done';
       doneBtn.onclick = () => {
         clearSessionState('stopped');
         render();
       };
+      if(reviewAnswers.length){
+        const prompt=document.createElement('p');
+        prompt.textContent='You answered new questions during this application. Would you like ApplyPilot to remember them for future applications?';
+        card.append(prompt);
+        for(const a of reviewAnswers){
+          const row=document.createElement('div');row.className='memory-row';
+          const toggle=document.createElement('input');toggle.type='checkbox';toggle.checked=reviewSelected.has(a.key);toggle.setAttribute('aria-label',`Remember ${a.question}`);
+          toggle.onchange=()=>toggle.checked?reviewSelected.add(a.key):reviewSelected.delete(a.key);
+          const label=document.createElement('label');label.textContent=a.question;label.prepend(toggle);
+          const answer=document.createElement('input');answer.type='text';answer.value=reviewValues.get(a.key)||a.value;answer.setAttribute('aria-label',`Answer to ${a.question}`);
+          answer.oninput=()=>reviewValues.set(a.key,answer.value);
+          const select=document.createElement('select');select.setAttribute('aria-label',`Reuse scope for ${a.question}`);
+          for(const scope of scopes){const option=document.createElement('option');option.value=scope;option.textContent=scope.replace('-', ' ');select.append(option);}
+          select.value=reviewScopes.get(a.key)||a.scope;
+          select.onchange=()=>{reviewScopes.set(a.key,select.value as typeof scopes[number]);render();};
+          row.append(label,answer,select);
+          if(select.value==='preference'){
+            const date=document.createElement('input');date.type='date';date.value=reviewDates.get(a.key)||'';date.setAttribute('aria-label',`Review date for ${a.question}`);date.onchange=()=>reviewDates.set(a.key,date.value);row.append(date);
+          }
+          if(reviewConflicts.has(a.key)){
+            const conflict=document.createElement('p');conflict.textContent='Conflicts with saved information. Choose Replace to approve this correction, or deselect to keep the saved value.';
+            const replace=document.createElement('button');replace.type='button';replace.textContent='Replace saved value';replace.onclick=()=>{reviewConflicts.delete(a.key);void approveLearning(true,a.key);};row.append(conflict,replace);
+          }
+          card.append(row);
+        }
+        const approve=document.createElement('button');approve.type='button';approve.textContent='Remember selected answers';approve.onclick=()=>void approveLearning();
+        const skip=document.createElement('button');skip.type='button';skip.className='btn-secondary';skip.textContent='Skip learning';skip.onclick=()=>{reviewAnswers=[];learning.clear();render();};
+        card.append(approve,skip);
+      }
       card.append(doneBtn);
       output.append(card);
       return;
@@ -1185,6 +1515,9 @@ export function mountScanner(
       doneBtn.textContent = 'Done';
       doneBtn.onclick = () => void stopScan();
       row.append(checkBtn, doneBtn);
+      const confirmBtn=document.createElement('button');confirmBtn.type='button';confirmBtn.className='btn-secondary btn-sm';confirmBtn.textContent='I confirmed submission on the website';
+      confirmBtn.onclick=()=>{reviewAnswers=newAnswersForReview();reviewSelected.clear();reviewAnswers.forEach(a=>reviewSelected.add(a.key));lastSubmissionOutcome={status:'unconfirmed',evidence:['Candidate manually confirmed submission'],message:'Submission confirmed by you on the website.'};void stopScan(true,'submitted');lastSubmissionOutcome={status:'unconfirmed',evidence:['Candidate manually confirmed submission'],message:'Submission confirmed by you on the website.'};render();};
+      row.append(confirmBtn);
       card.append(heading, sub, row);
       output.append(card);
       return;
@@ -1241,16 +1574,26 @@ export function mountScanner(
     }
 
     const completedRows: Array<{ q: UniversalQuestion; item: FillPlanItem }> = [];
-    const requiredNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string }> = [];
-    const optionalNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string }> = [];
-    const manualWebsiteRows: Array<{ label: string; note: string; fileDocId?: string; fileName?: string; copyVal?: string }> = [];
+    const requiredNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string; partialNote?: string }> = [];
+    const optionalNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string; partialNote?: string }> = [];
+    const manualWebsiteRows: Array<{ label: string; note: string; required?: boolean; fileDocId?: string; fileName?: string; fileKey?:string; fileFrameId?:number; copyVal?: string }> = [];
 
+    const seenQuestionIds = new Set<string>();
     for (const q of allQuestions) {
+      if (seenQuestionIds.has(q.id)) continue;
+      seenQuestionIds.add(q.id);
       const item = q.controlKey ? plan.find(p => p.key === q.controlKey) : undefined;
       const field = q.controlKey ? allDetectedFields.find(f => f.key === q.controlKey) : undefined;
       const serverErr = q.controlKey ? issueByField.get(q.controlKey) : undefined;
+      const partialNote = partialReason(q);
 
-      if (item && !serverErr && (item.status === 'filled' || item.status === 'existing')) {
+      // Existing file uploads are completed even when no autofill item was needed.
+      if (q.questionType === 'file' && q.answerState === 'has-value' && !serverErr && item) {
+        completedRows.push({ q, item: { ...item, status: 'existing', displayValue: q.currentValue || item.displayValue } });
+        continue;
+      }
+
+      if (item && !serverErr && !partialNote && (item.status === 'filled' || item.status === 'existing')) {
         completedRows.push({ q, item });
         continue;
       }
@@ -1258,20 +1601,23 @@ export function mountScanner(
       if (q.isConsent || field?.canonical === 'consent') {
         manualWebsiteRows.push({
           label: q.originalText,
-          note: serverErr || 'Review and accept on the website'
+          note: serverErr || 'Review and accept on the website',required:q.required==='required'
         });
         continue;
       }
 
       if (q.questionType === 'file' || field?.type === 'file') {
-        if (item?.status === 'ready') {
+        if (item?.status === 'ready' && field?.type==='file' && q.autofillStatus==='supported') {
           requiredNeeds.push({ q, item, field: field!, serverError: serverErr });
         } else {
           manualWebsiteRows.push({
             label: q.originalText,
             note: serverErr || (item?.fileDocId ? 'Upload using the page file dialog' : 'Upload directly on the website'),
+            required:q.required==='required'&&q.answerState!=='has-value',
             fileDocId: item?.fileDocId,
-            fileName: item?.fileName
+            fileName: item?.fileName,
+            fileKey:q.controlKey,
+            fileFrameId:q.frameId
           });
         }
         continue;
@@ -1280,26 +1626,27 @@ export function mountScanner(
       if (q.questionType === 'matrix' || q.questionType === 'composite-date' || !field || !item) {
         manualWebsiteRows.push({
           label: q.originalText,
-          note: serverErr || 'Complete directly on the website',
+          note: serverErr || partialNote || 'Complete directly on the website',
+          required:q.required==='required'&&q.answerState!=='has-value',
           copyVal: item?.value || undefined
         });
         continue;
       }
 
       if (field.status === 'unsupported' && !item.value && q.autofillStatus !== 'widget-adapter') {
-        manualWebsiteRows.push({ label: q.originalText, note: serverErr || 'Select directly on the website' });
+        manualWebsiteRows.push({ label: q.originalText, note: serverErr || partialNote || 'Select directly on the website',required:q.required==='required'&&q.answerState!=='has-value' });
         continue;
       }
 
-      if (q.required === 'required' || serverErr || item.status === 'failed' || validationErrors.has(item.key)) {
-        requiredNeeds.push({ q, item, field, serverError: serverErr });
+      if (q.required === 'required' || serverErr || partialNote || item.status === 'failed' || validationErrors.has(item.key)) {
+        requiredNeeds.push({ q, item, field, serverError: serverErr, partialNote });
       } else {
-        optionalNeeds.push({ q, item, field, serverError: serverErr });
+        optionalNeeds.push({ q, item, field, serverError: serverErr, partialNote });
       }
     }
 
-    // Prioritize invalid fields to the top of Needs your input.
-    requiredNeeds.sort((a, b) => Number(!!b.serverError) - Number(!!a.serverError));
+    // Prioritize invalid and partially answered fields to the top of Needs your input.
+    requiredNeeds.sort((a, b) => Number(!!b.serverError) - Number(!!a.serverError) || Number(!!b.partialNote) - Number(!!a.partialNote));
 
     for (const sm of allSensitiveMeta) {
       manualWebsiteRows.push({
@@ -1308,6 +1655,9 @@ export function mountScanner(
       });
     }
 
+    const requiredManual=manualWebsiteRows.filter(r=>r.required).length;
+    const partialCount = requiredNeeds.filter(r => !!r.partialNote).length + optionalNeeds.filter(r => !!r.partialNote).length;
+    const invalidCount = requiredNeeds.filter(r => !!r.serverError || validationErrors.has(r.item.key)).length;
     const totalTrackable = completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
     const pct = totalTrackable > 0 ? Math.round((completedRows.length / totalTrackable) * 100) : 0;
 
@@ -1334,8 +1684,10 @@ export function mountScanner(
     const badge = pill(badgeInfo.text, badgeInfo.cls);
     const summaryParts = [
       `${completedRows.length} done`,
-      `${requiredNeeds.length + optionalNeeds.length} left`
+      `${requiredNeeds.length + optionalNeeds.length + requiredManual} left`
     ];
+    if (partialCount) summaryParts.push(`${partialCount} partial`);
+    if (invalidCount) summaryParts.push(`${invalidCount} invalid`);
     if (manualWebsiteRows.length) summaryParts.push(`${manualWebsiteRows.length} manual`);
     const summaryTxt = document.createElement('span');
     summaryTxt.textContent = summaryParts.join(' · ');
@@ -1435,7 +1787,7 @@ export function mountScanner(
       gHead.textContent = `Needs your input (${requiredNeeds.length})`;
       group.append(gHead);
       for (const entry of requiredNeeds) {
-        group.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError));
+        group.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote));
       }
       output.append(group);
     }
@@ -1451,7 +1803,7 @@ export function mountScanner(
       const list = document.createElement('div');
       list.className = 'ui-collapse-list';
       for (const entry of optionalNeeds) {
-        list.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError));
+        list.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote));
       }
       det.append(list);
       output.append(det);
@@ -1468,7 +1820,7 @@ export function mountScanner(
       const list = document.createElement('div');
       list.className = 'ui-collapse-list';
       for (const m of manualWebsiteRows) {
-        list.append(renderWebsiteOnlyRow(m.label, m.note, m.fileDocId, m.fileName, m.copyVal));
+        list.append(renderWebsiteOnlyRow(m.label, m.required?`Required · ${m.note}`:m.note, m.fileDocId, m.fileName, m.copyVal,m.fileKey,m.fileFrameId));
       }
       det.append(list);
       output.append(det);
@@ -1496,7 +1848,51 @@ export function mountScanner(
       output.append(renderDiagnostics());
     }
 
-    renderFooter(requiredNeeds.length, optionalNeeds.length, manualWebsiteRows.length, completedRows.length);
+    renderFooter(requiredNeeds.length+requiredManual, optionalNeeds.length, manualWebsiteRows.length, completedRows.length);
+
+    if (restoreFocus?.key) {
+      const card = output.querySelector(`[data-field-key="${CSS.escape(restoreFocus.key)}"]`);
+      const target = restoreFocus.aria
+        ? card?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(`[aria-label="${CSS.escape(restoreFocus.aria)}"]`)
+        : card?.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>('input, textarea, select');
+      if (target) {
+        target.focus();
+        if (
+          restoreFocus.start !== null &&
+          restoreFocus.start !== undefined &&
+          (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) &&
+          target.type !== 'checkbox' &&
+          target.type !== 'radio' &&
+          target.type !== 'number' &&
+          target.type !== 'date' &&
+          target.type !== 'email'
+        ) {
+          try {
+            target.setSelectionRange(restoreFocus.start, restoreFocus.end ?? restoreFocus.start);
+          } catch {
+            // Unsupported input type for selection range.
+          }
+        }
+      }
+    }
+  }
+
+  async function approveLearning(replace=false,onlyKey?:string){
+    for(const a of [...reviewAnswers]){
+      if((onlyKey&&a.key!==onlyKey)||!reviewSelected.has(a.key))continue;
+      const value=(reviewValues.get(a.key)||a.value).trim();
+      if(!value)continue;
+      try{
+        const field={key:a.key,label:a.question,type:a.controlType,status:'recognized',canonical:a.canonical,options:a.options} as DetectedField;
+        const profileValue=savedState?.knowledge?buildFillPlan([{...field,existingValue:false,currentValue:''}],savedState.knowledge)[0]?.value:'';
+        if(profileValue&&profileValue.trim()!==value&&!replace){reviewConflicts.add(a.key);continue;}
+        const saved=await remember(field,value,activeTabUrl||a.context.identity,replace,{app:a.context,scope:reviewScopes.get(a.key)||a.scope,expiresAt:reviewDates.get(a.key),origin:'learned-approved'});
+        if(!saved){reviewConflicts.add(a.key);continue;}
+        reviewAnswers=reviewAnswers.filter(x=>x.key!==a.key);reviewConflicts.delete(a.key);
+      }catch(e){onStatus(e instanceof Error?e.message:String(e));}
+    }
+    if(!reviewAnswers.length)learning.clear();
+    render();
   }
 
   async function fillAllEntered() {
@@ -1538,7 +1934,7 @@ export function mountScanner(
           for (const r of res.results) {
             const m = sentMeta.get(r.key);
             if (m) {
-              outcomes.set(r.key, { value: m.val, ok: r.ok, reason: r.reason, byApplyPilot: true });
+              outcomes.set(r.key, { value: m.val, ok: r.ok, reason: r.reason, byApplyPilot: true, verification: r.verification });
               if (r.ok) {
                 drafts.delete(r.key);
                 okCount++;
@@ -1554,7 +1950,9 @@ export function mountScanner(
       render();
     } finally {
       filling = false;
+      const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
+      if(hadPendingUpdates)scheduleAutoFill();
     }
   }
 
@@ -1672,7 +2070,7 @@ export function mountScanner(
           try {
             const resp = (await chrome.tabs.sendMessage(
               tab.id!,
-              { type: 'applypilot:start-scan', sessionId: activeSessionId, frameId: fId },
+              { type: 'applypilot:start-scan', sessionId: activeSessionId, frameId: fId, checkSubmission: opts?.keepPhase==='submitting' },
               { frameId: fId }
             )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
             if (resp?.ok && resp.result) {
@@ -1833,14 +2231,18 @@ export function mountScanner(
         for (const r of res.results) {
           const sent = selected.find(p => p.key === r.key);
           if (sent) {
-            outcomes.set(r.key, { value: sent.value, ok: r.ok, reason: r.reason, byApplyPilot: true });
+            outcomes.set(r.key, { value: sent.value, ok: r.ok, reason: r.reason, byApplyPilot: true, verification: r.verification });
             if (r.ok) {
               drafts.delete(r.key);
               count++;
             }
           }
         }
-        if (res.result) adoptFrameResult(fId, res.result);
+        if (res.result){
+          const filledKeys=new Set(res.results.filter(r=>r.ok).map(r=>r.key));
+          if(filledKeys.size)learning.observe(res.result.questions.filter(q=>q.controlKey&&filledKeys.has(q.controlKey)),application(),'extension');
+          adoptFrameResult(fId, res.result);
+        }
       }
       mergeFrameResults();
       rebuildPlan();
@@ -1853,11 +2255,18 @@ export function mountScanner(
       render();
     } finally {
       filling = false;
+      const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
+      if(hadPendingUpdates)scheduleAutoFill();
     }
   }
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
+    if(msg?.type==='applypilot:website-submit' && sessionActive && msg.sessionId===activeSessionId && sender.tab?.id===activeTabId){
+      phase='submitting';
+      clearNavTimer();
+      navTimer=setTimeout(()=>{if(phase==='submitting'){phase='unconfirmed';lastSubmissionOutcome={status:'unconfirmed',evidence:['No explicit application confirmation was detected.']};render();}},4500);
+    }
     if (msg?.type === 'applypilot:extraction-update' && msg.result) {
       if (!sessionActive || msg.sessionId !== activeSessionId || sender.tab?.id !== activeTabId) return;
       const fId = sender.frameId ?? msg.frameId ?? 0;

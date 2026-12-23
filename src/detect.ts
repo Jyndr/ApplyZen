@@ -144,6 +144,49 @@ function hasExistingValue(el: Element): boolean {
   return false;
 }
 
+function fileRestriction(target:Element,file:File):string|undefined{
+  const accept=target.getAttribute('accept')||target.getAttribute('data-accept')||'';
+  const allowed=accept.split(',').map(s=>s.trim().toLowerCase()).filter(Boolean);
+  if(allowed.length && !allowed.some(rule=>rule===file.type.toLowerCase() || rule==='application/*'&&file.type.startsWith('application/') || rule.endsWith('/*')&&file.type.startsWith(rule.slice(0,-1)) || rule.startsWith('.')&&file.name.toLowerCase().endsWith(rule)))return `This upload accepts ${accept}. Select a compatible file.`;
+  const host=target.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset, form');
+  const explicit=Number(target.getAttribute('data-max-size')||target.getAttribute('data-max-file-size'));
+  const text=(host?.textContent||'').slice(0,500);
+  const match=text.match(/(?:max(?:imum)?(?: file)? size|up to|limit(?: of)?)\s*:?[\s]*(\d+(?:\.\d+)?)\s*(mb|gb|kb)\b/i);
+  const limit=explicit>0?explicit:match?Number(match[1])*({kb:1024,mb:1024**2,gb:1024**3}[match[2].toLowerCase() as 'kb'|'mb'|'gb']):0;
+  if(limit&&file.size>limit)return `The selected file exceeds this upload's size limit.`;
+}
+
+async function attachDropzone(zone:Element,item:FillPayloadItem,host:Element|null):Promise<{ok:boolean;reason?:string}>{
+  if(!item.file)return {ok:false,reason:'No saved original document is available.'};
+  if(host?.querySelector('[data-uploaded-file], .uploaded-file, [class*="upload-success"]'))return {ok:false,reason:'An attachment is already present.'};
+  const file=new File([decodeBase64(item.file.base64)],item.file.name,{type:item.file.mimeType||'application/octet-stream'});
+  const restriction=fileRestriction(zone,file);if(restriction)return {ok:false,reason:restriction};
+  const transfer=new DataTransfer();transfer.items.add(file);
+  for(const type of ['dragenter','dragover','drop'])zone.dispatchEvent(new DragEvent(type,{bubbles:true,cancelable:true,dataTransfer:transfer}));
+  await new Promise(resolve=>setTimeout(resolve,500));
+  const receipt=host?.querySelector('[data-uploaded-file], .uploaded-file, [class*="upload-success"]');
+  const pending=!!host?.querySelector('[role="progressbar"], [aria-busy="true"], .uploading, [class*="upload-progress"], [class*="upload-working"]');
+  const rejected=!!host?.querySelector('[role="alert"], .upload-error, [class*="upload-fail"], [class*="upload-error"]');
+  const ok=!!receipt && !pending && !rejected;
+  return {ok,reason:ok?'Document attached to the page. Review upload status before submitting.':pending?'Upload is still in progress. Wait and rescan.':'The page did not confirm this drop. Upload manually.'};
+}
+
+async function attachNativeFile(input:HTMLInputElement,item:FillPayloadItem):Promise<{ok:boolean;reason?:string}>{
+  if(!item.file)return {ok:false,reason:'No saved original document is available.'};
+  if(input.files?.length)return {ok:false,reason:'An attachment is already present.'};
+  const bytes=decodeBase64(item.file.base64);
+  const file=new File([bytes],item.file.name,{type:item.file.mimeType||'application/octet-stream'});
+  const restriction=fileRestriction(input,file);if(restriction)return {ok:false,reason:restriction};
+  const dt=new DataTransfer();dt.items.add(file);input.files=dt.files;
+  input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));
+  const host=input.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset, form');
+  await new Promise(resolve=>setTimeout(resolve,500));
+  const pending=!!host?.querySelector('[role="progressbar"], [aria-busy="true"], .uploading, [class*="upload-progress"], [class*="upload-working"]');
+  const rejected=!!host?.querySelector('[role="alert"], .upload-error, [class*="upload-fail"], [class*="upload-error"]');
+  const accepted=input.isConnected && input.files?.[0]?.name===file.name && input.files[0].size===file.size && !pending && !rejected;
+  return {ok:!!accepted,reason:accepted?'Document attached to the page. Review upload status before submitting.':pending?'Upload is still in progress. Wait and rescan.':'The page did not confirm this attachment. Upload manually.'};
+}
+
 export function scanDocument(doc: Document): FormScanResult {
   const start = performance.now();
   const win = doc.defaultView || window;
@@ -386,6 +429,20 @@ export async function applyFill(
     explicit || externalAdapters?.get(key) || widgetAdapterRegistry.get(key);
   const results: FillResultItem[] = [];
 
+  const targetEls = new Set<Element>();
+  for (const item of items) {
+    for (const el of resolveEls(item.key) || []) targetEls.add(el);
+  }
+  // Snapshot unrelated non-sensitive controls before filling to detect collateral mutations.
+  const unrelatedSnapshot = new Map<Element, string>();
+  for (const el of querySelectorAllDeep(doc, 'input:not([type="password"]):not([type="hidden"]):not([type="file"]), textarea, select')) {
+    if (targetEls.has(el) || !isVisible(el, doc.defaultView || window)) continue;
+    const snap = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
+      ? String(el.checked)
+      : (el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value;
+    unrelatedSnapshot.set(el, snap);
+  }
+
   for (const item of items) {
     const els = resolveEls(item.key);
     if (!els?.length) {
@@ -399,6 +456,24 @@ export async function applyFill(
     const visCheckTarget = select2Visual || first;
     if (!first.isConnected || !isVisible(visCheckTarget, doc.defaultView || window) || first.matches(':disabled,[readonly],[aria-disabled="true"]')) {
       results.push({ key: item.key, ok: false, reason: 'Field changed, hidden or read-only — rescan' });
+      continue;
+    }
+    if(item.file && (first instanceof HTMLButtonElement || first.getAttribute('role')==='button') && /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(first.textContent||first.getAttribute('aria-label')||'')){
+      const host=first.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset');
+      if(host?.querySelector('[data-uploaded-file], .uploaded-file, [class*="upload-success"]')){
+        results.push({key:item.key,ok:false,reason:'An attachment is already present.'});continue;
+      }
+      (first as HTMLElement).click();
+      await new Promise(resolve=>setTimeout(resolve,180));
+      const inputs=Array.from((host||doc).querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(el=>el.isConnected);
+      const dialog=doc.querySelector('[role="dialog"], dialog[open]');
+      if(dialog)inputs.push(...Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(el=>el.isConnected&&!inputs.includes(el)));
+      if(inputs.length===1)results.push({key:item.key,...await attachNativeFile(inputs[0],item)});
+      else {
+        const zone=first.closest('[data-dropzone], .dropzone, [ondrop]')||host?.querySelector('[data-dropzone], .dropzone, [ondrop]');
+        if(zone)results.push({key:item.key,...await attachDropzone(zone,item,host)});
+        else results.push({key:item.key,ok:false,reason:'Use the opened file picker to choose the saved resume. ApplyPilot cannot access this protected picker.'});
+      }
       continue;
     }
     const portal = detectPortal(doc).id;
@@ -420,7 +495,8 @@ export async function applyFill(
     });
     if (live.status === 'ignored') { results.push({ key: item.key, ok: false, reason: 'Excluded sensitive field' }); continue; }
     if (live.canonical === 'consent') { results.push({ key: item.key, ok: false, reason: 'Review and accept directly on the website' }); continue; }
-    if (hasExistingValue(first) && !(adapter === 'select2' && first instanceof HTMLSelectElement && first.multiple)) { results.push({ key: item.key, ok: false, reason: 'Already filled' }); continue; }
+    const isCheckboxGroup = first instanceof HTMLInputElement && first.type === 'checkbox' && els.filter(e => e instanceof HTMLInputElement && e.type === 'checkbox').length > 1;
+    if (!item.allowOverwrite && !isCheckboxGroup && hasExistingValue(first) && !(adapter === 'select2' && first instanceof HTMLSelectElement && first.multiple)) { results.push({ key: item.key, ok: false, reason: 'Already filled' }); continue; }
     // Defense-in-depth: never fill password or hidden inputs, and never overwrite existing values.
     if (first instanceof HTMLInputElement && (first.type === 'password' || first.type === 'hidden')) {
       results.push({ key: item.key, ok: false, reason: 'Excluded sensitive field' });
@@ -434,23 +510,66 @@ export async function applyFill(
         continue;
       }
       if (first instanceof HTMLInputElement && first.type === 'radio') {
-        if (els.some(el => el instanceof HTMLInputElement && el.checked)) {
+        const radios = els.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement && e.type === 'radio');
+        if (!item.allowOverwrite && radios.some(el => el.checked)) {
           results.push({ key: item.key, ok: false, reason: 'Already filled' });
           continue;
         }
         const targetText = (item.matchedOption || item.value).toLowerCase().trim();
-        const radio = els.find(el => {
-          if (!(el instanceof HTMLInputElement)) return false;
+        const radio = radios.find(el => {
           const lbl = labelFromElement(el, doc).label.toLowerCase().trim();
           return lbl === targetText || el.value.toLowerCase().trim() === targetText;
-        }) as HTMLInputElement | undefined;
+        });
         if (!radio) {
           results.push({ key: item.key, ok: false, reason: 'Matching option not found' });
           continue;
         }
         radio.click();
         radio.dispatchEvent(new Event('change', { bubbles: true }));
+        if (item.otherText) {
+          const aux = els.find(
+            (e): e is HTMLInputElement | HTMLTextAreaElement =>
+              (e instanceof HTMLInputElement && (e.type === 'text' || e.type === 'search')) || e instanceof HTMLTextAreaElement
+          );
+          if (aux && isVisible(aux, doc.defaultView || window)) {
+            setNativeValue(aux, item.otherText);
+          }
+        }
         results.push({ key: item.key, ok: radio.checked, reason: radio.checked ? undefined : 'Selection was rejected' });
+        continue;
+      }
+
+      if (isCheckboxGroup) {
+        const boxes = els.filter((e): e is HTMLInputElement => e instanceof HTMLInputElement && e.type === 'checkbox');
+        if (!item.allowOverwrite && boxes.some(b => b.checked)) {
+          results.push({ key: item.key, ok: false, reason: 'Already filled' });
+          continue;
+        }
+        const wanted = new Set(item.value.split(/[,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean));
+        let anyMatched = wanted.size === 0 && !!item.allowOverwrite;
+        for (const box of boxes) {
+          const lbl = labelFromElement(box, doc).label.toLowerCase().trim();
+          const val = box.value.toLowerCase().trim();
+          const shouldCheck = wanted.has(lbl) || wanted.has(val);
+          if (shouldCheck) anyMatched = true;
+          if (item.allowOverwrite) {
+            if (box.checked !== shouldCheck) {
+              box.click();
+              box.dispatchEvent(new Event('change', { bubbles: true }));
+            }
+          } else if (shouldCheck && !box.checked) {
+            box.click();
+            box.dispatchEvent(new Event('change', { bubbles: true }));
+          }
+        }
+        if (!anyMatched) {
+          results.push({ key: item.key, ok: false, reason: 'Matching options not found' });
+          continue;
+        }
+        const matchedAll = [...wanted].every(w =>
+          boxes.some(b => b.checked && (labelFromElement(b, doc).label.toLowerCase().trim() === w || b.value.toLowerCase().trim() === w))
+        );
+        results.push({ key: item.key, ok: matchedAll, reason: matchedAll ? undefined : 'Selection was rejected' });
         continue;
       }
 
@@ -465,48 +584,38 @@ export async function applyFill(
       }
 
       if (first instanceof HTMLInputElement && first.type === 'file') {
-        if (!item.file) {
-          results.push({ key: item.key, ok: false, reason: 'No resume file saved yet' });
-          continue;
-        }
-        if (first.files && first.files.length > 0) {
-          results.push({ key: item.key, ok: false, reason: 'Already uploaded' });
-          continue;
-        }
-        const bytes = decodeBase64(item.file.base64);
-        const file = new File([bytes], item.file.name, { type: item.file.mimeType || 'application/octet-stream' });
-        const dt = new DataTransfer();
-        dt.items.add(file);
-        first.files = dt.files;
-        first.dispatchEvent(new Event('change', { bubbles: true }));
-        const ok = !!first.files && first.files.length > 0;
-        results.push({ key: item.key, ok, reason: ok ? undefined : 'Upload manually' });
+        results.push({key:item.key,...await attachNativeFile(first,item)});
         continue;
       }
-
       if (first instanceof HTMLSelectElement) {
         if (first.multiple) {
           const wanted = new Set(item.value.split(/[,;\n]+/).map(s => s.trim().toLowerCase()).filter(Boolean));
           let added = false;
           for (const o of Array.from(first.options)) {
             if (o.disabled || !o.value.trim()) continue;
-            if (wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase())) {
-              if (!o.selected) {
-                o.selected = true;
-                added = true;
-              }
+            const hit = wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase());
+            if (item.allowOverwrite ? o.selected !== hit : hit && !o.selected) {
+              o.selected = item.allowOverwrite ? hit : true;
+              added = true;
             }
           }
           if (added) {
             first.dispatchEvent(new Event('input', { bubbles: true }));
             first.dispatchEvent(new Event('change', { bubbles: true }));
           }
-          const ok = Array.from(first.selectedOptions).some(o => wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase()));
+          const ok = wanted.size === 0 ? !!item.allowOverwrite : Array.from(first.selectedOptions).some(o => wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase()));
           results.push({ key: item.key, ok, reason: ok ? undefined : 'Matching options not found' });
           continue;
         }
-        if (hasExistingValue(first)) {
+        if (!item.allowOverwrite && hasExistingValue(first)) {
           results.push({ key: item.key, ok: false, reason: 'Already filled' });
+          continue;
+        }
+        if (item.allowOverwrite && !item.value.trim()) {
+          first.value = '';
+          first.dispatchEvent(new Event('input', { bubbles: true }));
+          first.dispatchEvent(new Event('change', { bubbles: true }));
+          results.push({ key: item.key, ok: first.value === '' });
           continue;
         }
         const targetText = (item.matchedOption || item.value).toLowerCase().trim();
@@ -526,7 +635,7 @@ export async function applyFill(
       }
 
       if (first instanceof HTMLInputElement || first instanceof HTMLTextAreaElement) {
-        if (first.value.trim().length > 0) {
+        if (!item.allowOverwrite && first.value.trim().length > 0) {
           results.push({ key: item.key, ok: false, reason: 'Already filled' });
           continue;
         }
@@ -543,12 +652,68 @@ export async function applyFill(
   }
 
   await new Promise(resolve=>setTimeout(resolve,150));
-  for(const result of results){if(!result.ok)continue;const item=items.find(i=>i.key===result.key)!;const adapter=resolveAdapter(item.key,item.widgetAdapter);const els=resolveEls(result.key);const el=els?.[0];let accepted=!!el?.isConnected;
-    if(adapter){accepted&&=hasExistingValue(el!);}
-    else if(el instanceof HTMLInputElement){if(el.type==='checkbox')accepted&&=el.checked===(item.value==='true');else if(el.type==='radio')accepted&&=!!els?.some(r=>r instanceof HTMLInputElement&&r.checked&&(labelFromElement(r,doc).label.toLowerCase()===(item.matchedOption||item.value).toLowerCase()||r.value===(item.matchedOption||item.value)));else if(el.type==='file')accepted&&=el.files?.[0]?.name===item.file?.name;else accepted&&=el.value===item.value&&el.validity.valid;}
-    else if(el instanceof HTMLTextAreaElement)accepted&&=el.value===item.value&&el.validity.valid;
-    else if(el instanceof HTMLSelectElement)accepted&&=el.multiple?Array.from(el.selectedOptions).some(o=>o.value.trim().length>0):el.selectedOptions[0]?.textContent?.trim().toLowerCase()===(item.matchedOption||item.value).toLowerCase();
-    if(!accepted){result.ok=false;result.reason='Page rejected or replaced the value — review manually';}
+  let unrelatedUnchanged = true;
+  for (const [el, prev] of unrelatedSnapshot) {
+    if (!el.isConnected) continue;
+    const cur = el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')
+      ? String(el.checked)
+      : (el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement).value;
+    if (cur !== prev) {
+      unrelatedUnchanged = false;
+      break;
+    }
+  }
+  for(const result of results){
+    const item=items.find(i=>i.key===result.key)!;
+    const adapter=resolveAdapter(item.key,item.widgetAdapter);
+    const els=resolveEls(result.key);
+    const el=els?.[0];
+    const targetMatched=!!el?.isConnected;
+    if(!result.ok){
+      result.verification={targetMatched,valueApplied:false,constraintsSatisfied:false,acceptedByPage:false,unrelatedUnchanged};
+      continue;
+    }
+    let accepted=targetMatched;
+    let valueApplied=targetMatched;
+    let constraintsSatisfied=true;
+    if(adapter){const has=hasExistingValue(el!);valueApplied=has;accepted&&=has;}
+    else if(el instanceof HTMLInputElement){
+      if(el.type==='checkbox'){
+        const boxes=els?.filter((e):e is HTMLInputElement=>e instanceof HTMLInputElement&&e.type==='checkbox')||[el];
+        if(boxes.length>1){
+          const wanted=new Set(item.value.split(/[,;\n]+/).map(s=>s.trim().toLowerCase()).filter(Boolean));
+          valueApplied=[...wanted].every(w=>boxes.some(b=>b.checked&&(labelFromElement(b,doc).label.toLowerCase().trim()===w||b.value.toLowerCase().trim()===w)));
+          if(item.allowOverwrite){
+            valueApplied=valueApplied&&boxes.every(b=>{const lbl=labelFromElement(b,doc).label.toLowerCase().trim();const val=b.value.toLowerCase().trim();return b.checked===(wanted.has(lbl)||wanted.has(val));});
+          }
+          accepted&&=valueApplied;
+        }else{
+          valueApplied=el.checked===(item.value==='true');accepted&&=valueApplied;
+        }
+      }
+      else if(el.type==='radio'){const t=(item.matchedOption||item.value).toLowerCase().trim();valueApplied=!!els?.some(r=>r instanceof HTMLInputElement&&r.checked&&(labelFromElement(r,doc).label.toLowerCase().trim()===t||r.value.toLowerCase().trim()===t));accepted&&=valueApplied;}
+      else if(el.type==='file'){valueApplied=el.files?.[0]?.name===item.file?.name;accepted&&=valueApplied;}
+      else{valueApplied=el.value===item.value;constraintsSatisfied=el.validity.valid;accepted&&=valueApplied&&constraintsSatisfied;}
+    }
+    else if(item.file && el){const host=el.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset');valueApplied=!!(host?.querySelector<HTMLInputElement>('input[type="file"]')?.files?.[0]||host?.querySelector('[data-uploaded-file], .uploaded-file, [class*="upload-success"]'));accepted&&=valueApplied;}
+    else if(el instanceof HTMLTextAreaElement){valueApplied=el.value===item.value;constraintsSatisfied=el.validity.valid;accepted&&=valueApplied&&constraintsSatisfied;}
+    else if(el instanceof HTMLSelectElement){
+      const t=(item.matchedOption||item.value).toLowerCase().trim();
+      if(el.multiple){
+        const wanted=new Set(item.value.split(/[,;\n]+/).map(s=>s.trim().toLowerCase()).filter(Boolean));
+        const selected=Array.from(el.selectedOptions).filter(o=>o.value.trim().length>0);
+        valueApplied=selected.some(o=>wanted.has(o.textContent?.trim().toLowerCase()||'')||wanted.has(o.value.trim().toLowerCase()));
+        constraintsSatisfied=el.validity.valid;
+        accepted&&=valueApplied&&constraintsSatisfied;
+      }else{
+        const sel=el.selectedOptions[0];
+        valueApplied=!!sel&&(sel.textContent?.trim().toLowerCase()===t||sel.value.trim().toLowerCase()===t);
+        constraintsSatisfied=el.validity.valid;
+        accepted&&=valueApplied&&constraintsSatisfied;
+      }
+    }
+    result.verification={targetMatched,valueApplied,constraintsSatisfied,acceptedByPage:accepted,unrelatedUnchanged};
+    if(!accepted){result.ok=false;result.reason=!constraintsSatisfied?'Value violates page validation constraints — review manually':'Page rejected or replaced the value — review manually';}
   }
   return results;
 }
@@ -573,7 +738,7 @@ export function focusSubmitButton(doc: Document): { ok: boolean; label?: string 
   target.scrollIntoView({ behavior: 'smooth', block: 'center' });
   const prevOutline = target.style.outline;
   const prevOffset = target.style.outlineOffset;
-  target.style.outline = '3px solid #2563eb';
+  target.style.outline = '3px solid #171717';
   target.style.outlineOffset = '3px';
   target.focus({ preventScroll: true });
   setTimeout(() => {

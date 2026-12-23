@@ -256,10 +256,9 @@ test('HARMAN Select2 regression: consolidation, name/phone split, required accur
     await expect(websiteOnly).toContainText('I agree to the Privacy Policy');
     await expect(websiteOnly).toContainText('Create password');
 
-    // Dependent dropdown refreshes dynamically after choosing parent Source Category.
+    // Dependent dropdown auto-syncs immediately after choosing parent Source Category.
     await panel.getByLabel('Source Category').selectOption('Job Board');
-    await panel.locator('[data-field-key]').filter({ hasText: 'Source Category' }).getByRole('button', { name: 'Fill', exact: true }).click();
-    await expect(page.locator('#src-cat')).toHaveValue('Job Board');
+    await expect(page.locator('#src-cat')).toHaveValue('Job Board', { timeout: 5000 });
     await expect(panel.getByLabel('How did you hear about us?').locator('option')).toContainText(['Choose an option', 'LinkedIn', 'Indeed']);
 
     // Turning on Developer mode in Profile → Settings reveals Developer diagnostics.
