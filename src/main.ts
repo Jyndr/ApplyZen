@@ -5,9 +5,13 @@ import {recognize} from './recognize';
 import './style.css';
 import {reportSchema,emptyState,projectPrompt,type Source} from './model';
 import {extract} from './extract';
+import {needsAiResumeInterpretation,mergeResumeSuggestions,requestResumeInterpretation} from './ai-resume';
+import {aiStatus,aiModels,aiSave,aiChangeModel,aiUnlock,aiRemove,providerOrigin} from './ai/client';
+import type {ProviderId,AiModel} from './ai/types';
 import {load,save,clear,storageBytes} from './storage';
 import {mountScanner} from './scanner-ui';
 import type {ApplicationHistoryEntry} from './universal-schema';
+import type {ApplicationSessionRecord} from './application-session';
 
 const urlParams=new URLSearchParams(location.search);
 const isExpandedView=urlParams.get('view')==='full';
@@ -35,6 +39,13 @@ app.innerHTML=`
     <button id="collapse-panel-btn" class="icon-btn" type="button" title="Collapse side panel" aria-label="Collapse side panel">${ICON_COLLAPSE}</button>
   </div>
 </header>
+<nav id="workspace-nav" class="subtabs workspace-nav" aria-label="ApplyPilot sections">
+  <button id="nav-assistant" type="button">Application Assistant</button>
+  <button id="nav-profile" type="button">Candidate Profile</button>
+  <button id="nav-resumes" type="button">Resumes</button>
+  <button id="nav-settings" type="button">⚙ AI Settings</button>
+  <button id="nav-history" type="button">Application History</button>
+</nav>
 <div id="profile-back-bar" class="profile-back-bar" hidden>
   <button id="back-to-app-btn" class="btn-ghost btn-sm" type="button">← Back to application</button>
 </div>
@@ -67,7 +78,7 @@ app.innerHTML=`
   </div>
   <p class="privacy-line">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    <span>Processed locally · No AI requests or background scanning. Local data is not encrypted.</span>
+    <span>Initial extraction is local. Candidate profile data is not encrypted; the optional saved AI key is encrypted separately.</span>
   </p>
   <div id="documents"></div>
 </section>
@@ -118,22 +129,36 @@ app.innerHTML=`
 <section id="detect-section" class="card af-card app-workspace" hidden>
   <div id="scanner-root"></div>
 </section>
-<details id="settings-tools">
-  <summary>Settings & advanced</summary>
+<section id="settings-section" class="card" hidden>
+  <h2>AI Settings</h2>
   <div class="settings-body">
     <label class="settings-toggle"><input id="setting-autofill" type="checkbox" checked><span>Auto-fill verified fields after activation</span></label>
     <p class="helper-text" style="margin:2px 0 10px">Existing values, passwords, legal consent checkboxes, and uncertain answers are never filled automatically.</p>
     <label class="settings-toggle"><input id="setting-devmode" type="checkbox"><span>Developer mode (show extraction diagnostics)</span></label>
+    <label class="settings-toggle"><input id="setting-ai" type="checkbox"><span>Enable optional AI suggestions</span></label>
+    <p class="helper-text">AI is off by default. When you request a suggestion, the selected provider receives the question, relevant approved facts, and job context when needed. Resume interpretation sends extracted resume text. Review every result before use.</p>
+    <div id="ai-configuration" class="settings-memory">
+      <p class="helper-text"><strong>Provider API key:</strong> authenticates requests to your selected AI provider. <strong>Unlock secret:</strong> protects your saved API key in this browser. Choose a secret of at least 12 characters when saving a key, then enter it again to unlock after the background worker restarts. Your key is never sent to websites or content scripts.</p>
+      <label>Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
+      <label>Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
+      <button id="ai-validate" type="button" class="btn-secondary btn-sm">Test connection & load models</button>
+      <label>Model<select id="ai-model"><option value="">Validate a connection first</option></select></label>
+      <label>Unlock secret (at least 12 characters)<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false"></label>
+      <div class="actions-row"><button id="ai-save" type="button" class="btn-secondary btn-sm">Save or replace API key</button><button id="ai-unlock" type="button" class="btn-ghost btn-sm">Unlock saved key</button><button id="ai-remove" type="button" class="btn-ghost btn-sm">Remove API key</button></div>
+      <p id="ai-connection-status" role="status" class="helper-text"></p>
+    </div>
     <div id="advanced-memory-wrap" class="settings-memory">
       <p class="helper-text" style="margin:10px 0 6px"><strong>Saved answer memory</strong> — manage scoped answers saved across applications.</p>
       <div id="advanced-memory-list"></div>
     </div>
-    <div id="advanced-history-wrap" class="settings-memory">
-      <p class="helper-text" style="margin:10px 0 6px"><strong>Submitted application history</strong> — locally verified completions only.</p>
-      <div id="advanced-history-list"></div>
-    </div>
   </div>
-</details>
+</section>
+<section id="history-section" class="card" hidden>
+  <h2>Application History</h2>
+  <p class="helper-text">Application steps and confirmed submissions are stored in this browser.</p>
+  <div id="application-session-list"></div>
+  <div id="advanced-history-list"></div>
+</section>
 <details id="data-tools">
   <summary>Data & privacy</summary>
   <p id="storage-info" class="helper-text"></p>
@@ -157,7 +182,7 @@ function action(id:string,fn:()=>Promise<void>|void){$(id).addEventListener('cli
 function show(step:string){
  currentStep=step;
  const inProfile=step!=='detect';
- for(const id of ['upload','profile','preferences','knowledge','detect']){
+ for(const id of ['upload','profile','preferences','knowledge','detect','settings','history']){
   $(id+'-section').hidden=id!==step;
  }
  const profileBtn=$('open-profile-btn');
@@ -169,9 +194,11 @@ function show(step:string){
   if(s===step)b.setAttribute('aria-current','page');else b.removeAttribute('aria-current');
  }
  $('profile-back-bar').hidden=!state.onboardingStarted||!inProfile;
- $('profile-subnav').hidden=true;
- $('settings-tools').hidden=!state.onboardingStarted||!inProfile;
- $('data-tools').hidden=!state.onboardingStarted||!inProfile;
+ $('profile-subnav').hidden=!['profile','preferences','knowledge'].includes(step)||!state.onboardingStarted; $('upload-step').hidden=true;
+ $('data-tools').hidden=!state.onboardingStarted||step!=='settings';
+ for(const [nav,active] of Object.entries({'nav-assistant':step==='detect','nav-profile':['profile','preferences','knowledge'].includes(step),'nav-resumes':step==='upload','nav-settings':step==='settings','nav-history':step==='history'})){
+  if(active)$(nav).setAttribute('aria-current','page');else $(nav).removeAttribute('aria-current');
+ }
  app.classList.toggle('is-onboarding',!state.onboardingStarted&&(step==='upload'||step==='profile'));
 }
 
@@ -189,6 +216,30 @@ function render(draft=state.knowledge||blankKnowledge()){
  $('preferences').replaceChildren(prefs);
  const prefActions=document.createElement('div');prefActions.className='actions-row actions-row-start';
  const savePrefs=document.createElement('button');savePrefs.textContent='Save preferences';prefActions.append(savePrefs);$('preferences').append(prefActions);
+ const pendingPaths=Object.entries(draft.provenance).filter(([,e])=>['resume-extracted','ai-generated'].includes(e.origin)).map(([path])=>path);
+ if(pendingPaths.length){
+  const summary=document.createElement('section');
+  const prompt=document.createElement('p');prompt.textContent='Correct the profile below, then confirm the imported facts to use them for autofill. Saving alone keeps unchanged imports unverified.';
+  const preview=()=>{
+   summary.replaceChildren(prompt);
+   const displayed=new Map<string,string>();
+   const valueAt=(path:string)=>path.split('.').reduce<any>((v,key)=>v?.[key],readProfile());
+   const describe=(value:unknown):string=>typeof value==='object'&&value?Object.entries(value).filter(([,v])=>v).map(([k,v])=>(/^\d+$/.test(k)?'':k+' — ')+describe(v)).join(' · '):String(value);
+   for(const path of pendingPaths){
+    const value=valueAt(path);
+    if(!value||!describe(value))continue;
+    displayed.set(path,JSON.stringify(value));
+    const row=document.createElement('p');row.textContent=path.split('.')[0]+' — '+describe(value);summary.append(row);
+   }
+   const confirmFacts=document.createElement('button');confirmFacts.type='button';confirmFacts.textContent='Confirm displayed facts and save';
+   confirmFacts.onclick=()=>{
+    if([...displayed].some(([path,value])=>JSON.stringify(valueAt(path))!==value)){preview();status('Details changed. Check the updated facts before confirming.');return;}
+    void persistProfile(true,[...displayed.keys()]).catch(e=>status(String(e)));
+   };
+   if(displayed.size)summary.append(confirmFacts);
+  };
+  preview();form.prepend(summary);
+ }
  const submitRow=document.createElement('div');submitRow.className='actions-row sticky-save-row';
  const button=document.createElement('button');button.id='save-profile-btn';button.className=quick?'btn-save-dirty':'btn-save-clean';button.textContent=quick?'Save & finish':'Save profile';submitRow.append(button);form.append(submitRow);
  // Expand extracted profile sections so nothing is hidden behind nested accordions.
@@ -226,15 +277,16 @@ function render(draft=state.knowledge||blankKnowledge()){
  void storageBytes().then(bytes=>{if(bytes!==null)$('storage-info').textContent=`Local storage used: ${(bytes/1024).toFixed(1)} KB`;});
 }
 
-async function persistProfile(advance:boolean){
+async function persistProfile(advance:boolean,confirmed:string[]=[]){
  if(processing)throw Error('Wait for extraction to finish.');
  if(saving)throw Error('Wait for saving to finish.');
  saving=true;
  try{
   const knowledge=knowledgeSchema.parse(readProfile());
-  // Mark every submitted field/section as user-reviewed so "review when ready" clears cleanly.
-  for(const [k,e] of Object.entries(knowledge.provenance)){
-   if(e?.origin==='resume-extracted')knowledge.provenance[k]={...e,origin:'user-reviewed'};
+  for(const path of confirmed){
+   const evidence=knowledge.provenance[path];
+   if(evidence?.origin==='resume-extracted')evidence.origin='user-reviewed';
+   else if(evidence?.origin==='ai-generated')evidence.origin='ai-generated-and-user-approved';
   }
   const next={...state,knowledge,onboardingStarted:true,profile:{...state.profile,name:knowledge.name,email:knowledge.email,phone:knowledge.phone},documents:pending?[...state.documents,pending]:state.documents};
   if(pending&&pendingFile)await saveOriginal(pending.id,pendingFile);
@@ -274,6 +326,29 @@ async function importFile(file:File){
   const original=document.createElement('pre');original.textContent=(source.originalText||source.text)+'\n\nEmbedded links:\n'+source.links.join('\n');
   const area=document.createElement('textarea');area.id='extracted';area.setAttribute('aria-label','Normalized extracted text');area.readOnly=true;area.value=source.normalizedText||source.text;
   debug.append(summary,warnings,original,area);$('review').append(debug);
+  const aiEnabled=!!((await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {aiEnabled?:boolean}|undefined)?.aiEnabled;
+  if(aiEnabled&&needsAiResumeInterpretation(source,parsed.knowledge)){
+   const help=document.createElement('p');help.className='helper-text';help.textContent='Optional: send this resume text to the configured AI provider to interpret unclear details. Returned facts stay unreviewed and cite exact resume excerpts.';
+   const assist=document.createElement('button');assist.type='button';assist.className='btn-secondary btn-sm';assist.textContent='Ask AI to interpret this resume';
+   assist.onclick=async()=>{
+    assist.disabled=true;status('Interpreting resume with AI…');
+    try{
+     const {result,usage,cacheHit}=await requestResumeInterpretation(source);
+     const metricKey=`resume:${source.hash}`;
+     const all=(await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<string,Record<string,number|string>>||{};
+     const metric=all[metricKey]||{};
+     const config=await aiStatus();if(config.configured){metric.provider=config.provider||'';metric.model=config.model||'';}
+     if(cacheHit)metric.cacheHits=(Number(metric.cacheHits)||0)+1;
+     else{metric.calls=(Number(metric.calls)||0)+1;metric.inputTokens=(Number(metric.inputTokens)||0)+usage.inputTokens;metric.outputTokens=(Number(metric.outputTokens)||0)+usage.outputTokens;metric.latencyMs=(Number(metric.latencyMs)||0)+usage.latencyMs;}
+     all[metricKey]=metric;await chrome.storage.local.set({applypilotAiMetrics:all});
+     if(pending?.id!==source.id){status('Resume context changed. AI suggestions were discarded.');return;}
+     render(mergeResumeSuggestions(readProfile(),result,source));
+     status(`AI suggested ${result.facts.length} unreviewed facts. Review each claim and source excerpt before use.${result.warnings.length?' '+result.warnings.join(' '):''}`);
+    }catch(e){status(e instanceof Error?e.message:'AI resume interpretation is unavailable. Continue reviewing locally.');}
+    finally{assist.disabled=false;}
+   };
+   $('review').append(help,assist);
+  }
   show('profile');status('Resume extracted. Review prefilled details and fill only what is missing.');
  }catch(e){status('Import failed: '+String(e));}
  finally{processing=false;input.disabled=false;input.value='';$('processing').hidden=true;}
@@ -285,10 +360,11 @@ action('copy',async()=>{await navigator.clipboard.writeText(value('prompt-output
 action('approve-project',async()=>{const report=reportSchema.parse(JSON.parse(value('report')));const existing=state.projects.find(p=>p.report.repository===report.repository);const project={id:existing?.id||crypto.randomUUID(),report,origin:value('report-origin') as 'user-provided'|'ai-generated-and-user-approved',approvedAt:new Date().toISOString()};const currentDraft=readProfile();const next={...state,projects:[...state.projects.filter(p=>p.id!==project.id),project]};await save(next);state=next;render(currentDraft);status('Reviewed project saved.');});
 action('export', async () => {
  const approvedAnswers = await (await import('./answers')).approvedAnswers();
- const blob = new Blob([JSON.stringify({...state, approvedAnswers}, null, 2)], {type: 'application/json'});
+ const stored=await chrome.storage.local.get(['applypilotApplicationSessions','applypilotHistory']);
+ const blob = new Blob([JSON.stringify({...state, approvedAnswers,applicationSessions:stored.applypilotApplicationSessions||[],applicationHistory:stored.applypilotHistory||[]}, null, 2)], {type: 'application/json'});
  download(blob, 'applypilot-data.json');
 });
-action('delete',async()=>{if(!confirm('Permanently delete all ApplyPilot data in this browser?'))return;await clearOriginals();await clear();state=emptyState();pending=undefined;pendingFile=undefined;$('review').replaceChildren();for(const id of ['report','context','repository','prompt-output'])$<HTMLInputElement>(id).value='';render();show('upload');status('All local candidate data deleted. Exported files are unaffected.');});
+action('delete',async()=>{if(!confirm('Permanently delete all ApplyPilot data in this browser?'))return;await scanner.prepareForDataDeletion();await aiRemove().catch(()=>{});await clearOriginals();await clear();state=emptyState();pending=undefined;pendingFile=undefined;$('review').replaceChildren();for(const id of ['report','context','repository','prompt-output'])$<HTMLInputElement>(id).value='';render();show('upload');status('All local candidate data deleted. Exported files are unaffected.');});
 $<HTMLTextAreaElement>('report').value=JSON.stringify({title:'',repository:'https://github.com/',overview:'',functionality:[],technologies:[],architecture:'',implementation:'',decisions:[],challenges:[],security:'',performance:'',testing:'',limitations:[],personalContributions:[],sources:[{path:'README.md',claim:''}]},null,2);
 
 const shouldAutoActivate=state.onboardingStarted&&initialViewParam!=='profile';
@@ -311,6 +387,10 @@ action('back-to-app-btn',()=>{
  if(pending){show('profile');status('Save the reviewed profile before returning to the application.');return;}
  show('detect');
 });
+action('nav-assistant',()=>show('detect'));
+action('nav-profile',()=>show('profile'));
+action('nav-resumes',()=>show('upload'));
+action('nav-settings',()=>show('settings'));
 action('collapse-panel-btn',async()=>{
  await scanner.suspendForCollapse();
  try{
@@ -321,16 +401,30 @@ action('collapse-panel-btn',async()=>{
 });
 
 async function initSettings(){
- const saved=(await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {autoFillEnabled?:boolean;developerMode?:boolean;theme?:'light'|'dark'|'system'}|undefined;
+ const saved=(await chrome.storage.local.get('applypilotSettings')).applypilotSettings as {autoFillEnabled?:boolean;developerMode?:boolean;aiEnabled?:boolean;theme?:'light'|'dark'|'system'}|undefined;
  const autoBox=$<HTMLInputElement>('setting-autofill');
  const devBox=$<HTMLInputElement>('setting-devmode');
+ const aiBox=$<HTMLInputElement>('setting-ai');
  autoBox.checked=saved?.autoFillEnabled??true;
  devBox.checked=saved?.developerMode??false;
+ aiBox.checked=saved?.aiEnabled??false;
  const persist=async()=>{
-  await chrome.storage.local.set({applypilotSettings:{...saved,autoFillEnabled:autoBox.checked,developerMode:devBox.checked}});
+  await chrome.storage.local.set({applypilotSettings:{...saved,autoFillEnabled:autoBox.checked,developerMode:devBox.checked,aiEnabled:aiBox.checked}});
  };
  autoBox.onchange=()=>void persist();
  devBox.onchange=()=>void persist();
+ aiBox.onchange=()=>void persist();
+ const provider=$<HTMLSelectElement>('ai-provider'),key=$<HTMLInputElement>('ai-api-key'),model=$<HTMLSelectElement>('ai-model'),secret=$<HTMLInputElement>('ai-unlock-secret'),connection=$('ai-connection-status');
+ let models:AiModel[]=[];
+ const setModels=(items:AiModel[],selected='')=>{models=items;model.replaceChildren();const placeholder=document.createElement('option');placeholder.value='';placeholder.textContent=items.length?'Select a model':'No compatible models loaded';model.append(placeholder);for(const entry of items){const option=document.createElement('option');option.value=entry.id;option.textContent=entry.name===entry.id?entry.id:`${entry.name} (${entry.id})`;model.append(option);}model.value=items.some(m=>m.id===selected)?selected:'';};
+ const refreshStatus=async()=>{const current=await aiStatus();if(current.configured){provider.value=current.provider||'';connection.textContent=`Saved: ${current.provider} · ${current.model} · ${current.unlocked?'unlocked':'locked'}. ${current.unlocked?'Ready for optional AI requests.':'Enter your unlock secret to use AI.'}`;}else connection.textContent='No provider configured. Deterministic assistance remains available.';return current;};
+ const selectedProvider=()=>{if(!['gemini','openai','openrouter'].includes(provider.value))throw Error('Select a provider first.');return provider.value as ProviderId;};
+ $('ai-validate').onclick=async()=>{const button=$<HTMLButtonElement>('ai-validate');button.disabled=true;connection.textContent='Checking provider connection…';try{const choice=selectedProvider();const granted=await chrome.permissions.request({origins:[providerOrigin(choice)]});if(!granted)throw Error('Provider network access was not granted.');const found=await aiModels(choice,key.value.trim()||undefined);setModels(found);connection.textContent=found.length?`Connection accepted. Choose one of ${found.length} models; saving runs a small structured-output test.`:'Connection accepted, but no compatible models were listed.';}catch(e){connection.textContent=e instanceof Error?e.message:'Connection failed.';}finally{button.disabled=false;}};
+ $('ai-save').onclick=async()=>{const button=$<HTMLButtonElement>('ai-save');button.disabled=true;connection.textContent='Saving AI configuration…';try{const selected=model.value;if(!selected||!models.some(m=>m.id===selected))throw Error('Choose a listed model first.');if(key.value.trim()){await aiSave(selectedProvider(),selected,key.value.trim(),secret.value);key.value='';secret.value='';}else{const current=await aiStatus();if(!current.configured||!current.unlocked||current.provider!==selectedProvider())throw Error('Enter a key to replace the provider or unlock the saved key to change models.');await aiChangeModel(selected);}await refreshStatus();}catch(e){connection.textContent=e instanceof Error?e.message:'Could not save AI configuration.';}finally{button.disabled=false;}};
+ $('ai-unlock').onclick=async()=>{try{await aiUnlock(secret.value);secret.value='';const current=await refreshStatus();if(current.provider){const found=await aiModels(current.provider);setModels(found,current.model);}}catch(e){connection.textContent=e instanceof Error?e.message:'Could not unlock AI settings.';}};
+ $('ai-remove').onclick=async()=>{if(!confirm('Remove the saved AI provider and encrypted API key from this browser?'))return;try{await aiRemove();key.value='';secret.value='';provider.value='';setModels([]);aiBox.checked=false;await persist();await refreshStatus();}catch(e){connection.textContent=e instanceof Error?e.message:'Could not remove AI credentials.';}};
+ provider.onchange=()=>{key.value='';setModels([]);connection.textContent='Enter the key for the selected provider, then validate the connection.';};
+ void refreshStatus();
  const list=$('advanced-memory-list');
  const histList=$('advanced-history-list');
  const renderMem=async()=>{
@@ -353,6 +447,18 @@ async function initSettings(){
    }
   }
   const hist=((await chrome.storage.local.get('applypilotHistory')).applypilotHistory as ApplicationHistoryEntry[]|undefined)||[];
+  const sessions=((await chrome.storage.local.get('applypilotApplicationSessions')).applypilotApplicationSessions as ApplicationSessionRecord[]|undefined)||[];
+  const sessionList=$('application-session-list');sessionList.replaceChildren();
+  if(!sessions.length){const empty=document.createElement('p');empty.className='helper-text';empty.textContent='No application sessions yet.';sessionList.append(empty);}
+  for(const session of sessions.slice(0,25)){
+    const item=document.createElement('details');item.className='settings-memory';
+    const summary=document.createElement('summary');summary.textContent=`${session.role||session.title||'Application'}${session.company?' · '+session.company:''} · ${session.pages.length} page${session.pages.length===1?'':'s'} · ${session.submissionState}`;item.append(summary);
+    for(const page of session.pages){
+      const heading=document.createElement('h3');heading.textContent=`Page ${session.pages.indexOf(page)+1} · ${page.questions.length} questions · ${page.aiAttempts} AI attempt${page.aiAttempts===1?'':'s'}`;item.append(heading);
+      for(const question of page.questions){const row=document.createElement('p');row.className='helper-text';row.textContent=`${question.text} · ${question.status}${question.fillAccepted?' · filled':question.validationFailure?' · '+question.validationFailure:''}`;item.append(row);}
+    }
+    sessionList.append(item);
+  }
   histList.replaceChildren();
   if(!hist.length){const p=document.createElement('p');p.className='helper-text';p.textContent='No verified submitted applications yet.';histList.append(p);}
   else{
@@ -366,7 +472,8 @@ async function initSettings(){
    }
   }
  };
- $('settings-tools').addEventListener('toggle',()=>{if(($('settings-tools') as HTMLDetailsElement).open)void renderMem();});
+ action('nav-history',()=>{show('history');void renderMem();});
+ action('nav-settings',()=>void renderMem());
 }
 void initSettings();
 

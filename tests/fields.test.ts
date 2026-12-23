@@ -41,6 +41,7 @@ describe('Phase 2 deterministic field understanding', () => {
       [{ label: 'Expected CTC', type: 'text' }, 'expectedCompensation'],
       [{ label: 'Notice period', type: 'select' }, 'noticePeriod'],
       [{ label: 'Graduation Year', type: 'number' }, 'graduationYear'],
+      [{ label: 'Your clg name' }, 'institution'],
       [{ label: 'CGPA', type: 'text' }, 'gpa'],
       [{ label: 'Tell us more', tag: 'textarea', type: 'textarea' }, 'openQuestion']
     ];

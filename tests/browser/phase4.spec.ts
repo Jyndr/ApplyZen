@@ -67,7 +67,7 @@ test('Phase 4: application-scoped answer memory, stale fill rejection and same-U
 
     // Settings → Advanced answer memory only stores explicitly approved post-submission answers (never unreviewed inline drafts).
     await panel.locator('#open-profile-btn').click();
-    await panel.locator('#settings-tools > summary').click();
+    await panel.locator('#nav-settings').click();
     await expect(panel.locator('#advanced-memory-list')).toContainText('No saved custom answers yet.');
   } finally {
     await context.close();

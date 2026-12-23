@@ -444,6 +444,19 @@ function auxiliaryChoiceOwner(el:Element):HTMLInputElement|null{
     const controls=(root instanceof ShadowRoot?root:el.ownerDocument).querySelectorAll<HTMLInputElement>('input[type="radio"][aria-controls], input[type="checkbox"][aria-controls]');
     for(const choice of controls)if(choice.getAttribute('aria-controls')?.split(/\s+/).some(ref=>ids.includes(ref)||rootLookupById(choice,el.ownerDocument,ref)?.contains(el)))return choice;
   }
+  // Some forms place the "Other" detail input beside its choice label inside
+  // one option wrapper, without an explicit ARIA relationship. Require both a
+  // single choice and a detail-like prompt; a neighbouring follow-up stays separate.
+  const option=el.parentElement;
+  if(option&&option.tagName!=='FORM'&&!option.matches('[role="listitem"], [data-question-id], .question-card, .form-field')&&
+    !option.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"], legend')&&
+    option.querySelectorAll('input[type="radio"], input[type="checkbox"]').length===1&&
+    option.querySelectorAll('input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]), textarea').length===1){
+    const choice=option.querySelector<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')!;
+    const choiceText=cleanText(choice.labels?.[0]?.textContent||choice.getAttribute('aria-label')||choice.value,80);
+    const detailText=cleanText(el.getAttribute('aria-label')||el.getAttribute('placeholder'),80);
+    if(/^(?:other|other option|something else|not listed)(?:\s*\(.*\))?$/i.test(choiceText)&&/\b(?:other|specify|describe)\b/i.test(detailText))return choice;
+  }
   return null;
 }
 
@@ -1226,6 +1239,8 @@ export function extractUniversalDocument(
 
       const matrixSubs: QuestionSubField[] = [];
       const allMatrixTargets: Element[] = [];
+      const rowAnswered: boolean[] = [];
+      const rowAnswers: string[] = [];
       for (const row of rows.slice(1)) {
         const radios = Array.from(row.querySelectorAll('input[type="radio"], [role="radio"], input[type="checkbox"], [role="checkbox"]'));
         if (radios.length < 2) continue;
@@ -1233,25 +1248,34 @@ export function extractUniversalDocument(
         const rowLabel = cleanText(rowHead?.textContent, 120);
         if (!rowLabel) continue;
         const isCheckbox = radios[0].getAttribute('role') === 'checkbox' || (radios[0] instanceof HTMLInputElement && radios[0].type === 'checkbox');
+        const selected=radios.filter(r => (r instanceof HTMLInputElement && r.checked) || r.getAttribute('aria-checked') === 'true');
+        rowAnswered.push(selected.length > 0);
+        const selectedLabels=selected.map(r=>{
+          const index=radios.indexOf(r);
+          return colHeaders[index]||cleanText(r.getAttribute('aria-label') || (r instanceof HTMLInputElement ? r.value : r.textContent), 80);
+        });
+        if(selectedLabels.length)rowAnswers.push(`${rowLabel}: ${selectedLabels.join(', ')}`);
         matrixSubs.push({
           label: rowLabel,
           questionType: isCheckbox ? 'checkbox-group' : 'radio',
           options: colHeaders,
-          required: radios.some(r => (r instanceof HTMLInputElement && r.required) || r.getAttribute('aria-required') === 'true') ? 'required' : 'unknown'
+          required: radios.some(r => (r instanceof HTMLInputElement && r.required) || r.getAttribute('aria-required') === 'true') ? 'required' : 'unknown',
+          currentValue: selectedLabels.join(', ') || undefined
         });
         for (const r of radios) {
-          claimed.add(r);
           allMatrixTargets.push(r);
         }
       }
       if (matrixSubs.length >= 2) {
+        for(const r of allMatrixTargets)claimed.add(r);
         const key = stableKey(table);
         const exp = explicitLabelCandidates(table, doc);
         const str = structuralLabelCandidates(table, doc);
         const cons = consolidateLabels([...exp.candidates, ...str.candidates]);
         duplicatesMerged += cons.duplicatesMerged;
         customControlsDiscovered += matrixSubs.length;
-        const label = cons.text || cleanText(table.querySelector('caption')?.textContent, 120) || 'Matrix question';
+        const caption = cleanText(table.querySelector('caption')?.textContent, 120);
+        const label = caption || cons.text || 'Matrix question';
         pushRecord(table, allMatrixTargets, {
           id: `${documentId}:${key}`,
           order: rawRecords.length,
@@ -1273,7 +1297,8 @@ export function extractUniversalDocument(
           strategies: [...new Set<ExtractionStrategy>(['grouped-extraction', ...cons.strategies])],
           evidence: [...cons.evidence, `matrix with ${matrixSubs.length} rows × ${colHeaders.length} columns`],
           certainty: cons.text ? 'clear' : 'uncertain',
-          answerState: allMatrixTargets.some(t => (t instanceof HTMLInputElement && t.checked) || t.getAttribute('aria-checked') === 'true') ? 'has-value' : 'empty',
+          answerState: rowAnswered.every(Boolean) ? 'has-value' : 'empty',
+          currentValue: rowAnswers.join('; ') || undefined,
           autofillStatus: 'manual-copy',
           subFields: matrixSubs
         });
@@ -1960,7 +1985,8 @@ export function extractUniversalDocument(
           strategies: ['grouped-extraction'],
           evidence: [`grouped ${siblings.length} date component controls (${siblings.map(s => s.question.originalText).join(', ')})`],
           certainty: groupLabel !== 'Date' ? 'clear' : 'uncertain',
-          answerState: siblings.some(s => s.question.answerState === 'has-value') ? 'has-value' : 'empty',
+          answerState: siblings.every(s => s.question.answerState === 'has-value') ? 'has-value' : 'empty',
+          currentValue: siblings.filter(s=>s.question.currentValue).map(s=>`${s.question.originalText}: ${s.question.currentValue}`).join('; ') || undefined,
           autofillStatus: 'manual-copy',
           subFields
         }

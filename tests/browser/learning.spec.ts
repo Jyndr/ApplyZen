@@ -43,8 +43,8 @@ test('Brave keeps the cream light palette despite a saved dark preference and da
   expect(colors).toEqual({scheme:'light',bg:'rgb(245, 241, 232)',card:'#FCFAF5',text:'#171717',button:'#171717',buttonText:'#FCFAF5',border:'#DED9CE'});
   await expect(panel.locator('#open-profile-btn')).toBeVisible({timeout:5000});
   await panel.locator('#open-profile-btn').click();
-  await expect(panel.locator('#settings-tools > summary')).toBeVisible({timeout:5000});
-  await panel.locator('#settings-tools > summary').click();
+  await expect(panel.locator('#nav-settings')).toBeVisible({timeout:5000});
+  await panel.locator('#nav-settings').click();
   await expect(panel.locator('#setting-theme')).toHaveCount(0);
  }finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}
 });

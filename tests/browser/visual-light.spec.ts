@@ -30,7 +30,7 @@ test('Brave visual review of the compact light interface',async()=>{
   await panel.locator('#open-profile-btn').click();
   await expect(panel.locator('#profile-section')).toBeVisible();
   await panel.screenshot({path:'/tmp/applypilot-light-profile.png',fullPage:true});
-  await panel.locator('#settings-tools > summary').click();
+  await panel.locator('#nav-settings').click();
   await panel.screenshot({path:'/tmp/applypilot-light-settings.png',fullPage:true});
   await expect(panel.locator('#setting-theme')).toHaveCount(0);
   await panel.locator('#upload-step').evaluate((el:HTMLElement)=>el.click());

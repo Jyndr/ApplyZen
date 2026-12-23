@@ -127,6 +127,8 @@ if (!globalObj[FLAG]) {
       checkSubmissionPending=true;
       emitUpdate('incremental');
       void chrome.runtime.sendMessage({type:'applypilot:website-submit',sessionId,frameId,origin:location.origin}).catch(()=>{});
+    }else if(button&&form&&/^(?:next|continue|proceed|previous|back)(?:\s+(?:step|page|section|application))?$/i.test(label)){
+      void chrome.runtime.sendMessage({type:'applypilot:website-step-nav',sessionId,frameId,origin:location.origin}).catch(()=>{});
     }
     if (clickTimer) clearTimeout(clickTimer);
     clickTimer = setTimeout(() => emitUpdate('incremental'), 450);

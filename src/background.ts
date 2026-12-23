@@ -1,6 +1,9 @@
 // Minimal MV3 service worker: stays completely inactive during normal browsing.
 // Clicking the toolbar icon IS the explicit user authorization to open the side panel
 // and immediately scan the clicked tab. Zero automatic background detection.
+import {aiStatus,discoverModels,saveAiConfig,changeAiModel,unlockAi,removeAiConfig} from './ai/provider-manager';
+import {assist,assistBatch,interpretResume} from './ai/orchestrator';
+import type {ProviderId} from './ai/types';
 
 interface PendingStepNav {
   tabId: number;
@@ -144,9 +147,36 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if(msg?.type==='applypilot:website-submit' && sender.tab?.id!==undefined && typeof msg.origin==='string'){
     pendingNavByTab.set(sender.tab.id,{tabId:sender.tab.id,sessionId:String(msg.sessionId||''),origin:msg.origin,isFinalSubmission:true,expiresAt:Date.now()+20_000});
   }
+  if(msg?.type==='applypilot:website-step-nav' && sender.tab?.id!==undefined && typeof msg.origin==='string' && sender.url?.startsWith(msg.origin)){
+    pendingNavByTab.set(sender.tab.id,{tabId:sender.tab.id,sessionId:String(msg.sessionId||''),origin:msg.origin,isFinalSubmission:false,expiresAt:Date.now()+20_000});
+  }
   if (msg?.type === 'applypilot:clear-step-nav') {
     const tabId = Number(msg.tabId);
     if (Number.isFinite(tabId)) pendingNavByTab.delete(tabId);
   }
   return false;
+});
+
+// Credentials and provider traffic stay in the trusted background worker. Content
+// scripts and webpages cannot use this API, even though they share the extension ID.
+chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
+  if(!msg||typeof msg.type!=='string'||!msg.type.startsWith('applypilot:ai:'))return false;
+  const trusted=`chrome-extension://${chrome.runtime.id}/`;
+  if(typeof sender.url!=='string'||!sender.url.startsWith(trusted)||!new URL(sender.url).pathname.endsWith('/index.html')){sendResponse({ok:false,error:'AI requests are available only from ApplyPilot settings.'});return false;}
+  const run=async()=>{
+    switch(msg.type){
+      case 'applypilot:ai:status':return aiStatus();
+      case 'applypilot:ai:models':return discoverModels(msg.provider as ProviderId,typeof msg.key==='string'?msg.key:undefined);
+      case 'applypilot:ai:save':return saveAiConfig(msg.provider as ProviderId,msg.model,msg.key,msg.secret);
+      case 'applypilot:ai:change-model':return changeAiModel(msg.model);
+      case 'applypilot:ai:unlock':return unlockAi(msg.secret);
+      case 'applypilot:ai:remove':return removeAiConfig();
+      case 'applypilot:ai:assist':return assist(msg.body);
+      case 'applypilot:ai:assist-batch':return assistBatch(msg.body);
+      case 'applypilot:ai:resume':return interpretResume(msg.body);
+      default:throw Error('Unknown AI request.');
+    }
+  };
+  void run().then(data=>sendResponse({ok:true,data})).catch(error=>sendResponse({ok:false,error:error instanceof Error?error.message:'AI request failed.'}));
+  return true;
 });

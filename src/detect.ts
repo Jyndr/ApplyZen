@@ -220,6 +220,10 @@ export function scanDocument(doc: Document): FormScanResult {
       widgetAdapter = 'zoho-autocomplete';
     } else if (el instanceof HTMLInputElement && el.closest('rec-skills-component, skills-tag')) {
       widgetAdapter = 'zoho-skills';
+    } else if (role === 'combobox' && (el.hasAttribute('aria-controls') || el.hasAttribute('aria-owns')) && !el.closest('.select2-container, lyte-dropdown')) {
+      widgetAdapter = 'generic-combobox';
+    } else if (el.getAttribute('contenteditable') === 'true' || el.getAttribute('contenteditable') === '') {
+      widgetAdapter = 'contenteditable';
     }
     const isCustomWidget =
       !widgetAdapter &&

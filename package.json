@@ -16,7 +16,8 @@
     "benchmark": "vitest run tests/deterministic-benchmark.test.ts",
     "test:stress": "BENCHMARK_CASES=1000000 vitest run tests/deterministic-benchmark.test.ts",
     "test:generated": "npm run build && GENERATED_FORMS=1 playwright test tests/browser/generated.spec.ts",
-    "benchmark:curated": "vitest run tests/curated-evaluation.test.ts"
+    "benchmark:curated": "vitest run tests/curated-evaluation.test.ts",
+    "ai:dev": "node server/ai.mjs"
   },
   "dependencies": {
     "@countrystatecity/countries": "^3.0.2",

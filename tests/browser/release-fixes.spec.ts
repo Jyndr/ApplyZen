@@ -96,7 +96,7 @@ test('direct website submission across a same-origin page transition retains lea
  const {context,cleanup}=await launchTestExtension({grantLocalhost:true});
  try{const worker=context.serviceWorkers()[0]||await context.waitForEvent('serviceworker');await seed(worker);const site=await context.newPage();await site.goto(`http://127.0.0.1:${(server.address() as {port:number}).port}/apply`);const panel=await context.newPage();await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
   await site.locator('#answer').fill('https://mira.example.test');await site.locator('#submit').click();
-  await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyPilot to remember',{timeout:8000});
+  await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully',{timeout:8000});
  }finally{await context.close();cleanup();await new Promise<void>(r=>server.close(()=>r()));}
 });
 

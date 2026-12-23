@@ -235,7 +235,7 @@ test('multi-step modal workflow: validation error, Continue auto-rescan, confirm
     await expect(site.locator('#mode-cb')).toHaveText('Remote', { timeout: 5000 });
 
     const optDetails2 = panel.locator('details', { hasText: /Optional questions/i });
-    if (await optDetails2.count()) await optDetails2.locator('> summary').click();
+    if (await optDetails2.count() && !(await optDetails2.evaluate(el => (el as HTMLDetailsElement).open))) await optDetails2.locator('> summary').click();
     await panel.getByLabel('Short note').fill('Excited to build great software.');
     await expect(site.locator('#note-ce')).toHaveText('Excited to build great software.', { timeout: 5000 });
 

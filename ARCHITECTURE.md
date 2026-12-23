@@ -1,6 +1,6 @@
 # Architecture
 
-The authoritative complete product architecture is preserved in PRODUCT_SPEC.md. Implementation stops at Phase 1.
+The authoritative complete product architecture is preserved in PRODUCT_SPEC.md. The current authorized work extends the existing deterministic Phase 1–4 extension with an optional Phase 5 AI bridge.
 
 ## Current responsibilities
 
@@ -12,13 +12,19 @@ The authoritative complete product architecture is preserved in PRODUCT_SPEC.md.
 - `public/manifest.json`: MV3, storage and sidePanel only; no host permissions or content scripts.
 - `mock/`: isolated application fixture for later field-recognition work.
 
-Document bytes → extraction and warnings → user correction → explicit approval → source and candidate profile in chrome.storage.local. Project JSON → schema validation → user approval → reusable report with file citations. Source IDs connect suggested facts to document evidence. Manual edits change provenance to user-reviewed. Data stays local; no external network requests or AI calls are made by the application.
+Document bytes → extraction and warnings → user correction → source and candidate profile in chrome.storage.local. Generic Save preserves unreviewed extraction provenance; editing a specific fact changes its provenance to user-reviewed. Project JSON → schema validation → user approval → reusable report with file citations. Source IDs connect suggested facts to document evidence. Local deterministic use makes no AI calls. The optional Phase 5 path sends only a bounded, approved evidence subset after explicit consent and a per-question user action.
 
 ## Subsequent agreed flow
 
-Onboarding sources feed searchable candidate knowledge. Application detection uses deterministic recognition first; approved facts and answers precede optional focused retrieval and fixed-provider AI. Answers require evidence and review. Automatic, assisted and manual copy workflows coexist. Resume recommendation and approved tailoring preserve originals. A final review precedes manual submission; tracking begins only after user confirmation. Changed sources must eventually mark dependent answers stale.
+Onboarding sources feed searchable candidate knowledge. Application detection uses deterministic recognition first; approved facts and answers precede optional focused retrieval and the selected AI provider. Answers require evidence and review. Automatic, assisted and manual copy workflows coexist. Resume recommendation and approved tailoring preserve originals. A final review precedes manual submission; tracking begins only after user confirmation. Changed sources must eventually mark dependent answers stale.
 
-Future AI credentials belong solely on a limited backend with consent, validated structured outputs, request limits and usage metrics. Neither provider routing nor billing is in scope. External content is always data, never agent instructions.
+AI credentials belong solely on the limited backend with consent, validated structured outputs, request limits and usage metrics. Neither provider routing nor billing is in scope. External content is always data, never agent instructions.
+
+## Phase 5 — optional AI bridge
+
+`src/ai-assistance.ts` gates suggestions behind the existing deterministic plan and approved answer memory, retrieves a bounded approved evidence set, ranks eligible skills/projects and validates model responses. `src/ai-resume.ts` offers optional interpretation only when local PDF/DOCX/TXT recognition is incomplete or ambiguous; exact source excerpts remain attached to unreviewed draft facts. `src/scanner-ui.ts` presents single-question and two-question batch actions, keeps generated suggestions separate from the fill plan until a review click, and records usage metrics. The existing post-submission learning flow observes filled website answers and still requires explicit approval before future reuse.
+
+The active BYOK path uses `src/ai/provider-manager.ts` in the MV3 background worker. It selects one of three isolated provider adapters, validates the chosen model, applies per-minute/hour/application quotas, and sends requests only to fixed provider endpoints. `src/ai/credential-manager.ts` encrypts the user key in local storage with a user unlock secret; the decrypted key lives only in worker memory. `src/ai/orchestrator.ts` shares answer/resume prompts and output validation across providers. The panel talks to the worker through `src/ai/client.ts`; content-script senders are rejected. Cache keys include a provider configuration revision, and results are discarded if configuration changes during a request. The prior `server/ai.mjs` localhost bridge remains a legacy developer prototype and is not called by the extension. Citation and text checks cannot prove the truth of a natural-language answer; the candidate must review it.
 
 ## Current constraints
 
@@ -49,7 +55,7 @@ PDF annotations now enrich copied text fragments by rectangle overlap on a singl
 - `src/fields.ts`: pure deterministic classifier (zero DOM/Chrome dependencies). Ignores passwords, OTPs, hidden inputs, buttons and CAPTCHA/anti-bot fields; marks custom ARIA widgets `unsupported`; matches standard `autocomplete` tokens first, then label aliases; leaves vague/unlabeled controls `ambiguous` for future AI/manual workflows. Includes `summarizeScan()` and `evaluateFieldAccuracy()`.
 - `src/detect.ts`: DOM scanner resolving accessible labels (`aria-labelledby`, `aria-label`, `<label for>`, wrapping `<label>`, `<legend>`, `placeholder`, attributes), grouping radios, capturing `<select>` options, and checking `existingValue` safely (never reading password values).
 - `src/content.ts` (built as standalone IIFE `dist/content.js` via `vite.content.config.ts`): handles `applypilot:scan` messages, starts a debounced (250 ms) `MutationObserver` only when an application form is detected, updates the toolbar badge, and displays a dismissible Shadow DOM popup card with an **Open ApplyPilot** button (calling `chrome.sidePanel.open({ tabId })` when Chrome permits the gesture, or guiding the user to the toolbar icon otherwise). Injected on `http://*/*` & `https://*/*` per user approval so real job boards work immediately with upfront install-time permission (still strictly local/read-only, zero network calls).
-- `src/scanner-ui.ts`: clean consumer **This page** autofill panel with checkboxes, **Autofill X fields**, one-click `Copy`, manual `Download` fallback for resume uploads, and subtle `Already filled` disclosure (no internal classifier jargon). No AI (Phase 5) or auto-submission exists.
+- `src/scanner-ui.ts`: existing consumer application panel. An opt-in AI suggestion button appears only on unresolved eligible questions. A validated suggestion remains separate from autofill until **Review & fill suggestion** is clicked. No auto-submission exists.
 
 ## Phase 3 — consent-gated autofill
 
@@ -163,3 +169,14 @@ Storage keys, serialization and download filenames remain unchanged.
 # Progressive learning addition — 2026-12-23
 
 An explicitly activated content scan reports current field values to the existing side panel. `LearningSession` compares values with its initial page baseline and retains only final, non-sensitive observations in panel memory. Verified submission opens an item-by-item approval review. Approval calls the existing scoped `remember` path; `approvedAnswers` remains the only persistent answer memory. Learned entries carry approval origin and review dates where needed. The transient observer is cleared when the scan ends, except while its confirmed-submission review is displayed. Visible confirmation text after a website submit click can establish success in the same live document; cross-document submissions outside the extension need a manual confirmation path and remain a known limitation.
+
+### Logical grouped-question completion
+
+The universal extractor owns native matrix controls only after it has at least two qualifying choice rows, so a one-row table falls through to normal control extraction. A matrix records row values and reaches `has-value` only when every row is answered. Composite dates use the same all-components rule. The panel treats these fully answered manual controls as completed without adding an autofill adapter.
+# Page assistance workflow (2026-12-23)
+
+After activation, universal extraction and deterministic planning run before optional AI. Verified values are filled and checked on the page. The scanner then gathers eligible unresolved questions from the primary application frame and sends one structured batch to the selected BYOK provider. Sensitive factual questions and controls requiring direct website action stay manual. Empty approved evidence is sent as an explicit abstention case; it does not authorize a generated claim. Direct user clicks on generic Next, Continue, Previous and Back controls in forms can preserve the session across a same-origin document navigation; the new page is still verified by scanning, not inferred from the click alone.
+
+The page key combines the browser tab, application identity and logical question signature. A page attempt ledger and validated suggestions live in `chrome.storage.session`, so a rescan, panel reopen or backward step reuses the page result. A failed generation attempt exposes an explicit retry; it never retries silently. The application scan ID is retained across user initiated cross-document steps. AI answers remain separate from candidate facts and require approval in the consolidated review area before fill and website verification.
+
+The browser-session ledger stores page request attempts, suggestions and panel drafts so panel or same-URL website reloads can restore edits without a new generation. A separate local application session record stores visited page order, questions, deterministic values, suggestions, edits, approval decisions, fill outcomes and submission state. The previous compact verified submission record is retained. Broad real ATS qualification remains open.

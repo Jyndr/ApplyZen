@@ -222,8 +222,9 @@ function zohoDropdownValue(dd: Element): string {
   return '';
 }
 
-function ariaOptionText(el: Element): string {
-  return clean(el.getAttribute('aria-label') || el.getAttribute('data-value') || el.textContent);
+export function ariaOptionText(el: Element): string {
+  const label=[el.getAttribute('aria-label'),el.textContent,el.getAttribute('data-value')].map(v=>clean(v)).find(v=>v&&!/^__.*__$/.test(v));
+  return label||(/other/i.test(el.getAttribute('data-value')||'')?'Other':'');
 }
 
 /** Discovers portal-specific & ARIA composite widgets (`lyte-dropdown`, Google Forms radio/checkbox/listbox). */
@@ -367,7 +368,7 @@ export function discoverWidgets(
   const checkboxesByCard = new Map<Element | string, Element[]>();
   for (const cb of querySelectorAllDeep(doc, '[role="checkbox"]')) {
     if (!isVisibleFn(cb, win)) continue;
-    const card = cb.closest('[role="listitem"]') || cb;
+    const card = cb.closest('[role="group"],fieldset,[data-question-id]') || cb.closest('[role="listitem"]') || cb;
     const list = checkboxesByCard.get(card) || [];
     list.push(cb);
     checkboxesByCard.set(card, list);
@@ -549,7 +550,7 @@ export async function applyWidgetFill(
       }
     }
     await wait(60);
-    const ok = anyClicked && els.some(cb => wanted.has(norm(ariaOptionText(cb))) && cb.getAttribute('aria-checked') === 'true');
+    const ok = [...wanted].every(value=>els.some(cb=>norm(ariaOptionText(cb))===value&&cb.getAttribute('aria-checked')==='true'));
     return { ok, reason: ok ? undefined : 'Matching checkbox option not found' };
   }
 

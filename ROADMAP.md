@@ -1,5 +1,18 @@
 # Roadmap
 
+## Phase 5 — user-selected BYOK provider migration, authorized 2026-12-23
+
+- [x] Gemini, OpenAI and OpenRouter adapters behind one background-worker provider interface; explicit user selection, one active model and no automatic failover.
+- [x] Local encrypted credential vault with user unlock secret; key use restricted to the background worker; connection/model validation, replacement, removal, and AI-off setting.
+- [x] The earlier localhost backend remains as a legacy development prototype and is no longer used by the extension.
+- [x] Deterministic and saved-answer gate before a user-requested AI suggestion; bounded approved-evidence retrieval, structured response validation, reviewed fill action, batch endpoint, bounded cache and usage metrics.
+- [x] Generic profile save no longer promotes all resume-extracted facts to reviewed.
+- [x] Optional AI-assisted resume interpretation preserves excerpts and unreviewed provenance; deterministic skill/project ranking and structured question interpretation are implemented.
+- [ ] Evaluate claim support, project/skill selection quality and question interpretation on independent labelled fixtures and a bounded live-model sample. Current citation, text, number, option and authorship checks are conservative safeguards, not semantic proof.
+- [ ] Bounded live-model evaluation with explicitly configured user credentials, and coverage/accuracy/latency/token comparison to the deterministic baseline. Mocked adapter and browser tests do not establish live provider compatibility.
+
+Historical notes below describe prior milestones and are superseded where they say Phase 5 is paused.
+
 ## Public release work in progress — 2026-12-23
 
 - [x] Add transient application-session answer observation, post-confirmation learning review, scoped approval, duplicate/conflict handling, and narrow resume-link reuse.
@@ -159,3 +172,18 @@ work; invisible job changes without observable identity signals cannot be inferr
 - [x] Fix delayed Shadow DOM updates discovered by generated tests.
 - [ ] Independently authored question diversity, richer answer fixtures, framework scenarios,
       clean final holdout and full performance/accuracy reporting remain incomplete.
+
+## Universal extraction follow-up — 2026-12-23
+
+- [x] Fix matrix row ownership, caption priority, row-level values, and all-row completion; fix composite-date all-component completion.
+- [x] Add Chromium regressions for a one-row fallback, partial and completed groups, and four seeded unseen table layouts.
+- [ ] Qualify hidden rows, irregular column/control alignment, nested grids, and more independently authored forms.
+# Application workflow rearchitecture — 2026-12-23
+
+- [x] Deterministic planning and fill precede optional page AI.
+- [x] One batched generation attempt per logical page key, with explicit retry, session storage ledger, and validated result reuse.
+- [x] Consolidated editable AI review with individual approval, rejection and approve all.
+- [x] Same-URL step, backward navigation and different-URL browser regressions; stable scan ID across user initiated cross-document steps.
+- [x] Dedicated Assistant, Candidate Profile, Resumes, AI Settings and Application History navigation.
+- [x] Local page-level application history with questions, answer sources, edits, fills, validation failures and submission state.
+- [ ] Large randomized multi-page corpus, website reload qualification and real ATS qualification.

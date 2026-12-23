@@ -11,17 +11,18 @@ import { chromium, type BrowserContext } from '@playwright/test';
 export async function launchTestExtension(opts?: {
   brave?: boolean;
   grantLocalhost?: boolean;
+  grantAiProviders?: boolean;
 }): Promise<{ context: BrowserContext; cleanup: () => void; extDir: string }> {
   const srcDist = path.resolve('dist');
   let extDir = srcDist;
   let tempDir: string | undefined;
 
-  if (opts?.grantLocalhost) {
+  if (opts?.grantLocalhost || opts?.grantAiProviders) {
     tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applypilot-e2e-'));
     fs.cpSync(srcDist, tempDir, { recursive: true });
     const manifestPath = path.join(tempDir, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
-    manifest.host_permissions = ['http://127.0.0.1/*', 'http://localhost/*'];
+    manifest.host_permissions = [...(opts.grantLocalhost?['http://127.0.0.1/*', 'http://localhost/*']:[]),...(opts.grantAiProviders?['https://generativelanguage.googleapis.com/*','https://api.openai.com/*','https://openrouter.ai/*']:[])];
     fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
     extDir = tempDir;
   }

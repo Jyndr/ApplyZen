@@ -180,6 +180,18 @@ main.is-onboarding #open-full-view {
   border-color: var(--primary-border);
 }
 
+.workspace-nav {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+.workspace-nav button { flex: 0 0 auto; white-space: nowrap; }
+.ai-review-section { display: grid; gap: 10px; margin: 12px 0; }
+.ai-review-section h2 { margin: 0; font-size: 15px; }
+.ai-review-item { display: grid; gap: 8px; padding: 12px; }
+.ai-review-item textarea, .ai-review-item input, .ai-review-item select { width: 100%; }
+
 /* Status Banner */
 #status {
   margin: 0 0 16px;

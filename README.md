@@ -1,6 +1,16 @@
 # ApplyPilot
 
-Phase 1–3: a local-first Chrome MV3 candidate knowledge workspace with job-form detection, deterministic field matching, and consent-gated autofill with assisted copy. No AI service or automatic application submission is implemented.
+ApplyPilot is a local-first Chrome MV3 candidate knowledge workspace with deterministic form assistance and optional user-configured AI suggestions. It never submits applications automatically.
+
+## Optional AI configuration
+
+The extension works without AI. In **Profile → Settings & advanced**, select **Google Gemini**, **OpenAI**, or **OpenRouter**, enter that provider's API key, and choose **Validate connection & load models**. Select a listed model, enter an unlock secret of at least 12 characters, and save. Saving runs a small structured-output test with the chosen model. Only one provider and model are active; there is no automatic key detection or failover. The key is encrypted with the unlock secret in extension-local storage and decrypted only in the background worker. You must unlock again after that worker restarts. Forgetting the secret requires replacing the credential. Extension storage is not inherently encrypted, and encryption does not protect against a compromised browser or operating system. **Remove credentials** deletes the saved ciphertext and clears the worker's unlocked key; disk-level secure erasure is not guaranteed.
+
+Enable **Optional AI suggestions** only after deciding to share the limited question context with your chosen provider. On an unresolved eligible question, choose **Ask AI for suggestion**; two eligible questions can be requested together. Each request sends the question, at most five relevant approved evidence entries, and job context only when needed. Resume interpretation sends up to 10,000 characters of extracted resume text. Generated answers require **Review & fill suggestion** for each question. Unreviewed resume claims, passwords, legal consent, sensitive and personal factual questions are excluded. The worker applies bounded retries and local quotas. If AI is locked, disabled or unavailable, deterministic and manual assistance continue. **Ask AI to interpret this resume** adds cited, unreviewed draft facts; edit each fact before treating it as approved.
+
+Profile Save now preserves `resume-extracted` provenance. Edit a specific extracted fact to review that fact; a generic save does not approve every extraction. AI suggestions do not become approved memory until the existing post-submission learning review.
+
+`server/ai.mjs` and `.env.example` remain as an earlier developer-only prototype. The extension no longer calls that localhost service. Do not use `VITE_*` variables for API keys or commit keys, browser profiles, exports, or candidate documents.
 
 ## Development
 
@@ -8,7 +18,7 @@ Use Node 22.12+ (development environment: Node 24). Run `npm install`, `npm run 
 
 `npm run dev` rebuilds on changes; refresh the onboarding page after a rebuild. Reload the extension in chrome://extensions when changing the manifest or service worker. Automatic extension reload is not implemented. `npm run mock` serves the isolated form fixture on localhost. `npm test` runs unit tests. Install Chromium with `npx playwright install chromium`, then run `npm run test:e2e`.
 
-No environment variables or credentials are required. `.env.example` records the policy: never put secrets in a frontend/VITE variable. Do not commit candidate exports or resumes.
+No environment variables or credentials are required for local deterministic use. Do not commit candidate exports or resumes.
 
 ## Use
 

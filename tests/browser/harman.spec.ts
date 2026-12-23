@@ -263,7 +263,7 @@ test('HARMAN Select2 regression: consolidation, name/phone split, required accur
 
     // Turning on Developer mode in Profile → Settings reveals Developer diagnostics.
     await panel.locator('#open-profile-btn').click();
-    await panel.locator('#settings-tools > summary').click();
+    await panel.locator('#nav-settings').click();
     await panel.locator('#setting-devmode').check();
     await panel.locator('#back-to-app-btn').click();
     await expect(panel.locator('#diagnostics-panel')).toBeVisible();

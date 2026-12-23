@@ -140,7 +140,7 @@ test('manifest stays inactive-by-default with activeTab/scripting and blocks ung
   expect(manifest.host_permissions).toBeUndefined();
   expect(manifest.permissions).toContain('activeTab');
   expect(manifest.permissions).toContain('scripting');
-  expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
+  expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*', 'https://generativelanguage.googleapis.com/*', 'https://api.openai.com/*', 'https://openrouter.ai/*']);
 
   const server = http.createServer((_req, res) => {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -244,7 +244,7 @@ test('universal extraction: Strategies A–F, Shadow DOM, limits, sensitive excl
 
     // Enable Developer mode in Profile → Settings to inspect diagnostics and text-first fallback.
     await panel.locator('#open-profile-btn').click();
-    await panel.locator('#settings-tools > summary').click();
+    await panel.locator('#nav-settings').click();
     await panel.locator('#setting-devmode').check();
     await panel.locator('#back-to-app-btn').click();
 

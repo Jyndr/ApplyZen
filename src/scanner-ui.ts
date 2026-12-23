@@ -9,6 +9,9 @@ import type { Source } from './model';
 import { load } from './storage';
 import {LearningSession, type LearnedAnswer} from './learning';
 import {scopes, questionMeaning} from './answer-memory';
+import {prepareAiRequest, requestAiBatch, aiCacheKey, clearAiCache, type AiRequest, type AiResult} from './ai-assistance';
+import {aiStatus} from './ai/client';
+import {saveApplicationSession,markApplicationSession,waitForApplicationSessionWrites,type ApplicationSessionRecord} from './application-session';
 import type {
   ApplicationAction,
   ApplicationHistoryEntry,
@@ -31,6 +34,7 @@ export interface ScannerContext {
 interface ApplyPilotSettings {
   autoFillEnabled: boolean;
   developerMode: boolean;
+  aiEnabled: boolean;
 }
 
 type WorkflowPhase =
@@ -101,10 +105,11 @@ async function loadSettings(): Promise<ApplyPilotSettings> {
     const raw = (await chrome.storage.local.get('applypilotSettings')).applypilotSettings as Partial<ApplyPilotSettings> | undefined;
     return {
       autoFillEnabled: raw?.autoFillEnabled ?? true,
-      developerMode: raw?.developerMode ?? false
+      developerMode: raw?.developerMode ?? false,
+      aiEnabled: raw?.aiEnabled ?? false
     };
   } catch {
-    return { autoFillEnabled: true, developerMode: false };
+    return { autoFillEnabled: true, developerMode: false, aiEnabled: false };
   }
 }
 
@@ -137,12 +142,35 @@ export function mountScanner(
   const reviewDates=new Map<string,string>();
   const reviewConflicts=new Set<string>();
 
-  let settings: ApplyPilotSettings = { autoFillEnabled: true, developerMode: false };
+  let settings: ApplyPilotSettings = { autoFillEnabled: true, developerMode: false, aiEnabled: false };
+  const aiSuggestions=new Map<string,{request:AiRequest;result:AiResult;session:string}>();
+  const aiReviewDrafts=new Map<string,string>();
+  const aiRejected=new Set<string>();
+  const aiApproved=new Set<string>();
+  const pageAiAttempts=new Map<string,number>();
+  let batchPending=false;
+  let aiFailure='';
+  let aiPageTimer:ReturnType<typeof setTimeout>|undefined;
+  let optionalQuestionsOpen:boolean|undefined;
+  let sessionSnapshotTimer:ReturnType<typeof setTimeout>|undefined;
+  let aiLedgerWrite:Promise<void>=Promise.resolve();
+  async function recordAiMetric(patch:{calls?:number;inputTokens?:number;outputTokens?:number;latencyMs?:number;cacheHits?:number;failedRequests?:number}){
+    const identity=application().identity;
+    const all=(await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<string,Record<string,number|string>>||{};
+    const current=all[identity]||{};
+    for(const [key,value] of Object.entries(patch))current[key]=(Number(current[key])||0)+value;
+    const config=await aiStatus().catch(()=>undefined);if(config?.configured){current.provider=config.provider||'';current.model=config.model||'';}
+    current.questionsResolvedWithoutAi=plan.filter(p=>p.status==='ready'||p.status==='filled'||p.status==='existing').length;
+    current.approvedAnswerReuse=plan.filter(p=>p.evidence?.some(e=>e.startsWith('answer-memory:'))).length;
+    all[identity]=current;
+    await chrome.storage.local.set({applypilotAiMetrics:all});
+  }
   let phase: WorkflowPhase = 'idle';
   let sessionActive = false;
   let activeSessionId = '';
   let activeTabId: number | undefined = ctx.targetTabId;
   let activeTabUrl = '';
+  let reloadPendingUrl = '';
   let filling = false;
   let pendingSubmitAction: ApplicationAction | undefined;
   let lastActionNote = '';
@@ -181,6 +209,102 @@ export function mountScanner(
     return allQuestions.map(q => `${q.normalizedText}:${q.questionType}`).join('|');
   }
 
+  function aiPageKey(){return JSON.stringify([activeTabId,application().identity,stepSignature()]);}
+
+  function queueSessionSnapshot(state:ApplicationSessionRecord['submissionState']='active'){
+    if(!activeSessionId||!allQuestions.length)return;
+    const now=new Date().toISOString(),app=application(),pageId=aiPageKey(),primary=primaryExtraction();
+    const snapshot:ApplicationSessionRecord={
+      id:activeSessionId,identity:app.identity,title:primary?.title||'',company:app.company||'',role:app.role||'',
+      startedAt:now,updatedAt:now,currentPageId:pageId,
+      pages:[{id:pageId,url:primary?.url||activeTabUrl,visitedAt:now,updatedAt:now,aiAttempts:pageAiAttempts.get(pageId)||0,
+        questions:allQuestions.map(q=>{
+          const item=plan.find(p=>p.key===q.controlKey),outcome=item&&outcomes.get(item.key),suggestion=item&&aiSuggestions.get(item.key);
+          return {id:q.id,text:q.originalText,status:item?.status||q.answerState,
+            deterministicValue:item?.decision==='autofill'?item.value:undefined,
+            aiSuggestion:suggestion?.result.proposedAnswer||undefined,
+            aiApproved:item?aiApproved.has(item.key):undefined,aiRejected:item?aiRejected.has(item.key):undefined,
+            userEditedAnswer:item?aiReviewDrafts.get(item.key)||drafts.get(item.key):undefined,
+            filledValue:outcome?.value,fillAccepted:outcome?.ok,
+            validationFailure:(item&&validationErrors.get(item.key))||outcome?.reason};
+        })}],submissionState:state,
+      submissionEvidence:lastSubmissionOutcome.evidence.length?lastSubmissionOutcome.evidence:undefined
+    };
+    if(sessionSnapshotTimer)clearTimeout(sessionSnapshotTimer);
+    sessionSnapshotTimer=setTimeout(()=>{sessionSnapshotTimer=undefined;void saveApplicationSession(snapshot).catch(()=>{});},300);
+  }
+
+  async function readAiLedger(){
+    if(!chrome.storage.session)return {} as Record<string,{attempts:number;suggestions?:Array<{key:string;request:AiRequest;result:AiResult;session:string}>;failure?:string;drafts?:Array<[string,string]>;reviewDrafts?:Array<[string,string]>;rejected?:string[];approved?:string[]}>;
+    return ((await chrome.storage.session.get('applypilotAiPageLedger')).applypilotAiPageLedger||{}) as Record<string,{attempts:number;suggestions?:Array<{key:string;request:AiRequest;result:AiResult;session:string}>;failure?:string;drafts?:Array<[string,string]>;reviewDrafts?:Array<[string,string]>;rejected?:string[];approved?:string[]}>;
+  }
+  async function saveAiLedger(key:string){
+    if(!chrome.storage.session)return;
+    const record={attempts:pageAiAttempts.get(key)||0,suggestions:[...aiSuggestions].map(([fieldKey,s])=>({key:fieldKey,...s})),failure:aiFailure,drafts:[...drafts],reviewDrafts:[...aiReviewDrafts],rejected:[...aiRejected],approved:[...aiApproved]};
+    const work=aiLedgerWrite.then(async()=>{
+      const ledger=await readAiLedger();ledger[key]=record;
+      const keys=Object.keys(ledger);for(const old of keys.slice(0,Math.max(0,keys.length-20)))delete ledger[old];
+      await chrome.storage.session.set({applypilotAiPageLedger:ledger});
+    });
+    aiLedgerWrite=work.catch(()=>{});await work;
+  }
+  async function restoreAiPage(){
+    await aiLedgerWrite;
+    const key=aiPageKey();const record=(await readAiLedger().catch(()=>({} as Awaited<ReturnType<typeof readAiLedger>>)))[key];
+    if(!record||key!==aiPageKey())return;
+    pageAiAttempts.set(key,record.attempts);aiFailure=record.failure||'';
+    for(const s of record.suggestions||[])aiSuggestions.set(s.key,{request:s.request,result:s.result,session:s.session});
+    for(const [fieldKey,value] of record.drafts||[])if(!drafts.has(fieldKey))drafts.set(fieldKey,value);
+    for(const [fieldKey,value] of record.reviewDrafts||[])if(!aiReviewDrafts.has(fieldKey))aiReviewDrafts.set(fieldKey,value);
+    for(const fieldKey of record.rejected||[])aiRejected.add(fieldKey);
+    for(const fieldKey of record.approved||[])aiApproved.add(fieldKey);
+    render();
+  }
+
+  function eligibleAiQuestions(){
+    if(!settings.aiEnabled||!savedState||!sessionActive||phase!=='active')return [];
+    const app=application(),primary=primaryExtraction(),description=primary?.optionalContext?.descriptionPreview||'';
+    return allQuestions.filter(q=>q.frameId===primary?.diagnostics.frameId&&q.controlKey)
+      .map(q=>({q,item:plan.find(p=>p.key===q.controlKey)}))
+      .filter((entry):entry is {q:UniversalQuestion;item:FillPlanItem}=>!!entry.item)
+      .map(({q,item})=>({q,item,request:prepareAiRequest(q,item,savedState!,app,answers,description).request}))
+      .filter((entry):entry is {q:UniversalQuestion;item:FillPlanItem;request:AiRequest}=>!!entry.request);
+  }
+
+  async function requestPageAi(retry=false){
+    if(batchPending||isBusy()||!settings.aiEnabled||!sessionActive||phase!=='active')return;
+    const eligible=eligibleAiQuestions();if(!eligible.length)return;
+    const pageKey=aiPageKey();
+    if(!pageAiAttempts.has(pageKey))await restoreAiPage();
+    const attempts=pageAiAttempts.get(pageKey)||0;
+    if(attempts&&!retry)return;
+    const configured=await aiStatus().catch(()=>undefined);
+    if(!configured?.configured||!configured.unlocked)return;
+    if(pageKey!==aiPageKey()||batchPending||isBusy())return;
+    pageAiAttempts.set(pageKey,attempts+1);
+    batchPending=true;aiFailure='';
+    await saveAiLedger(pageKey).catch(()=>{});
+    render();
+    try{
+      const response=await requestAiBatch(eligible.map(e=>e.request));
+      await recordAiMetric({calls:response.calls,inputTokens:response.usage.inputTokens,outputTokens:response.usage.outputTokens,latencyMs:response.usage.latencyMs,cacheHits:response.cacheHits});
+      if(pageKey!==aiPageKey()||!sessionActive||!settings.aiEnabled)return;
+      for(let i=0;i<eligible.length;i++){
+        const e=eligible[i];
+        const latest=eligibleAiQuestions().find(v=>v.q.id===e.q.id)?.request;
+        if(latest&&aiCacheKey(latest)===aiCacheKey(e.request))aiSuggestions.set(e.item.key,{request:e.request,result:response.results[i],session:application().session});
+      }
+      await saveAiLedger(pageKey).catch(()=>{});
+      queueSessionSnapshot();
+    }catch(e){aiFailure=e instanceof Error?e.message:'AI service unavailable. Continue manually.';await recordAiMetric({failedRequests:1});await saveAiLedger(pageKey).catch(()=>{});}
+    finally{batchPending=false;render();}
+  }
+
+  function schedulePageAi(){
+    if(aiPageTimer)clearTimeout(aiPageTimer);
+    aiPageTimer=setTimeout(()=>{aiPageTimer=undefined;void requestPageAi();},450);
+  }
+
   function persistSessionMeta(suspended = false) {
     if (!chrome.storage?.session || activeTabId === undefined) return;
     const primary = primaryExtraction();
@@ -208,13 +332,13 @@ export function mountScanner(
   }
 
   function scheduleAutoFill() {
-    if (settings.autoFillEnabled && sessionActive && phase !== 'submitting' && phase !== 'submitted' && !isBusy()) {
+    if (settings.autoFillEnabled && sessionActive && phase === 'active' && !isBusy() && plan.some(p=>p.autoFillEligible&&p.status==='ready'&&!attempted.has(p.key+':'+p.value))) {
       setTimeout(() => {
-        if (settings.autoFillEnabled && sessionActive && phase !== 'submitting' && phase !== 'submitted' && !isBusy()) {
+        if (settings.autoFillEnabled && sessionActive && phase === 'active' && !isBusy() && plan.some(p=>p.autoFillEligible&&p.status==='ready'&&!attempted.has(p.key+':'+p.value))) {
           void runAutofill(true);
         }
       }, 220);
-    }
+    } else schedulePageAi();
   }
 
   function clearSessionState(nextPhase: WorkflowPhase = 'idle') {
@@ -222,6 +346,7 @@ export function mountScanner(
     sessionActive = false;
     phase = nextPhase;
     activeSessionId = '';
+    reloadPendingUrl = '';
     pendingSubmitAction = undefined;
     submitLocked = false;
     lastActionNote = '';
@@ -244,6 +369,9 @@ export function mountScanner(
     queuedFills.clear();
     drafts.clear();
     validationErrors.clear();
+    optionalQuestionsOpen=undefined;
+    aiSuggestions.clear();aiReviewDrafts.clear();aiRejected.clear();aiApproved.clear();
+    if(aiPageTimer)clearTimeout(aiPageTimer);
     if(nextPhase!=='submitted'){learning.clear();reviewAnswers=[];}
   }
 
@@ -396,6 +524,9 @@ export function mountScanner(
     const primary = primaryExtraction();
     const isPrimary = !primary || primary.diagnostics.frameId === fId;
     if (isPrimary && prev?.application?.session && prev.application.session !== res.application?.session) {
+      void saveAiLedger(aiPageKey()).catch(()=>{});
+      aiSuggestions.clear();
+      aiReviewDrafts.clear();aiRejected.clear();aiApproved.clear();aiFailure='';
       attempted.clear();
       outcomes.clear();
       drafts.clear();
@@ -542,6 +673,7 @@ export function mountScanner(
       }
       return item;
     });
+    queueSessionSnapshot();
   }
 
   // Permission banner (always visible when tab access is missing)
@@ -759,6 +891,17 @@ export function mountScanner(
     _persistAppOnly: boolean
   ) {
     if (!sessionActive || activeFills.has(item.key)) return;
+    const limits=q.limits;
+    const multiple=q.multiple||q.questionType==='checkbox-group';
+    const selected=(multiple?val.split(/[,;\n]+/):[val]).map(s=>s.trim()).filter(Boolean);
+    const constraintError=
+      options.length&&selected.some(s=>!options.includes(s))?'Choose an available option.':
+      multiple&&limits.exactSelect!==undefined&&selected.length!==limits.exactSelect?`Select exactly ${limits.exactSelect} options.`:
+      multiple&&limits.minSelect!==undefined&&selected.length<limits.minSelect?`Select at least ${limits.minSelect} options.`:
+      multiple&&limits.maxSelect!==undefined&&selected.length>limits.maxSelect?`Select at most ${limits.maxSelect} options.`:
+      limits.charLimit!==undefined&&val.length>limits.charLimit?`Use at most ${limits.charLimit} characters.`:
+      limits.wordLimit!==undefined&&val.trim().split(/\s+/).length>limits.wordLimit?`Use at most ${limits.wordLimit} words.`:undefined;
+    if(constraintError){validationErrors.set(item.key,constraintError);onStatus(`${item.label}: ${constraintError}`);render();return;}
     if (!val.trim() || !input.checkValidity()) {
       const msg = options.length
         ? `Choose ${options.join(' or ')}.`
@@ -918,6 +1061,8 @@ export function mountScanner(
       validationErrors.delete(item.key);
       if (enteredValue() === baseValue) drafts.delete(item.key);
       else drafts.set(item.key, enteredValue());
+      void saveAiLedger(aiPageKey()).catch(()=>{});
+      queueSessionSnapshot();
       updateFillEnteredButton();
       // Live auto-sync after the user pauses typing (no repetitive Fill click needed).
       if (syncTimer) clearTimeout(syncTimer);
@@ -1598,6 +1743,8 @@ export function mountScanner(
         continue;
       }
 
+      if(item&&aiSuggestions.has(item.key)&&!aiRejected.has(item.key)&&aiSuggestions.get(item.key)?.result.proposedAnswer)continue;
+
       if (q.isConsent || field?.canonical === 'consent') {
         manualWebsiteRows.push({
           label: q.originalText,
@@ -1620,6 +1767,11 @@ export function mountScanner(
             fileFrameId:q.frameId
           });
         }
+        continue;
+      }
+
+      if ((q.questionType === 'matrix' || q.questionType === 'composite-date') && q.answerState === 'has-value' && !serverErr) {
+        completedRows.push({q,item:{key:q.controlKey||q.id,label:q.originalText,type:q.questionType,status:'existing',value:q.currentValue||'',displayValue:q.currentValue||'',selected:false,autoFillEligible:false,decision:'abstain'}});
         continue;
       }
 
@@ -1720,6 +1872,35 @@ export function mountScanner(
     hero.append(top, bar);
     output.append(hero);
 
+    const reviewEntries=eligibleAiQuestions().filter(e=>aiSuggestions.has(e.item.key)&&!aiRejected.has(e.item.key));
+    if(batchPending||aiFailure||reviewEntries.length){
+      const section=document.createElement('section');section.className='card ai-review-section';section.id='ai-review-section';
+      const heading=document.createElement('h2');heading.textContent='AI suggestions — review before filling';section.append(heading);
+      if(batchPending){const loading=document.createElement('p');loading.textContent='Preparing one set of suggestions for this page…';section.append(loading);}
+      if(aiFailure){const error=document.createElement('p');error.setAttribute('role','alert');error.textContent=aiFailure;section.append(error);const retry=document.createElement('button');retry.type='button';retry.className='btn-secondary btn-sm';retry.textContent='Retry AI for this page';retry.onclick=()=>void requestPageAi(true);section.append(retry);}
+      const approvals:Array<()=>Promise<void>>=[];
+      for(const entry of reviewEntries){
+        const suggestion=aiSuggestions.get(entry.item.key)!;
+        const card=document.createElement('div');card.className='ui-q-card ai-review-item';
+        const label=document.createElement('strong');label.textContent=entry.q.originalText;card.append(label);
+        if(suggestion.result.proposedAnswer){
+          const {input}=makeInputControl(entry.q,entry.item,allDetectedFields.find(f=>f.key===entry.item.key)!);
+          const value=aiReviewDrafts.get(entry.item.key)??suggestion.result.proposedAnswer;
+          input.value=value;input.oninput=()=>{aiReviewDrafts.set(entry.item.key,input.value);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();};card.append(input);
+          const evidence=document.createElement('p');evidence.className='helper-text';evidence.textContent='Evidence: '+suggestion.result.supportingEvidenceIds.map(id=>suggestion.request.evidence.find(e=>e.id===id)?.text||id).join(' · ');card.append(evidence);
+          const controls=document.createElement('div');controls.className='actions-row';
+          const approve=document.createElement('button');approve.type='button';approve.className='btn-secondary btn-sm';approve.textContent='Approve & fill';
+          const apply=async()=>{aiApproved.add(entry.item.key);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();await fillSingleItem(entry.q,entry.item,allDetectedFields.find(f=>f.key===entry.item.key)!,input.value,input,entry.q.options,true);};
+          approve.onclick=()=>void apply();approvals.push(apply);
+          const reject=document.createElement('button');reject.type='button';reject.className='btn-ghost btn-sm';reject.textContent='Reject';reject.onclick=()=>{aiRejected.add(entry.item.key);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();render();};
+          controls.append(approve,reject);card.append(controls);
+        }else{const missing=document.createElement('p');missing.textContent='Unresolved: '+(suggestion.result.interpretation.requiredInformation.join(', ')||'Candidate evidence is missing.');card.append(missing);}
+        section.append(card);
+      }
+      if(approvals.length>1){const all=document.createElement('button');all.type='button';all.className='btn-secondary btn-sm';all.textContent='Approve all valid suggestions';all.onclick=()=>{void (async()=>{for(const apply of approvals)await apply();})();};section.append(all);}
+      output.append(section);
+    }
+
     // Optional region picker ONLY when multiple competing regions exist on the page
     if (allRegions.length > 1) {
       const rWrap = document.createElement('div');
@@ -1796,9 +1977,11 @@ export function mountScanner(
     if (optionalNeeds.length > 0) {
       const det = document.createElement('details');
       det.className = 'af-existing-details ui-collapse';
-      if (requiredNeeds.length === 0) det.open = true;
+      det.open=optionalQuestionsOpen??requiredNeeds.length===0;
+      det.addEventListener('toggle',()=>{if(det.isConnected)optionalQuestionsOpen=det.open;});
       const sum = document.createElement('summary');
       sum.textContent = `Optional questions (${optionalNeeds.length})`;
+      sum.addEventListener('click',()=>{optionalQuestionsOpen=!det.open;});
       det.append(sum);
       const list = document.createElement('div');
       list.className = 'ui-collapse-list';
@@ -1953,6 +2136,7 @@ export function mountScanner(
       const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
       if(hadPendingUpdates)scheduleAutoFill();
+      else if(phase==='active')schedulePageAi();
     }
   }
 
@@ -2014,7 +2198,7 @@ export function mountScanner(
 
       activeTabId = tab.id;
       activeTabUrl = tab.url || '';
-      activeSessionId = crypto.randomUUID();
+      if(!opts?.isStepTransition||!activeSessionId)activeSessionId = crypto.randomUUID();
       savedState = await load();
       answers = await approvedAnswers();
 
@@ -2095,6 +2279,7 @@ export function mountScanner(
       mergeFrameResults();
       lastStepSignature = stepSignature();
       rebuildPlan();
+      await restoreAiPage();
       render();
 
       const eligible = plan.filter(p => p.autoFillEligible && p.status === 'ready');
@@ -2103,6 +2288,7 @@ export function mountScanner(
       } else if (phase === 'active') {
         onStatus(`Found ${allQuestions.length} field${allQuestions.length === 1 ? '' : 's'}.`);
       }
+      if(phase==='active')schedulePageAi();
     } catch (e) {
       phase = 'idle';
       onStatus(e instanceof Error ? e.message : String(e));
@@ -2135,13 +2321,22 @@ export function mountScanner(
     );
     mergeFrameResults();
     rebuildPlan();
+    await restoreAiPage();
     render();
     if (settings.autoFillEnabled && phase === 'active') scheduleAutoFill();
+    else if(phase==='active')schedulePageAi();
   }
 
   async function stopScan(silent = false, nextPhase: WorkflowPhase = 'stopped') {
     const tabId = activeTabId;
     const fIds = [...frameResults.keys()];
+    if(activeSessionId&&allQuestions.length)void saveAiLedger(aiPageKey()).catch(()=>{});
+    queueSessionSnapshot(nextPhase==='submitted'?'submitted':nextPhase==='unconfirmed'?'unconfirmed':'stopped');
+    const recordedId=activeSessionId,recordedEvidence=[...lastSubmissionOutcome.evidence];
+    if(recordedId){
+      const state=nextPhase==='submitted'?'submitted':nextPhase==='unconfirmed'?'unconfirmed':'stopped';
+      void markApplicationSession(recordedId,state,recordedEvidence).catch(()=>{});
+    }
     clearSessionState(nextPhase);
     if (tabId !== undefined) {
       void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId }).catch(() => {});
@@ -2258,10 +2453,15 @@ export function mountScanner(
       const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
       if(hadPendingUpdates)scheduleAutoFill();
+      else if(phase==='active')schedulePageAi();
     }
   }
 
   chrome.runtime.onMessage.addListener((msg, sender) => {
+    if(msg?.type==='applypilot:website-step-nav' && sessionActive && msg.sessionId===activeSessionId && sender.tab?.id===activeTabId){
+      phase='navigating';lastStepSignature=stepSignature();clearNavTimer();
+      navTimer=setTimeout(()=>{navTimer=undefined;if(phase==='navigating'){phase='active';void rescanActiveTab();}},2500);
+    }
     if(msg?.type==='applypilot:website-submit' && sessionActive && msg.sessionId===activeSessionId && sender.tab?.id===activeTabId){
       phase='submitting';
       clearNavTimer();
@@ -2311,10 +2511,17 @@ export function mountScanner(
     }
   });
 
-  chrome.tabs.onUpdated.addListener((id, change) => {
-    if (id === activeTabId && change.status === 'loading' && sessionActive && phase !== 'navigating' && phase !== 'submitting') {
-      void stopScan(true, 'stopped');
-      onStatus('New page loaded — click Scan again to continue.');
+  chrome.tabs.onUpdated.addListener((id, change, tab) => {
+    if(id!==activeTabId||!sessionActive)return;
+    if(change.status==='loading'&&phase!=='navigating'&&phase!=='submitting'){
+      reloadPendingUrl=activeTabUrl;
+      phase='navigating';
+      onStatus('Checking the reloaded page…');
+    }
+    if(change.status==='complete'&&reloadPendingUrl){
+      const prior=reloadPendingUrl;reloadPendingUrl='';
+      if(tab.url===prior)void startScan({keepPhase:'active',isStepTransition:true});
+      else{void stopScan(true,'stopped');onStatus('New page loaded — click Scan again to continue.');}
     }
   });
   chrome.tabs.onRemoved.addListener(id => {
@@ -2329,10 +2536,13 @@ export function mountScanner(
     if (changes.applypilotSettings) {
       void loadSettings().then(s => {
         settings = s;
+        if(!s.aiEnabled){aiSuggestions.clear();clearAiCache();}
         render();
       });
     }
+    if(changes.applypilotAiVault){aiSuggestions.clear();clearAiCache();render();}
     if ((changes.candidate || changes.approvedAnswers) && sessionActive) {
+      aiSuggestions.clear();
       void Promise.all([load(), approvedAnswers()]).then(([s, a]) => {
         savedState = s;
         answers = a;
@@ -2352,6 +2562,7 @@ export function mountScanner(
   return {
     scan: () => startScan(),
     stop: () => stopScan(),
+    prepareForDataDeletion:async()=>{await stopScan(true);if(sessionSnapshotTimer){clearTimeout(sessionSnapshotTimer);sessionSnapshotTimer=undefined;}await aiLedgerWrite;await waitForApplicationSessionWrites();await chrome.storage.session?.remove(['applypilotAiPageLedger','applypilotSessionMeta']);},
     suspendForCollapse,
     getTargetTabId: () => activeTabId,
     isActive: () => sessionActive,
