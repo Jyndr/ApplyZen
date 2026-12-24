@@ -13,7 +13,12 @@ interface PendingStepNav {
   expiresAt: number;
 }
 
-const pendingNavByTab = new Map<number, PendingStepNav>();
+const stepKey=(id:number)=>'applypilotStep:'+id;
+const pendingNavByTab={
+  set(id:number,nav:PendingStepNav){void chrome.storage.session.set({[stepKey(id)]:nav});},
+  delete(id:number){void chrome.storage.session.remove(stepKey(id));},
+  async get(id:number){return (await chrome.storage.session.get(stepKey(id)))[stepKey(id)] as PendingStepNav|undefined;}
+};
 
 function configureSidePanel() {
   void chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
@@ -83,13 +88,13 @@ chrome.tabs.onRemoved.addListener(tabId => {
   clearBadge(tabId);
 });
 
-chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (info.status === 'loading') {
     clearBadge(tabId);
     return;
   }
   if (info.status === 'complete') {
-    const nav = pendingNavByTab.get(tabId);
+    const nav = await pendingNavByTab.get(tabId);
     if (!nav) return;
     if (Date.now() > nav.expiresAt) {
       pendingNavByTab.delete(tabId);
@@ -107,6 +112,9 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
       return;
     }
     pendingNavByTab.delete(tabId);
+    const meta=(await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as import('./application-session').SessionMeta|undefined;
+    if(meta?.tabId!==tabId||meta.sessionId!==nav.sessionId)return;
+    await chrome.storage.session.set({applypilotSessionMeta:{...meta,url:tab.url,checkSubmission:nav.isFinalSubmission}});
     void chrome.runtime
       .sendMessage({
         type: 'applypilot:step-navigation-complete',
@@ -167,7 +175,7 @@ chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
     switch(msg.type){
       case 'applypilot:ai:status':return aiStatus();
       case 'applypilot:ai:models':return discoverModels(msg.provider as ProviderId,typeof msg.key==='string'?msg.key:undefined);
-      case 'applypilot:ai:save':return saveAiConfig(msg.provider as ProviderId,msg.model,msg.key,msg.secret);
+      case 'applypilot:ai:save':return saveAiConfig(msg.provider as ProviderId,msg.model,msg.key,msg.secret,msg.sessionOnly===true);
       case 'applypilot:ai:change-model':return changeAiModel(msg.model);
       case 'applypilot:ai:unlock':return unlockAi(msg.secret);
       case 'applypilot:ai:remove':return removeAiConfig();
@@ -177,6 +185,6 @@ chrome.runtime.onMessage.addListener((msg,sender,sendResponse)=>{
       default:throw Error('Unknown AI request.');
     }
   };
-  void run().then(data=>sendResponse({ok:true,data})).catch(error=>sendResponse({ok:false,error:error instanceof Error?error.message:'AI request failed.'}));
+  void run().then(data=>sendResponse({ok:true,data})).catch(error=>sendResponse({ok:false,error:error instanceof Error&&['Error','ProviderError'].includes(error.name)?error.message:'AI validation failed. Review the page and try again.'}));
   return true;
 });

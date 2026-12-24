@@ -117,9 +117,9 @@ if (!globalObj[FLAG]) {
     if (!active) return;
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
-    const button=t instanceof Element?t.closest('button, input[type="submit"], [role="button"]'):null;
-    const label=(button?.textContent||button?.getAttribute('value')||'').trim();
-    const form=button?.closest('form');
+    const button=t instanceof Element?t.closest('button, input[type="submit"], input[type="button"], [role="button"], a[href]'):null;
+    const label=(button?.getAttribute('aria-label')||button?.textContent||button?.getAttribute('value')||'').trim();
+    const form=button?.closest('form,[role="form"],main')||document.body;
     const isFinal=!!button && (/^(?:submit|send)\s+(?:application|my application|your application)$/i.test(label) ||
       (/^(?:submit|send)$/i.test(label) && !!form && form.querySelectorAll('input:not([type="hidden"]):not([type="submit"]), textarea, select, [role="listitem"]').length>=2));
     if(isFinal){
@@ -127,7 +127,8 @@ if (!globalObj[FLAG]) {
       checkSubmissionPending=true;
       emitUpdate('incremental');
       void chrome.runtime.sendMessage({type:'applypilot:website-submit',sessionId,frameId,origin:location.origin}).catch(()=>{});
-    }else if(button&&form&&/^(?:next|continue|proceed|previous|back)(?:\s+(?:step|page|section|application))?$/i.test(label)){
+    }else if(button&&(/^(?:next|continue|proceed|previous|back)(?:\s+(?:step|page|section|application))?$/i.test(label.replace(/[→←›‹»«]/g,'').trim())||button.matches('[rel="next"],[rel="prev"]'))){
+      preferredRegionId=undefined;
       void chrome.runtime.sendMessage({type:'applypilot:website-step-nav',sessionId,frameId,origin:location.origin}).catch(()=>{});
     }
     if (clickTimer) clearTimeout(clickTimer);
@@ -279,7 +280,7 @@ if (!globalObj[FLAG]) {
     }
 
     if (msg?.type === 'applypilot:rescan') {
-      if (!active) {
+      if (!active || (msg.sessionId&&msg.sessionId!==sessionId)) {
         sendResponse({ ok: false, reason: 'Scan session is not active — click Start Scan.' });
         return false;
       }

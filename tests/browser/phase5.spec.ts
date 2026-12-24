@@ -20,7 +20,7 @@ async function mockConfiguredOpenai(context:BrowserContext,worker:Worker){
  const config=await context.newPage();await config.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
  const saved=await config.evaluate(async()=>{
   const response=await chrome.runtime.sendMessage({type:'applypilot:ai:save',provider:'openai',model:'gpt-test',key:'synthetic-key',secret:'synthetic-unlock-secret'});
-  await chrome.storage.local.set({applypilotSettings:{autoFillEnabled:true,developerMode:false,aiEnabled:true}});
+  await chrome.storage.local.set({applypilotSettings:{autoFillEnabled:true,developerMode:false,aiEnabled:true,pageAiConsent:true}});
   return response;
  });
  expect(saved).toMatchObject({ok:true});await config.close();

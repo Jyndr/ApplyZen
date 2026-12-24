@@ -1,3 +1,4 @@
+export type SessionMeta={tabId:number;sessionId:string;url:string;visited?:string[];suspended:boolean;checkSubmission?:boolean};
 export interface ApplicationQuestionRecord {
   id:string;
   text:string;

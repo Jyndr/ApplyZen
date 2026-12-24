@@ -222,9 +222,25 @@ function zohoDropdownValue(dd: Element): string {
   return '';
 }
 
+export function optionLabel(...values:(string|null|undefined)[]){
+  const labels=values.map(v=>clean(v));
+  const text=labels.find(v=>v&&!/^__.*__$/.test(v));
+  return text|| (labels.some(v=>/other/i.test(v))?'Other':'');
+}
 export function ariaOptionText(el: Element): string {
-  const label=[el.getAttribute('aria-label'),el.textContent,el.getAttribute('data-value')].map(v=>clean(v)).find(v=>v&&!/^__.*__$/.test(v));
-  return label||(/other/i.test(el.getAttribute('data-value')||'')?'Other':'');
+  const root=el.getRootNode() as Document|ShadowRoot;
+  const linked=el.getAttribute('aria-labelledby')?.split(/\s+/).map(id=>root.getElementById(id)?.textContent).join(' ');
+  return optionLabel(linked,el.getAttribute('aria-label'),el.textContent,el.getAttribute('data-value'));
+}
+
+function choiceCard(cb:Element,role:'radio'|'checkbox'){
+  for(let el=cb.parentElement;el&&!el.matches('form, body, main');el=el.parentElement){
+    if(el.querySelectorAll('[role="'+role+'"]').length<2)continue;
+    const headings=el.querySelectorAll('legend,h2,h3,h4,[role="heading"]');
+    if(headings.length>1||el.querySelector(role==='checkbox'?'[role="radio"]':'[role="checkbox"]'))break;
+    if(headings.length||el.matches('[role="group"],fieldset,[data-question-id],[role="listitem"]'))return el;
+  }
+  return cb;
 }
 
 /** Discovers portal-specific & ARIA composite widgets (`lyte-dropdown`, Google Forms radio/checkbox/listbox). */
@@ -327,10 +343,17 @@ export function discoverWidgets(
   }
 
   // 2. ARIA [role="radiogroup"] (Google Forms / Microsoft Forms / modern ARIA forms)
-  for (const group of querySelectorAllDeep(doc, '[role="radiogroup"]')) {
+  const groups=new Map<Element,Element[]>();
+  for(const radio of querySelectorAllDeep(doc,'[role="radio"]')){
+    if(radio instanceof HTMLInputElement||!isVisibleFn(radio,win))continue;
+    const group=radio.closest('[role="radiogroup"]')||choiceCard(radio,'radio');
+    if(group===radio)continue;
+    const list=groups.get(group)||[];
+    list.push(radio);groups.set(group,list);
+  }
+  for (const [group,radios] of groups) {
     if (group.closest('lyte-dropdown')) continue;
     if (!isVisibleFn(group, win)) continue;
-    const radios = Array.from(group.querySelectorAll('[role="radio"]')).filter(r => isVisibleFn(r, win));
     if (!radios.length) continue;
 
     const form = group.closest('form');
@@ -365,15 +388,15 @@ export function discoverWidgets(
   }
 
   // 3. ARIA [role="checkbox"] (single or grouped inside a [role="listitem"] question card)
-  const checkboxesByCard = new Map<Element | string, Element[]>();
+  const checkboxesByCard = new Map<Element, Element[]>();
   for (const cb of querySelectorAllDeep(doc, '[role="checkbox"]')) {
-    if (!isVisibleFn(cb, win)) continue;
-    const card = cb.closest('[role="group"],fieldset,[data-question-id]') || cb.closest('[role="listitem"]') || cb;
+    if (cb instanceof HTMLInputElement||!isVisibleFn(cb, win)) continue;
+    const card = choiceCard(cb,'checkbox');
     const list = checkboxesByCard.get(card) || [];
     list.push(cb);
     checkboxesByCard.set(card, list);
   }
-  for (const [, cbs] of checkboxesByCard) {
+  for (const [boundary, cbs] of checkboxesByCard) {
     const first = cbs[0];
     const form = first.closest('form');
     const formIndex = form ? forms.indexOf(form) : -1;
@@ -403,7 +426,8 @@ export function discoverWidgets(
       const options = cbs.map(ariaOptionText).filter(Boolean);
       const checkedValues = cbs.filter(c => c.getAttribute('aria-checked') === 'true').map(ariaOptionText);
       widgets.push({
-        element: first,
+        element: boundary,
+        multiple:true,
         targets: cbs,
         tag: first.tagName.toLowerCase(),
         type: 'checkbox',
@@ -482,7 +506,7 @@ export function discoverWidgets(
       labelSource: heading ? 'aria-labelledby' : 'attribute',
       name: '',
       id: btn.id || '',
-      required: !!card.querySelector('[aria-label*="Required"], .vnumgf'),
+      required: !!card.querySelector('[aria-label*="Required"], .vnumgf')||/\*\s*$/.test(card.querySelector('[role="heading"],label,h3,h4')?.textContent||''),
       existingValue: false,
       isCustomWidget: true,
       formIndex
@@ -500,7 +524,7 @@ function dispatchClick(el: Element) {
 }
 
 function norm(s: string): string {
-  return s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+  return s.toLowerCase().replace(/[^a-z0-9+#]+/g, ' ').trim();
 }
 
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));

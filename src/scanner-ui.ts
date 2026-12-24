@@ -10,7 +10,7 @@ import { load } from './storage';
 import {LearningSession, type LearnedAnswer} from './learning';
 import {scopes, questionMeaning} from './answer-memory';
 import {prepareAiRequest, requestAiBatch, aiCacheKey, clearAiCache, type AiRequest, type AiResult} from './ai-assistance';
-import {aiStatus} from './ai/client';
+import {aiStatus,type AiStatus} from './ai/client';
 import {saveApplicationSession,markApplicationSession,waitForApplicationSessionWrites,type ApplicationSessionRecord} from './application-session';
 import type {
   ApplicationAction,
@@ -35,6 +35,7 @@ interface ApplyPilotSettings {
   autoFillEnabled: boolean;
   developerMode: boolean;
   aiEnabled: boolean;
+  pageAiConsent?:boolean;
 }
 
 type WorkflowPhase =
@@ -106,7 +107,8 @@ async function loadSettings(): Promise<ApplyPilotSettings> {
     return {
       autoFillEnabled: raw?.autoFillEnabled ?? true,
       developerMode: raw?.developerMode ?? false,
-      aiEnabled: raw?.aiEnabled ?? false
+      aiEnabled: raw?.aiEnabled ?? false,
+      pageAiConsent: raw?.pageAiConsent===true
     };
   } catch {
     return { autoFillEnabled: true, developerMode: false, aiEnabled: false };
@@ -149,13 +151,27 @@ export function mountScanner(
   const aiApproved=new Set<string>();
   const pageAiAttempts=new Map<string,number>();
   let batchPending=false;
+  let config:AiStatus|undefined;
+  let aiStage='';
+  const aiUsage=new Map<string,{inputTokens:number;outputTokens:number;latencyMs:number}>();
+  const omitted=new Set<string>();
+  async function refreshConfig(){
+    config=await aiStatus().catch(()=>undefined);
+    if(sessionActive){render();scheduleAutoFill();}
+  }
+  function pageId(){
+    // Short opaque label for diagnostics and provider context. Dedup uses the full signature.
+    let id=0;
+    for(const c of currentPage)id=(Math.imul(id,31)+c.charCodeAt(0))>>>0;
+    return 'page-'+id.toString(36);
+  }
   let aiFailure='';
   let aiPageTimer:ReturnType<typeof setTimeout>|undefined;
   let optionalQuestionsOpen:boolean|undefined;
+  let lastSnapshotPage='';
   let sessionSnapshotTimer:ReturnType<typeof setTimeout>|undefined;
   let aiLedgerWrite:Promise<void>=Promise.resolve();
-  async function recordAiMetric(patch:{calls?:number;inputTokens?:number;outputTokens?:number;latencyMs?:number;cacheHits?:number;failedRequests?:number}){
-    const identity=application().identity;
+  async function recordAiMetric(patch:{calls?:number;inputTokens?:number;outputTokens?:number;latencyMs?:number;cacheHits?:number;failedRequests?:number},identity=application().identity){
     const all=(await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<string,Record<string,number|string>>||{};
     const current=all[identity]||{};
     for(const [key,value] of Object.entries(patch))current[key]=(Number(current[key])||0)+value;
@@ -171,6 +187,9 @@ export function mountScanner(
   let activeTabId: number | undefined = ctx.targetTabId;
   let activeTabUrl = '';
   let reloadPendingUrl = '';
+  const visitedUrls=new Set<string>();
+  let currentPage='';
+  let scanGeneration=0;
   let filling = false;
   let pendingSubmitAction: ApplicationAction | undefined;
   let lastActionNote = '';
@@ -206,10 +225,20 @@ export function mountScanner(
   }
 
   function stepSignature(): string {
-    return allQuestions.map(q => `${q.normalizedText}:${q.questionType}`).join('|');
+    return JSON.stringify(allQuestions.map(q=>[q.normalizedText,q.questionType,q.options,q.limits,q.instructions,q.required]));
   }
 
-  function aiPageKey(){return JSON.stringify([activeTabId,application().identity,stepSignature()]);}
+  function aiPageKey(){
+    const primary=primaryExtraction();
+    return JSON.stringify([activeSessionId,primary?.optionalContext?.jobTitle,primary?.optionalContext?.company,stepSignature()]);
+  }
+  function syncPage(){
+    const key=aiPageKey();
+    if(currentPage===key)return;
+    currentPage=key;omitted.clear();
+    aiSuggestions.clear();aiReviewDrafts.clear();aiRejected.clear();aiApproved.clear();aiFailure='';
+    if(allQuestions.length)void restoreAiPage();
+  }
 
   function queueSessionSnapshot(state:ApplicationSessionRecord['submissionState']='active'){
     if(!activeSessionId||!allQuestions.length)return;
@@ -231,73 +260,130 @@ export function mountScanner(
       submissionEvidence:lastSubmissionOutcome.evidence.length?lastSubmissionOutcome.evidence:undefined
     };
     if(sessionSnapshotTimer)clearTimeout(sessionSnapshotTimer);
+    if(lastSnapshotPage!==pageId){
+      lastSnapshotPage=pageId;
+      void saveApplicationSession(snapshot).catch(()=>{});
+    }
     sessionSnapshotTimer=setTimeout(()=>{sessionSnapshotTimer=undefined;void saveApplicationSession(snapshot).catch(()=>{});},300);
   }
 
+  type PageReview={
+    attempts:number;revision?:string;usage?:{inputTokens:number;outputTokens:number;latencyMs:number};
+    fields:string[];suggestions:Array<{key:string;request:AiRequest;result:AiResult;session:string}>;
+    failure:string;drafts:Array<[string,string]>;reviewDrafts:Array<[string,string]>;rejected:string[];approved:string[];
+  };
   async function readAiLedger(){
-    if(!chrome.storage.session)return {} as Record<string,{attempts:number;suggestions?:Array<{key:string;request:AiRequest;result:AiResult;session:string}>;failure?:string;drafts?:Array<[string,string]>;reviewDrafts?:Array<[string,string]>;rejected?:string[];approved?:string[]}>;
-    return ((await chrome.storage.session.get('applypilotAiPageLedger')).applypilotAiPageLedger||{}) as Record<string,{attempts:number;suggestions?:Array<{key:string;request:AiRequest;result:AiResult;session:string}>;failure?:string;drafts?:Array<[string,string]>;reviewDrafts?:Array<[string,string]>;rejected?:string[];approved?:string[]}>;
+    return ((await chrome.storage.session.get('applypilotAiPageLedger')).applypilotAiPageLedger||{}) as Record<string,PageReview>;
   }
-  async function saveAiLedger(key:string){
-    if(!chrome.storage.session)return;
-    const record={attempts:pageAiAttempts.get(key)||0,suggestions:[...aiSuggestions].map(([fieldKey,s])=>({key:fieldKey,...s})),failure:aiFailure,drafts:[...drafts],reviewDrafts:[...aiReviewDrafts],rejected:[...aiRejected],approved:[...aiApproved]};
-    const work=aiLedgerWrite.then(async()=>{
-      const ledger=await readAiLedger();ledger[key]=record;
-      const keys=Object.keys(ledger);for(const old of keys.slice(0,Math.max(0,keys.length-20)))delete ledger[old];
+  function saveAiLedger(key:string){
+    const record:PageReview={attempts:pageAiAttempts.get(key)||0,fields:allQuestions.map(q=>q.controlKey||''),
+      revision:config?.revision,usage:aiUsage.get(key),suggestions:[...aiSuggestions].map(([fieldKey,s])=>({key:fieldKey,...s})),
+      failure:aiFailure,drafts:[...drafts],reviewDrafts:[...aiReviewDrafts],rejected:[...aiRejected],approved:[...aiApproved]};
+    const work=aiLedgerWrite.then(()=>navigator.locks.request('applypilot-ledger',async()=>{
+      const ledger=await readAiLedger();
+      if((ledger[key]?.attempts||0)>record.attempts)return;
+      ledger[key]=record;
+      for(const old of Object.keys(ledger).slice(0,-20))delete ledger[old];
       await chrome.storage.session.set({applypilotAiPageLedger:ledger});
-    });
-    aiLedgerWrite=work.catch(()=>{});await work;
+    }));
+    aiLedgerWrite=work.then(()=>{},()=>{});return work;
   }
   async function restoreAiPage(){
+    const key=aiPageKey();
     await aiLedgerWrite;
-    const key=aiPageKey();const record=(await readAiLedger().catch(()=>({} as Awaited<ReturnType<typeof readAiLedger>>)))[key];
-    if(!record||key!==aiPageKey())return;
-    pageAiAttempts.set(key,record.attempts);aiFailure=record.failure||'';
-    for(const s of record.suggestions||[])aiSuggestions.set(s.key,{request:s.request,result:s.result,session:s.session});
-    for(const [fieldKey,value] of record.drafts||[])if(!drafts.has(fieldKey))drafts.set(fieldKey,value);
-    for(const [fieldKey,value] of record.reviewDrafts||[])if(!aiReviewDrafts.has(fieldKey))aiReviewDrafts.set(fieldKey,value);
-    for(const fieldKey of record.rejected||[])aiRejected.add(fieldKey);
-    for(const fieldKey of record.approved||[])aiApproved.add(fieldKey);
+    const record=(await readAiLedger())[key];
+    if(!record||key!==aiPageKey()||!sessionActive)return;
+    pageAiAttempts.set(key,record.attempts);
+    if(record.usage)aiUsage.set(key,record.usage);
+    const remap=(k:string)=>allQuestions[record.fields.indexOf(k)]?.controlKey||k;
+    for(const [k,v] of record.drafts)if(!drafts.has(remap(k)))drafts.set(remap(k),v);
+    if(!settings.aiEnabled||!settings.pageAiConsent||record.revision!==config?.revision)return;
+    aiFailure=record.failure;
+    const eligible=eligibleAiQuestions();
+    for(const s of record.suggestions){
+      const match=eligible.find(e=>e.item.key===remap(s.key));
+      if(match&&aiCacheKey(s.request)===aiCacheKey(match.request))aiSuggestions.set(match.item.key,s);
+    }
+    for(const [k,v] of record.reviewDrafts)if(aiSuggestions.has(remap(k))&&!aiReviewDrafts.has(remap(k)))aiReviewDrafts.set(remap(k),v);
+    for(const k of record.rejected)aiRejected.add(remap(k));
+    for(const k of record.approved)aiApproved.add(remap(k));
     render();
   }
 
-  function eligibleAiQuestions(){
-    if(!settings.aiEnabled||!savedState||!sessionActive||phase!=='active')return [];
+  function aiCandidates(){
+    if(!savedState||!sessionActive)return [];
     const app=application(),primary=primaryExtraction(),description=primary?.optionalContext?.descriptionPreview||'';
-    return allQuestions.filter(q=>q.frameId===primary?.diagnostics.frameId&&q.controlKey)
-      .map(q=>({q,item:plan.find(p=>p.key===q.controlKey)}))
-      .filter((entry):entry is {q:UniversalQuestion;item:FillPlanItem}=>!!entry.item)
-      .map(({q,item})=>({q,item,request:prepareAiRequest(q,item,savedState!,app,answers,description).request}))
-      .filter((entry):entry is {q:UniversalQuestion;item:FillPlanItem;request:AiRequest}=>!!entry.request);
-  }
-
-  async function requestPageAi(retry=false){
-    if(batchPending||isBusy()||!settings.aiEnabled||!sessionActive||phase!=='active')return;
-    const eligible=eligibleAiQuestions();if(!eligible.length)return;
-    const pageKey=aiPageKey();
-    if(!pageAiAttempts.has(pageKey))await restoreAiPage();
-    const attempts=pageAiAttempts.get(pageKey)||0;
-    if(attempts&&!retry)return;
-    const configured=await aiStatus().catch(()=>undefined);
-    if(!configured?.configured||!configured.unlocked)return;
-    if(pageKey!==aiPageKey()||batchPending||isBusy())return;
-    pageAiAttempts.set(pageKey,attempts+1);
-    batchPending=true;aiFailure='';
-    await saveAiLedger(pageKey).catch(()=>{});
-    render();
-    try{
-      const response=await requestAiBatch(eligible.map(e=>e.request));
-      await recordAiMetric({calls:response.calls,inputTokens:response.usage.inputTokens,outputTokens:response.usage.outputTokens,latencyMs:response.usage.latencyMs,cacheHits:response.cacheHits});
-      if(pageKey!==aiPageKey()||!sessionActive||!settings.aiEnabled)return;
-      for(let i=0;i<eligible.length;i++){
-        const e=eligible[i];
-        const latest=eligibleAiQuestions().find(v=>v.q.id===e.q.id)?.request;
-        if(latest&&aiCacheKey(latest)===aiCacheKey(e.request))aiSuggestions.set(e.item.key,{request:e.request,result:response.results[i],session:application().session});
+    const page=pageId();
+    return allQuestions.map((q,index)=>{
+      const item=plan.find(p=>p.key===q.controlKey);
+      if(!item||q.frameId!==primary?.diagnostics.frameId)return {q,item,reason:'Outside the active form'};
+      if(drafts.has(item.key))return {q,item,reason:'Candidate draft'};
+      const {request,reason}=prepareAiRequest(q,item,savedState!,app,answers,description);
+      if(request){
+        request.applicationIdentity=activeSessionId;
+        request.applicationSession=page;
+        request.question.id='q'+(index+1);
       }
-      await saveAiLedger(pageKey).catch(()=>{});
-      queueSessionSnapshot();
-    }catch(e){aiFailure=e instanceof Error?e.message:'AI service unavailable. Continue manually.';await recordAiMetric({failedRequests:1});await saveAiLedger(pageKey).catch(()=>{});}
-    finally{batchPending=false;render();}
+      return {q,item,request,reason};
+    });
+  }
+  function eligibleAiQuestions(){
+    return aiCandidates().filter((e):e is {q:UniversalQuestion;item:FillPlanItem;request:AiRequest;reason:string}=>!!e.request);
+  }
+  function aiStatusText(){
+    if(filling)return 'Deterministic autofill in progress';
+    if(!settings.aiEnabled)return 'AI disabled';
+    if(!config)return 'Checking AI configuration';
+    if(!config.configured)return 'Provider not configured · Choose one in Settings';
+    if(!config.unlocked)return 'Credentials locked · Unlock the saved key in Settings';
+    if(!settings.pageAiConsent)return 'Consent required · Enable automatic page assistance in Settings';
+    if(aiStage)return aiStage;
+    if(aiFailure)return 'Provider request failed';
+    if(!eligibleAiQuestions().length)return 'No eligible unresolved questions';
+    if(aiSuggestions.size)return eligibleAiQuestions().some(e=>aiSuggestions.get(e.item.key)?.result.proposedAnswer&&!aiRejected.has(e.item.key))?
+      'Suggestions ready · Review before filling':'Needs clarification · Add your own answers';
+    return pageAiAttempts.get(currentPage)?'Page already requested · No current suggestions':'Preparing AI context';
+  }
+  async function requestPageAi(retry=false){
+    if(batchPending||isBusy()||!settings.aiEnabled||!settings.pageAiConsent||!sessionActive||phase!=='active')return;
+    const pageKey=currentPage;
+    if(!retry&&pageAiAttempts.get(pageKey))return;
+    await navigator.locks.request('applypilot-'+pageId(),async()=>{
+      if(pageKey!==currentPage||batchPending||isBusy())return;
+      config=await aiStatus().catch(()=>undefined);
+      if(!config?.configured||!config.unlocked){render();return;}
+      await restoreAiPage();
+      const attempts=pageAiAttempts.get(pageKey)||0;
+      if((attempts&&!retry)||pageKey!==currentPage||isBusy()||phase!=='active'||!settings.pageAiConsent||!settings.aiEnabled)return;
+      const eligible=eligibleAiQuestions();
+      if(!eligible.length){render();return;}
+      pageAiAttempts.set(pageKey,attempts+1);
+      batchPending=true;aiFailure='';aiStage='Preparing AI context';render();
+      const identity=application().identity;
+      try{
+        await saveAiLedger(pageKey);
+        if(pageKey!==currentPage)return;
+        const response=await requestAiBatch(eligible.map(e=>e.request),stage=>{aiStage=stage;render();},retry);
+        aiUsage.set(pageKey,response.usage);
+        await recordAiMetric({calls:response.calls,...response.usage,cacheHits:response.cacheHits},identity).catch(()=>{});
+        if(pageKey!==currentPage||!sessionActive||!settings.aiEnabled||!settings.pageAiConsent)return;
+        const latest=eligibleAiQuestions();
+        for(const [index,e] of eligible.entries()){
+          const match=latest.find(v=>v.request.question.id===e.request.question.id);
+          if(match&&aiCacheKey(match.request)===aiCacheKey(e.request))aiSuggestions.set(match.item.key,{request:e.request,result:response.results[index],session:application().session});
+        }
+        await saveAiLedger(pageKey);
+        queueSessionSnapshot();
+      }catch(e){
+        if(pageKey!==currentPage)return;
+        aiFailure=e instanceof Error&&e.name==='Error'?e.message:'AI validation failed. Continue manually or retry.';
+        await recordAiMetric({failedRequests:1},identity).catch(()=>{});
+        await saveAiLedger(pageKey).catch(()=>{});
+      }finally{
+        batchPending=false;aiStage='';render();
+        if(pageKey!==currentPage)scheduleAutoFill();
+      }
+    });
   }
 
   function schedulePageAi(){
@@ -313,6 +399,7 @@ export function mountScanner(
         applypilotSessionMeta: {
           tabId: activeTabId,
           sessionId: activeSessionId,
+          visited:[...visitedUrls].slice(-32),
           url: activeTabUrl || primary?.url || '',
           title: primary?.optionalContext?.jobTitle || primary?.title || '',
           company: primary?.optionalContext?.company || '',
@@ -343,6 +430,7 @@ export function mountScanner(
 
   function clearSessionState(nextPhase: WorkflowPhase = 'idle') {
     clearNavTimer();
+    scanGeneration++;visitedUrls.clear();currentPage='';
     sessionActive = false;
     phase = nextPhase;
     activeSessionId = '';
@@ -491,6 +579,7 @@ export function mountScanner(
       if (sig !== lastStepSignature && allQuestions.length > 0) {
         clearNavTimer();
         lastStepSignature = sig;
+        void chrome.runtime.sendMessage({type:'applypilot:clear-step-nav',tabId:activeTabId}).catch(()=>{});
         phase = 'active';
         lastActionNote = '';
         onStatus(`Next step ready — ${allQuestions.length} field${allQuestions.length === 1 ? '' : 's'} detected.`);
@@ -515,6 +604,11 @@ export function mountScanner(
       },2200);
     }
 
+    if(sessionActive&&phase==='active'){
+      if(primary?.diagnostics.frameId===0&&primary.url&&urlOrigin(primary.url)===urlOrigin(activeTabUrl))activeTabUrl=primary.url;
+      if(activeTabUrl)visitedUrls.add(activeTabUrl);
+    }
+    syncPage();
     updateBadge(sessionActive, allQuestions.length);
     persistSessionMeta(false);
   }
@@ -523,7 +617,9 @@ export function mountScanner(
     const prev = frameResults.get(fId);
     const primary = primaryExtraction();
     const isPrimary = !primary || primary.diagnostics.frameId === fId;
-    if (isPrimary && prev?.application?.session && prev.application.session !== res.application?.session) {
+    const replaced=prev?.questions.length&&prev.questions.every(q=>!res.questions.some(next=>next.controlKey===q.controlKey));
+    if (isPrimary && prev && (prev.application?.session !== res.application?.session||replaced)) {
+      currentPage='';
       void saveAiLedger(aiPageKey()).catch(()=>{});
       aiSuggestions.clear();
       aiReviewDrafts.clear();aiRejected.clear();aiApproved.clear();aiFailure='';
@@ -572,7 +668,8 @@ export function mountScanner(
       : allDetectedFields;
     const hasCountryCodeField = scopeFields.some(f => f.status !== 'ignored' && f.canonical === 'phoneCountryCode');
 
-    const fresh = buildFillPlan(allDetectedFields, savedState?.knowledge || ctx.getKnowledge(), {
+    const knowledge=savedState?.knowledge||ctx.getKnowledge();
+    const fresh = buildFillPlan(allDetectedFields, knowledge, {
       resumeDocId: doc?.id,
       resumeName: doc?.name,
       jobTitle: primary?.optionalContext?.jobTitle,
@@ -582,6 +679,18 @@ export function mountScanner(
     plan = fresh.map(item => {
       const field = allDetectedFields.find(f => f.key === item.key)!;
       const question=allQuestions.find(q=>q.controlKey===item.key);
+      if(field.canonical==='resume'&&field.type==='file'&&!field.existingValue&&savedState?.documents.length){
+        const description=field.label+' '+(question?.instructions||'');
+        const needsPdf=/\bpdf\b/i.test(description)&&!/\b(?:docx?|txt|text)\b/i.test(description);
+        const rules=field.accept?.toLowerCase().split(',').map(v=>v.trim()).filter(Boolean)||[];
+        const selected=[...savedState.documents].reverse().find(d=>{
+          const ext=d.name.split('.').pop()?.toLowerCase()||'';
+          const mime=({pdf:'application/pdf',txt:'text/plain',docx:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'} as Record<string,string>)[ext];
+          return (!needsPdf||ext==='pdf')&&(!rules.length||rules.includes('.'+ext)||rules.includes(mime)||rules.includes(mime?.split('/')[0]+'/*'));
+        });
+        if(selected){item.fileDocId=selected.id;item.fileName=item.value=item.displayValue=selected.name;}
+        else{item.status='manual';item.autoFillEligible=false;item.note='No compatible saved resume. Choose an accepted file on the website.';}
+      }
       if(question?.certainty==='unresolved'){
         item.status='manual';
         item.selected=false;
@@ -603,7 +712,7 @@ export function mountScanner(
       const remembered = candidates.find(a => !a.stale)?.answer;
       const outdated = candidates.find(a => a.stale);
 
-      if (!remembered && outdated && !field.existingValue) {
+      if (!remembered && outdated && !field.existingValue && !item.autoFillEligible && !item.isFile) {
         item.status = 'manual';
         item.selected = false;
         item.autoFillEligible = false;
@@ -615,7 +724,7 @@ export function mountScanner(
         item.note = 'Review saved answer before filling';
       }
 
-      if (remembered && !field.existingValue && field.status !== 'ignored' && field.canonical !== 'consent') {
+      if (remembered && !item.autoFillEligible && field.type!=='file' && !field.existingValue && field.status !== 'ignored' && field.canonical !== 'consent') {
         item.value = remembered.value;
         item.displayValue = remembered.value;
         item.status =
@@ -635,6 +744,9 @@ export function mountScanner(
       }
 
       const outcome = outcomes.get(item.key);
+      if(field.type==='file'&&outcome&&!outcome.ok&&field.existingValue){
+        item.fileDocId=doc?.id;item.fileName=doc?.name;
+      }
       if (outcome) {
         // Website is the single source of truth:
         // If user cleared the field on the website, remove stale outcome so it returns to unresolved.
@@ -653,7 +765,7 @@ export function mountScanner(
           drafts.delete(item.key);
           return { ...item, value: outcome.value, displayValue: field.currentValue || outcome.value, status: 'filled', decision: 'autofill', decisionReason: 'Post-fill verification passed', selected: false, autoFillEligible: false };
         }
-        if ((!outcome.ok || !verifiedOk) && !field.existingValue) {
+        if ((!outcome.ok || !verifiedOk) && (!field.existingValue||field.type==='file')) {
           const failReason = !verifiedOk && v
             ? `Verification failed (${[
                 !v.targetMatched && 'target',
@@ -888,7 +1000,7 @@ export function mountScanner(
     val: string,
     input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     options: string[],
-    _persistAppOnly: boolean
+    allowOverwrite: boolean
   ) {
     if (!sessionActive || activeFills.has(item.key)) return;
     const limits=q.limits;
@@ -899,6 +1011,8 @@ export function mountScanner(
       multiple&&limits.exactSelect!==undefined&&selected.length!==limits.exactSelect?`Select exactly ${limits.exactSelect} options.`:
       multiple&&limits.minSelect!==undefined&&selected.length<limits.minSelect?`Select at least ${limits.minSelect} options.`:
       multiple&&limits.maxSelect!==undefined&&selected.length>limits.maxSelect?`Select at most ${limits.maxSelect} options.`:
+      limits.maxLength!==undefined&&val.length>limits.maxLength?'Shorten your answer to '+limits.maxLength+' characters.':
+      limits.minLength!==undefined&&val.length<limits.minLength?'Enter at least '+limits.minLength+' characters.':
       limits.charLimit!==undefined&&val.length>limits.charLimit?`Use at most ${limits.charLimit} characters.`:
       limits.wordLimit!==undefined&&val.trim().split(/\s+/).length>limits.wordLimit?`Use at most ${limits.wordLimit} words.`:undefined;
     if(constraintError){validationErrors.set(item.key,constraintError);onStatus(`${item.label}: ${constraintError}`);render();return;}
@@ -911,7 +1025,7 @@ export function mountScanner(
       render();
       return;
     }
-    await fillValueDirect(q, item, field, val, options, true);
+    await fillValueDirect(q, item, field, val, options, allowOverwrite);
   }
 
   function renderUnansweredCard(
@@ -955,6 +1069,12 @@ export function mountScanner(
       card.append(lim);
     }
 
+    const clarification=aiSuggestions.get(item.key)?.result;
+    if(clarification?.clarificationRequired){
+      const hint=document.createElement('p');hint.className='helper-text';
+      hint.textContent='Needs clarification · '+(clarification.interpretation.requiredInformation.join(', ')||'Add your own answer.');
+      card.append(hint);
+    }
     const errText = validationErrors.get(item.key) || serverError;
     if (errText || partialNote || item.status === 'failed' || (item.status === 'manual' && item.note && /review|check your name/i.test(item.note))) {
       const note = document.createElement('p');
@@ -1222,7 +1342,16 @@ export function mountScanner(
 
     const dl = document.createElement('dl');
     dl.className = 'ux-diag-grid';
+    const usage=aiUsage.get(currentPage);
+    const candidates=aiCandidates();
+    const resolved=plan.filter(p=>!aiApproved.has(p.key)&&(p.status==='ready'||p.status==='filled'||p.status==='existing'&&!!outcomes.get(p.key)?.ok)).length;
     for (const [k, v] of [
+      ['Session',activeSessionId],['Page',pageId()],['Logical questions',String(allQuestions.length)],
+      ['Deterministically resolved',String(resolved)],['Unresolved',String(allQuestions.filter(q=>q.answerState!=='has-value').length)],
+      ['AI eligible',String(candidates.filter(c=>c.request).length)],['Generation attempts',String(pageAiAttempts.get(currentPage)||0)],
+      ['Provider / model',config?.configured?config.provider+' / '+config.model:'None'],
+      ['Latency',usage?usage.latencyMs+' ms':'Unavailable'],['Tokens in / out',usage?usage.inputTokens+' / '+usage.outputTokens:'Unavailable'],
+      ['AI status',aiFailure||aiStatusText()],['Excluded',candidates.filter(c=>!c.request).map(c=>c.q.originalText+' — '+c.reason).join(' · ')||'None'],
       ['Active region', activeRegionInfo ? `${activeRegionInfo.label} (${activeRegionInfo.kind})` : 'document'],
       ['Frames scanned', String(list.length)],
       ['Controls', `${totalNative} native · ${totalCustom} custom`],
@@ -1568,6 +1697,7 @@ export function mountScanner(
         end: prevActive instanceof HTMLInputElement || prevActive instanceof HTMLTextAreaElement ? prevActive.selectionEnd : null
       };
     }
+    const diagnosticsOpen=output.querySelector<HTMLDetailsElement>('#diagnostics-panel')?.open;
     output.replaceChildren();
     fillEnteredBtn = undefined;
 
@@ -1721,6 +1851,7 @@ export function mountScanner(
     const completedRows: Array<{ q: UniversalQuestion; item: FillPlanItem }> = [];
     const requiredNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string; partialNote?: string }> = [];
     const optionalNeeds: Array<{ q: UniversalQuestion; item: FillPlanItem; field: DetectedField; serverError?: string; partialNote?: string }> = [];
+    let suggested=0,requiredSuggestions=0;
     const manualWebsiteRows: Array<{ label: string; note: string; required?: boolean; fileDocId?: string; fileName?: string; fileKey?:string; fileFrameId?:number; copyVal?: string }> = [];
 
     const seenQuestionIds = new Set<string>();
@@ -1733,7 +1864,7 @@ export function mountScanner(
       const partialNote = partialReason(q);
 
       // Existing file uploads are completed even when no autofill item was needed.
-      if (q.questionType === 'file' && q.answerState === 'has-value' && !serverErr && item) {
+      if (q.questionType === 'file' && q.answerState === 'has-value' && !serverErr && item && item.status!=='failed') {
         completedRows.push({ q, item: { ...item, status: 'existing', displayValue: q.currentValue || item.displayValue } });
         continue;
       }
@@ -1743,7 +1874,10 @@ export function mountScanner(
         continue;
       }
 
-      if(item&&aiSuggestions.has(item.key)&&!aiRejected.has(item.key)&&aiSuggestions.get(item.key)?.result.proposedAnswer)continue;
+      if(item&&item.status!=='failed'&&aiSuggestions.has(item.key)&&!aiRejected.has(item.key)&&aiSuggestions.get(item.key)?.result.proposedAnswer){
+        suggested++;if(q.required==='required')requiredSuggestions++;
+        continue;
+      }
 
       if (q.isConsent || field?.canonical === 'consent') {
         manualWebsiteRows.push({
@@ -1759,11 +1893,11 @@ export function mountScanner(
         } else {
           manualWebsiteRows.push({
             label: q.originalText,
-            note: serverErr || (item?.fileDocId ? 'Upload using the page file dialog' : 'Upload directly on the website'),
+            note: serverErr || (item?.status==='failed'||item?.note?.startsWith('No compatible')?item.note:item?.fileDocId?'Upload using the page file dialog · Download the saved resume and choose it on the website if the picker is protected.':'Upload directly on the website')||'Choose a file on the website',
             required:q.required==='required'&&q.answerState!=='has-value',
             fileDocId: item?.fileDocId,
             fileName: item?.fileName,
-            fileKey:q.controlKey,
+            fileKey:q.autofillStatus==='file-manual'?q.controlKey:undefined,
             fileFrameId:q.frameId
           });
         }
@@ -1810,7 +1944,7 @@ export function mountScanner(
     const requiredManual=manualWebsiteRows.filter(r=>r.required).length;
     const partialCount = requiredNeeds.filter(r => !!r.partialNote).length + optionalNeeds.filter(r => !!r.partialNote).length;
     const invalidCount = requiredNeeds.filter(r => !!r.serverError || validationErrors.has(r.item.key)).length;
-    const totalTrackable = completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
+    const totalTrackable = suggested + completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
     const pct = totalTrackable > 0 ? Math.round((completedRows.length / totalTrackable) * 100) : 0;
 
     // Compact hero header
@@ -1836,7 +1970,7 @@ export function mountScanner(
     const badge = pill(badgeInfo.text, badgeInfo.cls);
     const summaryParts = [
       `${completedRows.length} done`,
-      `${requiredNeeds.length + optionalNeeds.length + requiredManual} left`
+      `${requiredNeeds.length + optionalNeeds.length + requiredManual + suggested} left`
     ];
     if (partialCount) summaryParts.push(`${partialCount} partial`);
     if (invalidCount) summaryParts.push(`${invalidCount} invalid`);
@@ -1872,7 +2006,28 @@ export function mountScanner(
     hero.append(top, bar);
     output.append(hero);
 
-    const reviewEntries=eligibleAiQuestions().filter(e=>aiSuggestions.has(e.item.key)&&!aiRejected.has(e.item.key));
+    const aiNote=document.createElement('p');aiNote.id='ai-page-status';aiNote.setAttribute('aria-live','polite');aiNote.textContent=aiStatusText();output.append(aiNote);
+    if(!aiFailure&&!batchPending&&settings.aiEnabled&&settings.pageAiConsent&&config?.unlocked&&pageAiAttempts.get(currentPage)&&!aiSuggestions.size&&eligibleAiQuestions().length){
+      const retry=document.createElement('button');retry.textContent='Retry AI for this page';retry.onclick=()=>void requestPageAi(true);output.append(retry);
+    }
+    // Completed fields — ALWAYS collapsed by default, compact 1-line rows
+    if (completedRows.length > 0) {
+      const det = document.createElement('details');
+      det.id = 'completed-section';
+      det.className = 'af-completed-details ui-collapse';
+      const sum = document.createElement('summary');
+      sum.textContent = `Completed fields (${completedRows.length})`;
+      det.append(sum);
+      const list = document.createElement('div');
+      list.className = 'ui-done-list';
+      for (const entry of completedRows) {
+        list.append(renderCompletedRow(entry.q, entry.item));
+      }
+      det.append(list);
+      output.append(det);
+    }
+
+    const reviewEntries=aiSuggestions.size?eligibleAiQuestions().filter(e=>aiSuggestions.get(e.item.key)?.result.proposedAnswer&&!aiRejected.has(e.item.key)):[];
     if(batchPending||aiFailure||reviewEntries.length){
       const section=document.createElement('section');section.className='card ai-review-section';section.id='ai-review-section';
       const heading=document.createElement('h2');heading.textContent='AI suggestions — review before filling';section.append(heading);
@@ -1882,22 +2037,43 @@ export function mountScanner(
       for(const entry of reviewEntries){
         const suggestion=aiSuggestions.get(entry.item.key)!;
         const card=document.createElement('div');card.className='ui-q-card ai-review-item';
-        const label=document.createElement('strong');label.textContent=entry.q.originalText;card.append(label);
-        if(suggestion.result.proposedAnswer){
-          const {input}=makeInputControl(entry.q,entry.item,allDetectedFields.find(f=>f.key===entry.item.key)!);
-          const value=aiReviewDrafts.get(entry.item.key)??suggestion.result.proposedAnswer;
-          input.value=value;input.oninput=()=>{aiReviewDrafts.set(entry.item.key,input.value);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();};card.append(input);
-          const evidence=document.createElement('p');evidence.className='helper-text';evidence.textContent='Evidence: '+suggestion.result.supportingEvidenceIds.map(id=>suggestion.request.evidence.find(e=>e.id===id)?.text||id).join(' · ');card.append(evidence);
-          const controls=document.createElement('div');controls.className='actions-row';
-          const approve=document.createElement('button');approve.type='button';approve.className='btn-secondary btn-sm';approve.textContent='Approve & fill';
-          const apply=async()=>{aiApproved.add(entry.item.key);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();await fillSingleItem(entry.q,entry.item,allDetectedFields.find(f=>f.key===entry.item.key)!,input.value,input,entry.q.options,true);};
-          approve.onclick=()=>void apply();approvals.push(apply);
-          const reject=document.createElement('button');reject.type='button';reject.className='btn-ghost btn-sm';reject.textContent='Reject';reject.onclick=()=>{aiRejected.add(entry.item.key);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();render();};
-          controls.append(approve,reject);card.append(controls);
-        }else{const missing=document.createElement('p');missing.textContent='Unresolved: '+(suggestion.result.interpretation.requiredInformation.join(', ')||'Candidate evidence is missing.');card.append(missing);}
+        const key=entry.item.key;
+        card.dataset.fieldKey=key;
+        const label=document.createElement('label');label.className='settings-toggle';
+        const include=document.createElement('input');include.type='checkbox';include.checked=!omitted.has(key);
+        include.onchange=()=>{if(include.checked)omitted.delete(key);else omitted.add(key);};
+        label.append(include,entry.q.originalText);card.append(label);
+        const field=allDetectedFields.find(f=>f.key===key)!;
+        const value=aiReviewDrafts.get(key)??suggestion.result.proposedAnswer;
+        const {input}=makeInputControl(entry.q,{...entry.item,value},field);
+        const read=()=>input instanceof HTMLSelectElement&&input.multiple?
+          [...input.selectedOptions].map(o=>o.value).join(', '):input.value;
+        input.oninput=()=>{aiReviewDrafts.set(key,read());void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();};
+        card.append(input);
+        const evidence=document.createElement('p');evidence.className='helper-text';
+        evidence.textContent=suggestion.request.question.general?'General recommendation · Verify the title before using it.':
+          'Evidence · '+suggestion.result.supportingEvidenceIds.map(id=>suggestion.request.evidence.find(e=>e.id===id)?.text).map(text=>{
+            if(!text?.startsWith('{'))return text;
+            try{return Object.values(JSON.parse(text)).filter(Boolean).join(' · ');}catch{return text;}
+          }).join(' · ');
+        card.append(evidence);
+        if(validationErrors.has(key)){const error=document.createElement('p');error.className='af-error-text';error.textContent=validationErrors.get(key)!;card.append(error);}
+        const controls=document.createElement('div');controls.className='actions-row';
+        const approve=document.createElement('button');approve.type='button';approve.className='btn-secondary btn-sm';approve.textContent='Approve & fill';
+        const page=currentPage;
+        const apply=async()=>{
+          if(page!==currentPage||!aiSuggestions.has(key)||aiRejected.has(key)||!eligibleAiQuestions().some(e=>e.item.key===key))return;
+          await fillSingleItem(entry.q,entry.item,field,read(),input,entry.q.options,false);
+          if(page!==currentPage||!outcomes.get(key)?.ok)return;
+          aiApproved.add(key);void saveAiLedger(page).catch(()=>{});queueSessionSnapshot();
+        };
+        approve.onclick=()=>void apply();approvals.push(async()=>{if(!omitted.has(key))await apply();});
+        const reject=document.createElement('button');reject.type='button';reject.className='btn-ghost btn-sm';reject.textContent='Reject';
+        reject.onclick=()=>{aiRejected.add(key);aiReviewDrafts.delete(key);void saveAiLedger(aiPageKey()).catch(()=>{});queueSessionSnapshot();render();};
+        controls.append(approve,reject);card.append(controls);
         section.append(card);
       }
-      if(approvals.length>1){const all=document.createElement('button');all.type='button';all.className='btn-secondary btn-sm';all.textContent='Approve all valid suggestions';all.onclick=()=>{void (async()=>{for(const apply of approvals)await apply();})();};section.append(all);}
+      if(approvals.length>1){const all=document.createElement('button');all.type='button';all.className='btn-secondary btn-sm';all.textContent='Approve selected & fill';all.onclick=()=>{void (async()=>{for(const apply of approvals)await apply();})();};section.append(all);}
       output.append(section);
     }
 
@@ -1996,7 +2172,7 @@ export function mountScanner(
     if (manualWebsiteRows.length > 0) {
       const det = document.createElement('details');
       det.className = 'af-existing-details ui-collapse';
-      det.open = requiredNeeds.length === 0;
+      det.open = requiredManual>0||requiredNeeds.length===0;
       const sum = document.createElement('summary');
       sum.textContent = `Complete on website (${manualWebsiteRows.length})`;
       det.append(sum);
@@ -2009,29 +2185,12 @@ export function mountScanner(
       output.append(det);
     }
 
-    // Completed fields — ALWAYS collapsed by default, compact 1-line rows
-    if (completedRows.length > 0) {
-      const det = document.createElement('details');
-      det.id = 'completed-section';
-      det.className = 'af-completed-details ui-collapse';
-      const sum = document.createElement('summary');
-      sum.textContent = `Completed fields (${completedRows.length})`;
-      det.append(sum);
-      const list = document.createElement('div');
-      list.className = 'ui-done-list';
-      for (const entry of completedRows) {
-        list.append(renderCompletedRow(entry.q, entry.item));
-      }
-      det.append(list);
-      output.append(det);
-    }
-
     // Developer diagnostics ONLY shown when Developer mode is enabled in Profile → Settings
     if (settings.developerMode) {
-      output.append(renderDiagnostics());
+      const diagnostics=renderDiagnostics();if(diagnosticsOpen)diagnostics.setAttribute("open","");output.append(diagnostics);
     }
 
-    renderFooter(requiredNeeds.length+requiredManual, optionalNeeds.length, manualWebsiteRows.length, completedRows.length);
+    renderFooter(requiredNeeds.length+requiredManual+requiredSuggestions, optionalNeeds.length+suggested-requiredSuggestions, manualWebsiteRows.length, completedRows.length);
 
     if (restoreFocus?.key) {
       const card = output.querySelector(`[data-field-key="${CSS.escape(restoreFocus.key)}"]`);
@@ -2132,7 +2291,7 @@ export function mountScanner(
       onStatus(okCount > 0 ? `Filled ${okCount} entered answer${okCount === 1 ? '' : 's'}.` : 'Could not fill entered answers automatically.');
       render();
     } finally {
-      filling = false;
+      filling = false;render();
       const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
       if(hadPendingUpdates)scheduleAutoFill();
@@ -2170,7 +2329,8 @@ export function mountScanner(
     }
     try {
       settings = await loadSettings();
-      const tab = await resolveTargetTab();
+      config=await aiStatus().catch(()=>undefined);
+      const tab = opts?.isStepTransition&&activeTabId!==undefined?await chrome.tabs.get(activeTabId):await resolveTargetTab();
       if (!tab?.id) {
         phase = 'idle';
         onStatus('Open a webpage tab to scan.');
@@ -2198,7 +2358,17 @@ export function mountScanner(
 
       activeTabId = tab.id;
       activeTabUrl = tab.url || '';
-      if(!opts?.isStepTransition||!activeSessionId)activeSessionId = crypto.randomUUID();
+      const generation=++scanGeneration;
+      if(!opts?.isStepTransition||!activeSessionId){
+        const meta=(await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as import('./application-session').SessionMeta|undefined;
+        if(meta?.tabId===tab.id&&meta.sessionId&&meta.url===tab.url&&!meta.suspended){
+          activeSessionId=meta.sessionId;
+          for(const url of meta.visited||[])visitedUrls.add(url);
+          if(meta.checkSubmission)opts={...opts,keepPhase:'submitting'};
+        }else activeSessionId=crypto.randomUUID();
+      }
+      reloadPendingUrl='';
+      currentPage='';
       savedState = await load();
       answers = await approvedAnswers();
 
@@ -2244,6 +2414,7 @@ export function mountScanner(
         }
       }
 
+      if(generation!==scanGeneration)return;
       frameResults.clear();
       pendingUpdates.clear();
       sessionActive = true;
@@ -2257,7 +2428,7 @@ export function mountScanner(
               { type: 'applypilot:start-scan', sessionId: activeSessionId, frameId: fId, checkSubmission: opts?.keepPhase==='submitting' },
               { frameId: fId }
             )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
-            if (resp?.ok && resp.result) {
+            if (generation===scanGeneration&&resp?.ok && resp.result) {
               if (deniedFrames.length && fId === 0) {
                 resp.result.diagnostics.inaccessibleComponents.push(...deniedFrames);
               }
@@ -2269,6 +2440,7 @@ export function mountScanner(
         })
       );
 
+      if(generation!==scanGeneration)return;
       if (!frameResults.size) {
         clearSessionState('idle');
         onStatus('Could not read this page. Refresh it and retry.');
@@ -2355,15 +2527,20 @@ export function mountScanner(
   }
 
   async function suspendForCollapse() {
-    await stopScan(true, 'stopped');
+    if(sessionActive){
+      persistSessionMeta();
+      await saveAiLedger(aiPageKey());
+    }
   }
 
   async function runAutofill(automatic = false) {
-    if (!sessionActive || activeTabId === undefined || filling || (automatic && !settings.autoFillEnabled)) return;
+    if (!sessionActive || activeTabId === undefined || isBusy() || (automatic && !settings.autoFillEnabled)) return;
     if (phase === 'submitting' || phase === 'submitted' || phase === 'unconfirmed') return;
+    const generation=scanGeneration;
     savedState = await load();
     answers = await approvedAnswers();
     rebuildPlan();
+    if(generation!==scanGeneration||!sessionActive)return;
     const selected = plan.filter(
       p =>
         p.status === 'ready' &&
@@ -2371,8 +2548,8 @@ export function mountScanner(
         !drafts.has(p.key) &&
         (!automatic || !attempted.has(p.key + ':' + p.value))
     );
-    if (!selected.length) return;
-    filling = true;
+    if (!selected.length||isBusy()){schedulePageAi();return;}
+    filling = true;render();
     for (const p of selected) attempted.add(p.key + ':' + p.value);
     try {
       const byFrame = new Map<number, FillPayloadItem[]>();
@@ -2386,7 +2563,10 @@ export function mountScanner(
           } catch {
             original = undefined;
           }
-          if (!original) continue;
+          if (!original) {
+            outcomes.set(item.key,{ok:false,byApplyPilot:true,value:item.value,reason:'Original file unavailable. Re-import it in Resumes or choose it on the website.'});
+            continue;
+          }
           list.push({
             key: item.key,
             type: item.type,
@@ -2411,6 +2591,7 @@ export function mountScanner(
 
       let count = 0;
       for (const [fId, payload] of byFrame) {
+        if (generation!==scanGeneration||!sessionActive)return;
         if (!payload.length) continue;
         const res = (await chrome.tabs.sendMessage(
           activeTabId,
@@ -2422,6 +2603,7 @@ export function mountScanner(
           },
           { frameId: fId }
         )) as { ok?: boolean; results?: FillResultItem[]; result?: UniversalExtractionResult } | undefined;
+        if(generation!==scanGeneration||!sessionActive)return;
         if (!res?.ok || !Array.isArray(res.results)) continue;
         for (const r of res.results) {
           const sent = selected.find(p => p.key === r.key);
@@ -2449,10 +2631,10 @@ export function mountScanner(
       onStatus(e instanceof Error ? e.message : String(e));
       render();
     } finally {
-      filling = false;
+      filling = false;render();
       const hadPendingUpdates=pendingUpdates.size>0;
       applyPendingUpdates();
-      if(hadPendingUpdates)scheduleAutoFill();
+      if(hadPendingUpdates||generation!==scanGeneration)scheduleAutoFill();
       else if(phase==='active')schedulePageAi();
     }
   }
@@ -2484,8 +2666,9 @@ export function mountScanner(
       attempted.clear();
       activeTabUrl = msg.toUrl || activeTabUrl;
     }
-    if (msg?.type === 'applypilot:step-navigation-complete' && msg.tabId === activeTabId && sessionActive) {
+    if (msg?.type === 'applypilot:step-navigation-complete' && msg.tabId === activeTabId && msg.sessionId===activeSessionId && sessionActive) {
       clearNavTimer();
+      reloadPendingUrl='';
       activeTabUrl = msg.url || activeTabUrl;
       attempted.clear();
       outcomes.clear();
@@ -2513,6 +2696,11 @@ export function mountScanner(
 
   chrome.tabs.onUpdated.addListener((id, change, tab) => {
     if(id!==activeTabId||!sessionActive)return;
+    if(change.url&&!change.status&&urlOrigin(change.url)===urlOrigin(activeTabUrl)){
+      activeTabUrl=change.url;
+      // pushState and replaceState need not produce a DOM mutation or popstate.
+      void rescanActiveTab();
+    }
     if(change.status==='loading'&&phase!=='navigating'&&phase!=='submitting'){
       reloadPendingUrl=activeTabUrl;
       phase='navigating';
@@ -2520,8 +2708,10 @@ export function mountScanner(
     }
     if(change.status==='complete'&&reloadPendingUrl){
       const prior=reloadPendingUrl;reloadPendingUrl='';
-      if(tab.url===prior)void startScan({keepPhase:'active',isStepTransition:true});
-      else{void stopScan(true,'stopped');onStatus('New page loaded — click Scan again to continue.');}
+      if(tab.url===prior||(tab.url&&visitedUrls.has(tab.url)&&urlOrigin(tab.url)===urlOrigin(prior)))void startScan({keepPhase:'active',isStepTransition:true});
+      else setTimeout(()=>{
+        if(phase==='navigating'&&activeTabUrl===prior){void stopScan(true,'stopped');onStatus('New page loaded — click Scan again to continue.');}
+      },500);
     }
   });
   chrome.tabs.onRemoved.addListener(id => {
@@ -2532,15 +2722,23 @@ export function mountScanner(
     }
   });
   chrome.storage.onChanged.addListener((changes, area) => {
+    if(area==='session'&&changes.applypilotActivation){
+      const target=changes.applypilotActivation.newValue as {tabId:number}|undefined;
+      if(target?.tabId!==undefined&&target.tabId!==activeTabId){
+        ctx.targetTabId=target.tabId;
+        void startScan();
+      }
+    }
+    if(area==='session'&&changes.applypilotAiSession){aiSuggestions.clear();clearAiCache();void refreshConfig();}
     if (area !== 'local') return;
     if (changes.applypilotSettings) {
       void loadSettings().then(s => {
         settings = s;
-        if(!s.aiEnabled){aiSuggestions.clear();clearAiCache();}
-        render();
+        if(!s.aiEnabled||!s.pageAiConsent){aiSuggestions.clear();clearAiCache();}
+        void refreshConfig();
       });
     }
-    if(changes.applypilotAiVault){aiSuggestions.clear();clearAiCache();render();}
+    if(changes.applypilotAiVault){aiSuggestions.clear();clearAiCache();void refreshConfig();}
     if ((changes.candidate || changes.approvedAnswers) && sessionActive) {
       aiSuggestions.clear();
       void Promise.all([load(), approvedAnswers()]).then(([s, a]) => {
@@ -2549,6 +2747,7 @@ export function mountScanner(
         if (isBusy()) return;
         rebuildPlan();
         render();
+        scheduleAutoFill();
       });
     }
   });

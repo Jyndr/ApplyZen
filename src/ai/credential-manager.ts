@@ -15,6 +15,7 @@ export async function sealKey(key:string,secret:string){
  return {salt:b64(salt),iv:b64(iv),ciphertext:b64(cipher)};
 }
 export async function openKey(encrypted:StoredAiConfig['encryptedKey'],secret:string){
+ if(typeof secret!=='string'||secret.length<12)throw Error('Enter the unlock secret you chose when saving this key (at least 12 characters).');
  try{return decoder.decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:unb64(encrypted.iv)},await derived(secret,unb64(encrypted.salt)),unb64(encrypted.ciphertext)));}
  catch{throw Error('Unlock secret is incorrect or the credential is damaged.');}
 }

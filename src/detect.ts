@@ -2,7 +2,7 @@ import { classifyField, summarizeScan, type FormScanResult, type RawFieldDescrip
 import type { FillPayloadItem, FillResultItem } from './match';
 import { detectPortal, extractJobContext, type PortalId } from './portals';
 import {
-  applyWidgetFill,
+  applyWidgetFill, ariaOptionText,
   discoverWidgets,
   hasVisibleUploadWrapper,
   isInternalWidgetControl,
@@ -150,9 +150,12 @@ function fileRestriction(target:Element,file:File):string|undefined{
   if(allowed.length && !allowed.some(rule=>rule===file.type.toLowerCase() || rule==='application/*'&&file.type.startsWith('application/') || rule.endsWith('/*')&&file.type.startsWith(rule.slice(0,-1)) || rule.startsWith('.')&&file.name.toLowerCase().endsWith(rule)))return `This upload accepts ${accept}. Select a compatible file.`;
   const host=target.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset, form');
   const explicit=Number(target.getAttribute('data-max-size')||target.getAttribute('data-max-file-size'));
-  const text=(host?.textContent||'').slice(0,500);
-  const match=text.match(/(?:max(?:imum)?(?: file)? size|up to|limit(?: of)?)\s*:?[\s]*(\d+(?:\.\d+)?)\s*(mb|gb|kb)\b/i);
-  const limit=explicit>0?explicit:match?Number(match[1])*({kb:1024,mb:1024**2,gb:1024**3}[match[2].toLowerCase() as 'kb'|'mb'|'gb']):0;
+  const text=(target.closest('label')?.textContent||host?.textContent||'').slice(0,500);
+  if(/\bpdf\b/i.test(text)&&!/\b(?:docx?|txt|text)\b/i.test(text)&&!file.name.toLowerCase().endsWith('.pdf'))return 'This upload requires a PDF.';
+  const match=text.match(/(?:max(?:imum)?(?: file)?(?: size)?|up to|limit(?: of)?)\s*:?[\s]*(\d+(?:\.\d+)?)\s*(mb|gb|kb)\b/i);
+  const suffix=text.match(/(\d+(?:\.\d+)?)\s*(mb|gb|kb)\s*(?:max(?:imum)?|limit)\b/i);
+  const size=match||suffix;
+  const limit=explicit>0?explicit:size?Number(size[1])*({kb:1024,mb:1024**2,gb:1024**3}[size[2].toLowerCase() as 'kb'|'mb'|'gb']):0;
   if(limit&&file.size>limit)return `The selected file exceeds this upload's size limit.`;
 }
 
@@ -173,6 +176,7 @@ async function attachDropzone(zone:Element,item:FillPayloadItem,host:Element|nul
 
 async function attachNativeFile(input:HTMLInputElement,item:FillPayloadItem):Promise<{ok:boolean;reason?:string}>{
   if(!item.file)return {ok:false,reason:'No saved original document is available.'};
+  if(input.disabled||input.matches('[aria-disabled="true"]'))return {ok:false,reason:'The website disabled this file picker.'};
   if(input.files?.length)return {ok:false,reason:'An attachment is already present.'};
   const bytes=decodeBase64(item.file.base64);
   const file=new File([bytes],item.file.name,{type:item.file.mimeType||'application/octet-stream'});
@@ -183,7 +187,7 @@ async function attachNativeFile(input:HTMLInputElement,item:FillPayloadItem):Pro
   await new Promise(resolve=>setTimeout(resolve,500));
   const pending=!!host?.querySelector('[role="progressbar"], [aria-busy="true"], .uploading, [class*="upload-progress"], [class*="upload-working"]');
   const rejected=!!host?.querySelector('[role="alert"], .upload-error, [class*="upload-fail"], [class*="upload-error"]');
-  const accepted=input.isConnected && input.files?.[0]?.name===file.name && input.files[0].size===file.size && !pending && !rejected;
+  const accepted=input.isConnected && input.validity.valid && input.getAttribute("aria-invalid")!=="true" && input.files?.[0]?.name===file.name && input.files[0].size===file.size && !pending && !rejected;
   return {ok:!!accepted,reason:accepted?'Document attached to the page. Review upload status before submitting.':pending?'Upload is still in progress. Wait and rescan.':'The page did not confirm this attachment. Upload manually.'};
 }
 
@@ -500,6 +504,9 @@ export async function applyFill(
     if (live.status === 'ignored') { results.push({ key: item.key, ok: false, reason: 'Excluded sensitive field' }); continue; }
     if (live.canonical === 'consent') { results.push({ key: item.key, ok: false, reason: 'Review and accept directly on the website' }); continue; }
     const isCheckboxGroup = first instanceof HTMLInputElement && first.type === 'checkbox' && els.filter(e => e instanceof HTMLInputElement && e.type === 'checkbox').length > 1;
+    if(!item.allowOverwrite&&adapter==='aria-checkbox-group'&&els.some(el=>el.getAttribute('aria-checked')==='true')){
+      results.push({key:item.key,ok:false,reason:'Selections already present'});continue;
+    }
     if (!item.allowOverwrite && !isCheckboxGroup && hasExistingValue(first) && !(adapter === 'select2' && first instanceof HTMLSelectElement && first.multiple)) { results.push({ key: item.key, ok: false, reason: 'Already filled' }); continue; }
     // Defense-in-depth: never fill password or hidden inputs, and never overwrite existing values.
     if (first instanceof HTMLInputElement && (first.type === 'password' || first.type === 'hidden')) {
@@ -680,7 +687,12 @@ export async function applyFill(
     let accepted=targetMatched;
     let valueApplied=targetMatched;
     let constraintsSatisfied=true;
-    if(adapter){const has=hasExistingValue(el!);valueApplied=has;accepted&&=has;}
+    if(adapter==='aria-radiogroup'||adapter==='aria-checkbox-group'){
+      const selected=els?.filter(e=>e.getAttribute('aria-checked')==='true').map(ariaOptionText)||[];
+      const wanted=adapter==='aria-radiogroup'?[item.matchedOption||item.value]:item.value.split(/[,;\n]+/).map(x=>x.trim());
+      valueApplied=selected.length===wanted.length&&wanted.every(v=>selected.includes(v));
+      accepted&&=valueApplied;
+    }else if(adapter){const has=hasExistingValue(el!);valueApplied=has;accepted&&=has;}
     else if(el instanceof HTMLInputElement){
       if(el.type==='checkbox'){
         const boxes=els?.filter((e):e is HTMLInputElement=>e instanceof HTMLInputElement&&e.type==='checkbox')||[el];

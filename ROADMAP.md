@@ -1,5 +1,12 @@
 # Roadmap
 
+## Workflow stabilization
+
+- [x] Consolidated verification, grouped choices, session restoration, trusted session credentials and explicit AI sharing consent.
+- [x] Selected AI review, upload fallback, responsive navigation and native and ARIA internship fixtures.
+- [ ] Authorized live model and real employer form qualification. See STABILIZATION.md for current checks.
+
+
 ## Phase 5 — user-selected BYOK provider migration, authorized 2026-12-23
 
 - [x] Gemini, OpenAI and OpenRouter adapters behind one background-worker provider interface; explicit user selection, one active model and no automatic failover.

@@ -134,3 +134,30 @@ it.each([5,10])('sends %i unresolved questions in one generation request and ded
   expect((await requestAiBatch(requests)).calls).toBe(0);
  }finally{Object.defineProperty(globalThis,'chrome',{configurable:true,value:originalChrome});}
 });
+
+it('keeps sensitive instructions, failed interactions and oversized option sets out of the page batch',()=>{
+ const state=emptyState();
+ expect(prepareAiRequest({...question(),instructions:'Include your passport'},item(),state,app,{}).request).toBeUndefined();
+ expect(prepareAiRequest(question(),{...item(),status:'failed'},state,app,{}).request).toBeUndefined();
+ expect(prepareAiRequest({...question(),options:Array.from({length:31},(_,i)=>String(i))},item(),state,app,{}).request).toBeUndefined();
+});
+
+it('permits general reading suggestions without letting them invent links, citations or candidate claims',()=>{
+ const state=emptyState();
+ const prepared=prepareAiRequest(question('Recommend a research paper'),item(),state,app,{}).request!;
+ expect(prepared.question.general).toBe(true);
+ const proposed=(text:string)=>validateAiResult(result({proposedAnswer:text,supportingEvidenceIds:[]}),prepared);
+ expect(proposed('Attention Is All You Need explains transformer models.').clarificationRequired).toBe(false);
+ for(const text of ['I wrote Attention Is All You Need.','Attention Is All You Need [1]','Try https://invented.example.test/paper','Smith et al. published a study.'])expect(()=>proposed(text)).toThrow();
+});
+
+it('refuses unsupported ranking and project URLs even when some evidence words overlap',()=>{
+ const req=request();
+ expect(()=>validateAiResult(result({proposedAnswer:'I built a distributed cache. https://invented.example.test/'}),req)).toThrow(/link/);
+ expect(()=>validateAiResult(result({proposedAnswer:'Top 10%'}),{...req,question:{...req.question,text:'Your cohort ranking',options:['Top 10%']},evidence:[{id:'projects.0',text:'Top 10% faster cache'}]})).toThrow(/ranking/i);
+});
+
+it('compares stored page requests independently of object property order',()=>{
+ const r=request();
+ expect(aiCacheKey(r)).toBe(aiCacheKey({...Object.fromEntries(Object.entries(r).reverse()),question:{...r.question}} as AiRequest));
+});

@@ -14,8 +14,9 @@ export function knowledgeEntries(state:State):KnowledgeEntry[]{
  const k=state.knowledge;
  if(k)for(const [section,value] of Object.entries(k)){
   if(section==='provenance')continue;
-  if(Array.isArray(value))value.forEach((entry,i)=>add(section+'.'+i,entry,k.provenance[section+'.'+i]||k.provenance[section]));
-  else add(section,value,k.provenance[section]);
+  const reviewed=(path:string)=>!Object.entries(k.provenance).some(([key,e])=>(key===section||key.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e.origin));
+  if(Array.isArray(value))value.forEach((entry,i)=>add(section+'.'+i,entry,k.provenance[section+'.'+i]||k.provenance[section],reviewed(section+'.'+i)));
+  else add(section,value,k.provenance[section],reviewed(section));
  }
  for(const project of state.projects)for(const [section,value] of Object.entries(project.report)){
   const before=entries.length;

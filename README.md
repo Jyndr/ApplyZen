@@ -4,11 +4,21 @@ ApplyPilot is a local-first Chrome MV3 candidate knowledge workspace with determ
 
 ## Optional AI configuration
 
-The extension works without AI. In **Profile → Settings & advanced**, select **Google Gemini**, **OpenAI**, or **OpenRouter**, enter that provider's API key, and choose **Validate connection & load models**. Select a listed model, enter an unlock secret of at least 12 characters, and save. Saving runs a small structured-output test with the chosen model. Only one provider and model are active; there is no automatic key detection or failover. The key is encrypted with the unlock secret in extension-local storage and decrypted only in the background worker. You must unlock again after that worker restarts. Forgetting the secret requires replacing the credential. Extension storage is not inherently encrypted, and encryption does not protect against a compromised browser or operating system. **Remove credentials** deletes the saved ciphertext and clears the worker's unlocked key; disk-level secure erasure is not guaranteed.
+The extension works without AI. Open **Settings**, select Gemini, OpenAI or OpenRouter, enter the provider API key, then choose **Test connection & load models**. Pick a listed model and save. Saving runs a small structured-output probe, which may incur a charge.
 
-Enable **Optional AI suggestions** only after deciding to share the limited question context with your chosen provider. On an unresolved eligible question, choose **Ask AI for suggestion**; two eligible questions can be requested together. Each request sends the question, at most five relevant approved evidence entries, and job context only when needed. Resume interpretation sends up to 10,000 characters of extracted resume text. Generated answers require **Review & fill suggestion** for each question. Unreviewed resume claims, passwords, legal consent, sensitive and personal factual questions are excluded. The worker applies bounded retries and local quotas. If AI is locked, disabled or unavailable, deterministic and manual assistance continue. **Ask AI to interpret this resume** adds cited, unreviewed draft facts; edit each fact before treating it as approved.
+- **This browser session** keeps the key in memory in trusted extension session storage. Restarting the worker preserves it. Closing the browser or reloading the extension clears it. This leaves any earlier encrypted credential intact.
+- **Future sessions, encrypted** saves a local encrypted copy. Choose a separate unlock secret of at least 12 characters. Unlock once in a new browser session. If you forget the secret, explicitly replace the encrypted key.
+- While unlocked, trusted extension contexts can read the key. Content scripts and websites cannot. Encryption does not protect against a compromised browser or operating system. **Remove API key** removes both the session key and encrypted copy.
 
-Profile Save now preserves `resume-extracted` provenance. Edit a specific extracted fact to review that fact; a generic save does not approve every extraction. AI suggestions do not become approved memory until the existing post-submission learning review.
+Enable **Optional AI suggestions** and opt into **Automatically send unresolved questions** for automatic page assistance. Existing users must also opt in. Only eligible questions, descriptions, choices, limits, relevant job context, up to five selected evidence entries per question and relevant approved answers go to the provider. AI resume interpretation is separate and only sends extracted text on request. Provider quotas apply. Check any general recommendation independently.
+
+## Application workflow
+
+1. Open **Candidate Profile**. Correct imported details and choose **Confirm displayed facts and save**. A generic save keeps unchanged imports unverified. Pending imports also appear as a review shortcut in the assistant.
+2. Activate ApplyPilot on the application tab. Automatic filling uses saved, reviewed facts and approved answers in supported empty controls. Check completed fields and any file attachment on the website.
+3. Edit or reject suggestions. Approve individually or tick the ones to use and choose **Approve selected & fill**. Missing evidence needs your own answer. **Developer mode** in Settings exposes request, exclusion and page diagnostics.
+4. Click Next or Back yourself. Keep the panel open for live processing. The assistant restores the active session when reopened on the same step. Use **Stop** to end it. Complete sensitive fields and submit yourself.
+5. Check **Application History** for recorded steps. Only explicit submission confirmation starts the answer-learning review.
 
 `server/ai.mjs` and `.env.example` remain as an earlier developer-only prototype. The extension no longer calls that localhost service. Do not use `VITE_*` variables for API keys or commit keys, browser profiles, exports, or candidate documents.
 
@@ -24,7 +34,7 @@ No environment variables or credentials are required for local deterministic use
 
 Enter basic information and save. Import a PDF, DOCX or UTF-8 TXT file, review warnings, correct extracted text and approve. A deterministic parser prepopulates a structured draft for review. Conflicting existing basic values are preserved. Add project details through repeatable onboarding fields, use the detailed JSON template, or generate a prompt to manually use in a chatbot and paste its report. Report validation checks structure, not truth. Review every claim and supporting path before approval.
 
-Export downloads JSON. Deletion clears extension data, not previously exported files. Chrome local storage is not application-level encrypted. Original resume files from new imports are retained locally in IndexedDB after approval and can be downloaded. Website upload remains out of scope. Older imports can recover their original file by importing the same resume again. Profile JSON export excludes binaries; download originals separately.
+Export downloads JSON. Deletion clears extension data, not previously exported files. Chrome local storage is not application-level encrypted. Original resume files from new imports are retained locally in IndexedDB after approval and can be downloaded. For a recognized resume input, the assistant prefers the latest compatible saved original. Local file selection cannot prove remote upload completion. Protected uploaders offer a download for manual selection. Older imports can recover their original file by importing the same resume again. Profile JSON export excludes binaries; download originals separately.
 
 ## Engineering choices
 
@@ -34,7 +44,7 @@ See ARCHITECTURE.md, ROADMAP.md and TESTING.md for boundaries and limitations. P
 
 ## Structured onboarding update
 
-Onboarding starts with resume upload or Continue without resume, then shows a single editable profile. Saving advances to optional job preferences, followed by optional additional knowledge. Saved profiles remain editable through the Profile step. Skills use searchable removable chips, a local categorized vocabulary, aliases and custom values. Location suggestions use a bundled geographic database and accept manual values; no search text leaves the extension. Education, employment, projects and achievements support multiple editable entries. Job preferences include role/employment/work-mode chips, availability, compensation, writing style and custom options.
+Onboarding starts with resume upload or Continue without resume, then shows a single editable profile. Preferences and additional knowledge are optional sections under Candidate Profile. Saved profiles remain editable through the Profile step. Skills use searchable removable chips, a local categorized vocabulary, aliases and custom values. Location suggestions use a bundled geographic database and accept manual values; no search text leaves the extension. Education, employment, projects and achievements support multiple editable entries. Job preferences include role/employment/work-mode chips, availability, compensation, writing style and custom options.
 
 Resume import now creates a structured draft. Review and edit it, then approve the details together. Saved conflicting basic values are preserved and listed; distinct list entries are appended, so review possible near-duplicates. Original extracted text and normalized text remain separate. Recognition uses conservative section patterns, a skill dictionary, geometric PDF ordering and nearby link evidence. It cannot reliably understand every resume: ambiguous dates remain in source descriptions rather than being converted to invented dates. No personal contributions are inferred.
 
@@ -42,21 +52,10 @@ Existing version-1 profiles migrate on load: basic fields and skills populate th
 
 Geographic data attribution, upstream notices and redistribution details: THIRD_PARTY.md. `npm run locations` reproducibly generates the local index, and runs automatically before production builds. Reload the extension in chrome://extensions after rebuilding.
 
-## Two-step onboarding
+## Application compatibility
 
-New users now upload a resume (or skip), review only contact details plus a compact extraction summary, and choose **Finish onboarding**. Missing location is optional. Detailed extracted claims are saved as **resume-extracted**, not silently approved. The dashboard provides collapsed editable sections with counts; open a section and save it when ready. Preferences, resumes and detailed knowledge remain available from navigation. Per-field repetitive status labels have been removed; extraction diagnostics remain under an advanced disclosure.
+Reload ApplyPilot in chrome://extensions after rebuilding, then refresh the application tab. Use **Application Assistant** for progress, review and manual fallback. Website edits appear after a short delay. Custom controls and unmatched dropdown choices may require action on the website. No data reset is necessary. See STABILIZATION.md for current evidence and AUDIT.md for historical findings.
 
-The latest flow supersedes the earlier multi-step onboarding described above. See EXTRACTION_EVALUATION.md for parser changes, limitations, the proposed one-request AI comparison, and the future progressive-collection contract.
-
-## Autofill reliability audit (2026-12-22)
-
-See AUDIT.md for root causes, corrected data flow and remaining unsupported controls. Reload ApplyPilot in chrome://extensions after `npm run build`, then reload the job page so the new content script is installed. Open **This page**, inspect the proposed values and click **Autofill**. Approved saved profile updates now refresh the panel without reopening it. Review extracted sections before reusing their claims. Custom controls, ambiguous questions and unmatched dropdown choices retain manual/copy fallback. Never submit until you personally review the application.
-
-A native upload field can receive a saved original resume after explicit Autofill; this does not verify the server uploaded it. Earlier text calling all website uploads out of scope is historical. Real ATS compatibility remains unverified. No user data reset is required for these fixes.
-
-## Interactive application workspace
-
-On **This page**, native application fields now have answer controls. Website edits appear after a short debounce. Use **Save for future applications** to remember a completed website answer, or **Save & Autofill** to save and attempt a panel answer. A conflicting saved value prompts before replacement. Failed fills retain the saved answer for Copy/manual use. Existing website values remain protected. Custom question reuse is limited to the exact question and application origin/path/query; inspect each suggestion before applying it.
 # Progressive learning (in development)
 
 Start a scan on an application page to activate temporary observation. After ApplyPilot detects an explicit submission confirmation, review each new answer, edit it, choose its reuse scope and approve or skip it. Approved answers are kept in the existing local answer memory; unapproved observations are cleared when the scan ends. A public resume link can be reused for equivalent resume/CV link questions. The extension uses one light cream-and-black interface. Cross-document submission performed directly on a website, broad ATS compatibility and the complete 500-case benchmark are still being qualified; see `TESTING.md` and `CURATED_TESTING.md`.

@@ -181,12 +181,38 @@ main.is-onboarding #open-full-view {
 }
 
 .workspace-nav {
-  flex-wrap: nowrap;
-  overflow-x: auto;
-  padding-bottom: 4px;
-  scrollbar-width: thin;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  gap: 6px;
 }
-.workspace-nav button { flex: 0 0 auto; white-space: nowrap; }
+.workspace-nav button {
+  display:flex;
+  gap:6px;
+  justify-content:center;
+  align-items:center;
+  border-radius:10px;
+  min-height:36px;
+  padding:6px;
+  white-space:normal;
+}
+#nav-assistant { grid-column:1/-1; }
+.workspace-nav button[aria-current="page"] { background:#24231f; color:#fffdf6; }
+@media(min-width:780px){
+  .workspace-nav {grid-template-columns:repeat(5,1fr)}
+  #nav-assistant {grid-column:auto}
+}
+.import-review, #ai-page-status {
+  padding:12px;
+  border-radius:10px;
+  border:1px solid var(--border);
+  background:var(--surface-tint);
+  overflow-wrap:anywhere;
+  font-size:13px;
+}
+.import-review p {margin:6px 0}
+#review-imports {margin-bottom:12px;width:100%}
+.ai-review-item, .ai-review-section, .ux-diag-grid dd {min-width:0; overflow-wrap:anywhere}
+.ai-review-item textarea {min-height:92px}
 .ai-review-section { display: grid; gap: 10px; margin: 12px 0; }
 .ai-review-section h2 { margin: 0; font-size: 15px; }
 .ai-review-item { display: grid; gap: 8px; padding: 12px; }

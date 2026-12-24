@@ -22,7 +22,7 @@ import {
   type UniversalQuestion
 } from './universal-schema';
 import {
-  discoverWidgets,
+  discoverWidgets, ariaOptionText, optionLabel,
   hasVisibleUploadWrapper,
   isInternalWidgetControl,
   resolveWrapperLabel,
@@ -112,7 +112,7 @@ function isUsableLabel(text: string): boolean {
   const cleaned = stripTrailingMarkers(text);
   if (!cleaned || cleaned.length < 2 || cleaned.length > 220) return false;
   if (NON_LABEL_UI_RE.test(cleaned)) return false;
-  if (isGeneratedIdLabel(cleaned)) return false;
+  if (/^__.*__$/.test(cleaned)||isGeneratedIdLabel(cleaned)) return false;
   if (/^\d+$/.test(cleaned)) return false;
   return true;
 }
@@ -432,7 +432,7 @@ function choiceBoundary(el:HTMLInputElement,kind:'radio'|'checkbox'):Element|nul
   return null;
 }
 
-function auxiliaryChoiceOwner(el:Element):HTMLInputElement|null{
+function auxiliaryChoiceOwner(el:Element):Element|null{
   if(!(el instanceof HTMLInputElement||el instanceof HTMLTextAreaElement))return null;
   if(el instanceof HTMLInputElement&&!['text','search'].includes(el.type))return null;
   const wrapping=el.closest('label');
@@ -441,21 +441,21 @@ function auxiliaryChoiceOwner(el:Element):HTMLInputElement|null{
   const ids=[el.id,el.parentElement?.id,el.parentElement?.parentElement?.id].filter(Boolean);
   if(ids.length){
     const root=el.getRootNode();
-    const controls=(root instanceof ShadowRoot?root:el.ownerDocument).querySelectorAll<HTMLInputElement>('input[type="radio"][aria-controls], input[type="checkbox"][aria-controls]');
+    const controls=(root instanceof ShadowRoot?root:el.ownerDocument).querySelectorAll<HTMLInputElement>('input[type="radio"][aria-controls], input[type="checkbox"][aria-controls], [role="radio"][aria-controls], [role="checkbox"][aria-controls]');
     for(const choice of controls)if(choice.getAttribute('aria-controls')?.split(/\s+/).some(ref=>ids.includes(ref)||rootLookupById(choice,el.ownerDocument,ref)?.contains(el)))return choice;
   }
-  // Some forms place the "Other" detail input beside its choice label inside
-  // one option wrapper, without an explicit ARIA relationship. Require both a
-  // single choice and a detail-like prompt; a neighbouring follow-up stays separate.
-  const option=el.parentElement;
-  if(option&&option.tagName!=='FORM'&&!option.matches('[role="listitem"], [data-question-id], .question-card, .form-field')&&
-    !option.querySelector('h1, h2, h3, h4, h5, h6, [role="heading"], legend')&&
-    option.querySelectorAll('input[type="radio"], input[type="checkbox"]').length===1&&
-    option.querySelectorAll('input:not([type="radio"]):not([type="checkbox"]):not([type="hidden"]), textarea').length===1){
-    const choice=option.querySelector<HTMLInputElement>('input[type="radio"], input[type="checkbox"]')!;
-    const choiceText=cleanText(choice.labels?.[0]?.textContent||choice.getAttribute('aria-label')||choice.value,80);
-    const detailText=cleanText(el.getAttribute('aria-label')||el.getAttribute('placeholder'),80);
-    if(/^(?:other|other option|something else|not listed)(?:\s*\(.*\))?$/i.test(choiceText)&&/\b(?:other|specify|describe)\b/i.test(detailText))return choice;
+  const detail=cleanText(el.getAttribute('aria-label')||el.getAttribute('placeholder')||el.labels?.[0]?.textContent);
+  if(detail&&!/\b(other|specify|describe)\b/i.test(detail))return null;
+  for(let box=el.parentElement;box&&!box.matches('body,form,main');box=box.parentElement){
+    const choices=Array.from(box.querySelectorAll('input[type="radio"],input[type="checkbox"],[role="radio"],[role="checkbox"]'));
+    if(!choices.length)continue;
+    const others=choices.filter(c=>{
+      const name=c instanceof HTMLInputElement?optionLabel(c.labels?.[0]?.textContent,c.getAttribute('aria-label'),c.value):ariaOptionText(c);
+      return /^(?:other|other option|something else|not listed)(?:\s*\(.*\))?[:\s]*$/i.test(name);
+    });
+    if(others.length===1&&box.querySelectorAll('input:not([type]),input[type="text"],textarea').length===1&&
+      !questionHeadings(box).some(h=>!!(others[0].compareDocumentPosition(h)&Node.DOCUMENT_POSITION_FOLLOWING)&&!!(h.compareDocumentPosition(el)&Node.DOCUMENT_POSITION_FOLLOWING)))return others[0];
+    break;
   }
   return null;
 }
@@ -849,6 +849,10 @@ function extractLimits(el: Element, text: string): QuestionLimits {
     if (n !== undefined) limits.minSelect = n;
   }
   const exactMatch = text.match(new RegExp(`\\b(?:choose|select|pick)\\s+exactly\\s+${numPat}\\b`, 'i'));
+  if(!maxMatch&&!exactMatch){
+    const top=text.match(/\btop[ -]+(\d+|one|two|three|four|five)\b/i);
+    if(top)limits.exactSelect=parseCountToken(top[1]);
+  }
   if (exactMatch) {
     const n = parseCountToken(exactMatch[1]);
     if (n !== undefined) limits.exactSelect = n;
@@ -916,7 +920,7 @@ function answerStateForControl(el: Element, targets: Element[], adapter?: Widget
   state: 'empty' | 'has-value' | 'unknown';
   currentValue?: string;
 } {
-  if(el.getAttribute('role')==='button' && /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(cleanText(el.textContent||el.getAttribute('aria-label')))){
+  if((el instanceof HTMLButtonElement||el.getAttribute('role')==='button') && /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(cleanText(el.textContent||el.getAttribute('aria-label')))){
     const host=el.closest('[role="listitem"], [data-question-id], .question-card, .form-field');
     const receipt=host?.querySelector('[data-uploaded-file], .uploaded-file, [class*="upload-success"]');
     if(receipt)return {state:'has-value',currentValue:cleanText(receipt.textContent,120)||'File attached'};
@@ -966,17 +970,17 @@ function answerStateForControl(el: Element, targets: Element[], adapter?: Widget
       return vals.length ? { state: 'has-value', currentValue: vals.join(', ') } : { state: 'empty' };
     }
     const opt = el.selectedOptions[0];
-    const txt = cleanText(opt?.textContent || opt?.value);
+    const txt = optionLabel(opt?.textContent,opt?.value);
     const ok = !!opt && opt.value.trim().length > 0 && !opt.disabled && !PLACEHOLDER_OPTION_RE.test(txt);
     return ok ? { state: 'has-value', currentValue: txt } : { state: 'empty' };
   }
   if (adapter === 'aria-radiogroup') {
     const c = targets.find(r => r.getAttribute('aria-checked') === 'true');
-    return c ? { state: 'has-value', currentValue: cleanText(c.getAttribute('aria-label') || c.textContent) } : { state: 'empty' };
+    return c ? { state: 'has-value', currentValue: ariaOptionText(c) } : { state: 'empty' };
   }
   if (adapter === 'aria-checkbox' || adapter === 'aria-checkbox-group') {
     const c = targets.filter(r => r.getAttribute('aria-checked') === 'true');
-    return c.length ? { state: 'has-value', currentValue: c.map(x => cleanText(x.getAttribute('aria-label') || x.textContent)).join(', ') } : { state: 'empty' };
+    return c.length ? { state: 'has-value', currentValue: c.map(ariaOptionText).join(', ') } : { state: 'empty' };
   }
   if (adapter === 'zoho-dropdown') {
     const txt = cleanText(el.querySelector('lyte-drop-button')?.textContent);
@@ -1116,7 +1120,7 @@ function extractTextFallbackCandidates(
 
   for (const node of nodes) {
     if (candidates.length >= 25) break;
-    if (node.closest('nav, footer, script, style, noscript, [data-applypilot-indicator], [role="option"], [role="menu"]')) continue;
+    if (node.closest('nav, footer, script, style, noscript, [data-applypilot-indicator], [role="option"], [role="radio"], [role="checkbox"], [role="menu"]')) continue;
     if (node.querySelector('input, textarea, select, [role="radiogroup"], [role="listbox"], button, a')) continue;
     if (node.children.length > 2) continue;
     if (!isRenderedVisible(node, win)) continue;
@@ -1308,6 +1312,11 @@ export function extractUniversalDocument(
     limitations.push(`Matrix extraction skipped: ${e instanceof Error ? e.message : String(e)}`);
   }
 
+  const auxiliaryOwners=new Map<HTMLInputElement|HTMLTextAreaElement,Element>();
+  for(const candidate of qAll(roots,'input:not([type]), input[type="text"], input[type="search"], textarea')){
+    const owner=auxiliaryChoiceOwner(candidate);
+    if(owner&&(candidate instanceof HTMLInputElement||candidate instanceof HTMLTextAreaElement)&&!isSensitiveControl(candidate))auxiliaryOwners.set(candidate,owner);
+  }
   // --- Strategy D: Widget & ARIA Groups (domain-independent!) ---
   try {
     const widgetDiscovery = discoverWidgets(
@@ -1338,6 +1347,10 @@ export function extractUniversalDocument(
       const seed: LabelCandidate[] = w.label && isUsableLabel(w.label)
         ? [{ text: w.label, strategy: w.labelSource === 'aria-labelledby' || w.labelSource === 'aria-label' ? 'explicit-association' : 'structural-association', evidence: `widget ${w.labelSource}`, source: w.labelSource, score: 85 }]
         : [];
+      const grouped=w.adapter==='aria-radiogroup'||w.adapter==='aria-checkbox-group';
+      const card=w.element.closest('[role="listitem"],fieldset,[data-question-id]')||w.element;
+      const heading=grouped?questionHeadingIn(card,w.targets[0]):null;
+      if(heading)seed.unshift({text:readCleanHeadingOrLabel(heading),strategy:'grouped-extraction',source:'wrapping-label',score:115,evidence:'Shared choice heading'});
       const cons = consolidateLabels([...seed, ...exp.candidates, ...str.candidates, ...sp]);
       if (cons.text && SENSITIVE_NAME_RE.test(cons.text)) {
         sensitiveControlsExcluded++;
@@ -1346,11 +1359,17 @@ export function extractUniversalDocument(
       customControlsDiscovered++;
       duplicatesMerged += cons.duplicatesMerged;
 
-      const options = (w.options || []).filter(o => !PLACEHOLDER_OPTION_RE.test(o)).slice(0, MAX_OPTIONS);
+      const options = (w.options || []).map(o=>optionLabel(o)).filter(o => o&&!PLACEHOLDER_OPTION_RE.test(o)).slice(0, MAX_OPTIONS);
       const qType = inferQuestionType(w.tag, w.type, w.role, options, w.adapter, false);
-      const instructions = exp.instructions || str.instructions;
-      const req = detectRequired(w.element, w.element.closest('[role="listitem"], .crc-form-row, fieldset'), cons.rawText || w.label, instructions);
+      const instructions = exp.instructions || (grouped&&extractGroupInstructions(card,w.targets)) || str.instructions;
+      const limits=extractLimits(w.element,cons.text+' '+instructions);
+      const req = w.required||card.getAttribute('aria-required')==='true'?'required':detectRequired(w.element, card, cons.rawText || w.label, instructions);
       const ans = answerStateForControl(w.element, w.targets, w.adapter);
+      const details=[...auxiliaryOwners].filter(([,owner])=>w.targets.includes(owner));
+      for(const [aux,owner] of details)if(owner.getAttribute('aria-checked')==='true'){
+        if(aux.value.trim())ans.currentValue+=' — '+aux.value.trim();
+        else ans.state='empty';
+      }
       const repeat = detectRepeatInfo(w.element, doc);
       const key = stableKey(w.element);
 
@@ -1367,7 +1386,7 @@ export function extractUniversalDocument(
         placeholder: '',
         required: req === 'required',
         multiple: w.multiple,
-        options,
+        limits, instructions, options,
         currentValue: ans.currentValue,
         existingValue: ans.state === 'has-value',
         isCustomWidget: !!w.isCustomWidget,
@@ -1392,7 +1411,8 @@ export function extractUniversalDocument(
           instructions,
           sectionContext: extractSectionContext(w.element),
           validation: {},
-          limits: extractLimits(w.element, `${cons.text} ${instructions}`),
+          limits,
+          subFields:details.length?details.map(([aux])=>({label:optionLabel(aux.getAttribute('aria-label'),aux.placeholder)||'Other response',questionType:'text',controlKey:stableKey(aux),required:aux.required?'required':'optional',currentValue:aux.value||undefined})):undefined,
           hasControl: true,
           controlTag: w.tag,
           controlType: w.type,
@@ -1494,16 +1514,11 @@ export function extractUniversalDocument(
     'input, textarea, select, [role="combobox"], [role="listbox"], [role="textbox"], [role="spinbutton"], [contenteditable="true"], [contenteditable=""]';
   const radioGroups = new Map<string, { inputs: HTMLInputElement[]; container:Element|null; formIndex: number }>();
   const checkboxGroups = new Map<string, { inputs: HTMLInputElement[]; container: Element; formIndex: number }>();
-  const auxiliaryOwners=new Map<Element,HTMLInputElement>();
-  for(const candidate of qAll(roots,'input[type="text"], input[type="search"], textarea')){
-    const owner=auxiliaryChoiceOwner(candidate);
-    if(owner)auxiliaryOwners.set(candidate,owner);
-  }
 
   try {
     for (const el of qAll(roots, controlSelector)) {
       if (claimed.has(el)) continue;
-      if(auxiliaryOwners.has(el))continue;
+      if(auxiliaryOwners.has(el as HTMLInputElement))continue;
       if (isExcludedUiControl(el)) continue;
       if (isSensitiveControl(el)) {
         sensitiveControlsExcluded++;
@@ -1569,7 +1584,7 @@ export function extractUniversalDocument(
         if (fs && fs.querySelectorAll('input[type="checkbox"]').length >= 2) {
           const otherControls = Array.from(
             fs.querySelectorAll('input:not([type="checkbox"]):not([type="hidden"]), textarea, select')
-          ).filter(c => !auxiliaryOwners.has(c));
+          ).filter(c => !auxiliaryOwners.has(c as HTMLInputElement));
           if (otherControls.length === 0) {
             const gKey = stableKey(fs);
             const prev = checkboxGroups.get(gKey);
@@ -1586,7 +1601,7 @@ export function extractUniversalDocument(
           if (cbs.length >= 2) {
             const otherControls = Array.from(
               anc.querySelectorAll('input:not([type="checkbox"]):not([type="hidden"]), textarea, select')
-            ).filter(c => !auxiliaryOwners.has(c));
+            ).filter(c => !auxiliaryOwners.has(c as HTMLInputElement));
             if (otherControls.length === 0 && questionHeadingIn(anc, el)) {
               groupedAnc = anc;
             }
@@ -1635,7 +1650,7 @@ export function extractUniversalDocument(
         el instanceof HTMLSelectElement
           ? Array.from(el.options)
               .filter(o => !o.disabled && o.value.trim() !== '')
-              .map(o => cleanText(o.textContent || o.value, 120))
+              .map(o => optionLabel(o.textContent,o.value))
               .filter(t => t && !PLACEHOLDER_OPTION_RE.test(t))
               .slice(0, MAX_OPTIONS)
           : [];
@@ -1737,7 +1752,7 @@ export function extractUniversalDocument(
       const options = group.inputs
         .map(inp => {
           const e = explicitLabelCandidates(inp, doc);
-          return cleanText(e.candidates[0]?.text || inp.value, 120);
+          return optionLabel(e.candidates[0]?.text,inp.labels?.[0]?.textContent,inp.value);
         })
         .filter(Boolean);
       const groupLabel=cons.text&&!options.some(o=>normalizeQuestionText(o)===normalizeQuestionText(cons.text))?cons.text:'';
@@ -1750,14 +1765,14 @@ export function extractUniversalDocument(
           ? 'required'
           : detectRequired(first, fs, cons.rawText, instructions);
       const checked = group.inputs.find(inp => inp.checked);
-      const auxiliaries=[...auxiliaryOwners].filter(([,owner])=>group.inputs.includes(owner));
-      const checkedBaseLabel = checked ? cleanText(explicitLabelCandidates(checked, doc).candidates[0]?.text || checked.value, 120) : undefined;
+      const auxiliaries=[...auxiliaryOwners].filter(([,owner])=>group.inputs.some(inp=>inp===owner));
+      const checkedBaseLabel = checked ? optionLabel(explicitLabelCandidates(checked, doc).candidates[0]?.text,checked.labels?.[0]?.textContent,checked.value) : undefined;
       const checkedAuxEntry = checked ? auxiliaries.find(([, owner]) => owner === checked) : undefined;
       const checkedAuxText = checkedAuxEntry ? cleanText((checkedAuxEntry[0] as HTMLInputElement | HTMLTextAreaElement).value, 200) : '';
       const checkedLabel = checkedBaseLabel ? (checkedAuxText ? `${checkedBaseLabel}: ${checkedAuxText}` : checkedBaseLabel) : undefined;
       const key = stableKey(first);
       const subFields:QuestionSubField[]=auxiliaries.map(([aux])=>({label:cleanText(aux.getAttribute('aria-label')||aux.getAttribute('placeholder'))||'Additional response',questionType:aux instanceof HTMLTextAreaElement?'textarea':'text',controlKey:stableKey(aux),required:aux.hasAttribute('required')?'required':'optional',currentValue:(aux as HTMLInputElement|HTMLTextAreaElement).value||undefined}));
-      const awaitingAux=!!checked&&auxiliaries.some(([aux,owner])=>owner===checked&&aux.hasAttribute('required')&&!(aux as HTMLInputElement|HTMLTextAreaElement).value.trim());
+      const awaitingAux=!!checked&&auxiliaries.some(([aux,owner])=>owner===checked&&(aux.required||checkedBaseLabel==='Other')&&!(aux as HTMLInputElement|HTMLTextAreaElement).value.trim());
       const rawDesc: RawFieldDescriptor = {
         key,
         tag: 'input',
@@ -1829,16 +1844,16 @@ export function extractUniversalDocument(
       duplicatesMerged += cons.duplicatesMerged;
 
       const options = inputs
-        .map(inp => cleanText(explicitLabelCandidates(inp, doc).candidates[0]?.text || inp.value, 120))
+        .map(inp => optionLabel(explicitLabelCandidates(inp, doc).candidates[0]?.text,inp.labels?.[0]?.textContent,inp.value))
         .filter(Boolean);
-      const auxiliaries=[...auxiliaryOwners].filter(([,owner])=>inputs.includes(owner));
+      const auxiliaries=[...auxiliaryOwners].filter(([,owner])=>inputs.some(inp=>inp===owner));
       const checked = inputs.filter(inp => inp.checked).map(inp => {
-        const base = cleanText(explicitLabelCandidates(inp, doc).candidates[0]?.text || inp.value, 120);
+        const base = optionLabel(explicitLabelCandidates(inp, doc).candidates[0]?.text,inp.labels?.[0]?.textContent,inp.value);
         const auxEntry = auxiliaries.find(([, owner]) => owner === inp);
         const auxVal = auxEntry ? cleanText((auxEntry[0] as HTMLInputElement | HTMLTextAreaElement).value, 200) : '';
         return auxVal ? `${base}: ${auxVal}` : base;
       });
-      const awaitingAux=auxiliaries.some(([aux,owner])=>owner.checked&&aux.hasAttribute('required')&&!(aux as HTMLInputElement|HTMLTextAreaElement).value.trim());
+      const awaitingAux=auxiliaries.some(([aux,owner])=>owner instanceof HTMLInputElement&&owner.checked&&(aux.required||/other/i.test(owner.value))&&!(aux as HTMLInputElement|HTMLTextAreaElement).value.trim());
       const key = stableKey(container);
 
       let containerLead: LabelCandidate[] = [];
@@ -2013,6 +2028,7 @@ export function extractUniversalDocument(
     rec.question.order = questions.length;
     questions.push(rec.question);
     if (rec.question.normalizedText) matchedNorms.add(rec.question.normalizedText);
+    for(const text of [...rec.question.options,rec.question.instructions])if(text)matchedNorms.add(normalizeQuestionText(text));
     if (rec.detected && rec.detected.status !== 'ignored') {
       detectedFields.push(rec.detected);
     }

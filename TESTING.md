@@ -4,11 +4,11 @@
 
 - `npm test`: deterministic profile, safe-link, prompt and report-validation tests.
 - `npm run test:e2e`: builds and loads the real MV3 extension in Playwright Chromium. Covers profile persistence, TXT approval, duplicate detection, invalid report rejection, deletion, generated PDF/DOCX imports, DOCX hyperlinks, sparse PDF warnings and corrupt PDF errors.
-- `npm run mock`: local application fixture with aliases, ambiguous labels, selects, checkbox/radio groups, file upload, custom component, dynamic fields, multi-step navigation and an existing value. Submission is intercepted. Phase 1 does not fill fields.
+- `npm run mock`: local application fixture with aliases, ambiguous labels, selects, checkbox/radio groups, file upload, custom component, dynamic fields, multi-step navigation and an existing value. Submission is intercepted. Use only synthetic profiles when testing automatic filling.
 
 ## Debugging
 
-Open onboarding from the toolbar action, then right-click → Inspect for UI and extraction errors. Inspect the side panel separately. In chrome://extensions select ApplyPilot's service-worker Inspect link for background errors. Inspect `chrome.storage.local.get(null)` from an extension context to view storage; do not paste personal data into public issue reports. No content scripts or backend exist yet; website compatibility and AI request debugging begin in later phases. Reload the extension after manifest/background edits; refresh pages after watch rebuilds.
+Open onboarding from the toolbar action, then right-click → Inspect for UI and extraction errors. Inspect the side panel separately. In chrome://extensions select ApplyPilot's service-worker Inspect link for background errors. Use Settings → Developer mode for page counts and provider diagnostics. Never print session storage, keys, personal data or request bodies. Reload the extension after manifest/background edits; refresh pages after watch rebuilds.
 
 ## Limits of current coverage
 
@@ -412,3 +412,10 @@ The active AI route moved from the fixed localhost OpenAI prototype to the exten
 # Page AI workflow checks — 2026-12-23
 
 Unit coverage includes five and ten unresolved questions sharing one generation request, concurrent call deduplication, validated response caching, unsupported claim rejection and empty-evidence abstention. `tests/browser/phase5.spec.ts` checks zero AI calls for verified contact and education fields, one provider generation for five and ten unresolved questions, review before fill, one request per same-URL step with no rescan or backward-navigation duplication, and a user-driven different-URL step. It also checks panel edits, panel and website reloads, and local page history. The broader browser suite remains the regression gate; public ATS behavior and large randomized multi-page coverage are not certified by these fixtures.
+
+## Workflow stabilization checks
+
+- Production build passed with existing bundler annotation and chunk-size warnings. Unit tests passed 110/110 across 25 files. The independent deterministic benchmark classified 9,034 of 10,000 synthetic variants correctly across 38 labelled intents, with zero unsafe proposals on the expected abstention cases.
+- Run `GENERATED_FORMS=1 ./node_modules/.bin/playwright test` after building. Final status passed with zero failed IDs, 179 tests inventoried and all 100 opt-in generated cases represented. See STABILIZATION.md for the run evidence and limitations.
+- Run `./node_modules/.bin/playwright test tests/browser/internship.spec.ts --repeat-each=3` to reproduce the 12/12 focused checks. The mock intercepts worker fetch, including connection probes. The browser fixture stops the worker through Chromium DevTools and separately clears the session credential to simulate a fresh locked browser session.
+- For an authorized live evaluation, use a clean extension profile with only synthetic data. Choose the provider and model in Settings, use session-only storage and validate the model. Enable page consent, activate on a local form with two unresolved narrative fields and check the generation count, token usage, latency and evidence in Developer diagnostics. Compare claims with the synthetic profile before approval. Verify that Rescan keeps the count unchanged. Remove the credential afterward. Model validation can incur charges. No live generation was run here.

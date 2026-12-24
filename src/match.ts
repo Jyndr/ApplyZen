@@ -435,7 +435,7 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
 
     if (field.existingValue) {
       // Multi-select skills fields preserve existing selections and only propose missing verified skills.
-      if (field.multiple && field.canonical === 'skills' && knowledge.skills.length) {
+      if (field.multiple && !field.limits?.maxSelect && !field.limits?.exactSelect && field.type!=='checkbox' && field.canonical === 'skills' && knowledge.skills.length) {
         const skillsUnreviewed = Object.entries(knowledge.provenance).some(
           ([p, e]) => (p === 'skills' || p.startsWith('skills.')) && ['resume-extracted', 'ai-generated'].includes(e?.origin)
         );
@@ -518,7 +518,11 @@ export function buildFillPlan(fields: DetectedField[], knowledge: Knowledge, opt
     const paths:Record<string,string>={fullName:'name',firstName:'name',lastName:'name',email:'email',phone:'phone',phoneCountryCode:'phone',city:'location',state:'location',country:'location',location:'location',postalCode:'location',street:'location',institution:'education',degree:'education',specialization:'education',graduationYear:'education',gpa:'education',company:'experience',role:'experience',experience:'experience',experienceSummary:'experience',skills:'skills',github:'links',linkedin:'links',portfolio:'links',codingProfile:'links',availability:'preferences',noticePeriod:'preferences',relocation:'preferences',workAuthorization:'preferences',expectedCompensation:'preferences'};
     const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts);
     let path=paths[field.canonical||''];if(path==='links'){const index=knowledge.links.findIndex(l=>l.url===resolvedPreview?.value);path=index>=0?'links.'+index:path;}
-    const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
+    const part=field.canonical==='gpa'?'grade':field.canonical;
+    if(path==='education')path+='.0.'+part;
+    if(path==='location'&&part!=='location'&&part!=='street')path+='.'+part;
+    if((part==='firstName'||part==='lastName')&&knowledge[part])path=part;
+    const unreviewed=path&&Object.entries(knowledge.provenance).some(([p,e])=>(p===path||path.startsWith(p+'.')||p.startsWith(path+'.'))&&['resume-extracted','ai-generated'].includes(e?.origin));
     const multiple=([ 'institution','degree','specialization','graduationYear','gpa'].includes(field.canonical||'')&&knowledge.education.length>1)||(['company','role','experienceSummary'].includes(field.canonical||'')&&knowledge.experience.length>1);
     if(unreviewed||multiple){items.push({key:field.key,label,type:field.type,status:'manual',value:multiple?'':resolvedPreview?.value||'',displayValue:multiple?'':resolvedPreview?.displayValue||'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:multiple?'abstain':'suggest',decisionReason:unreviewed?'Candidate value is unreviewed (resume/AI origin) — confirm before filling':'Multiple saved entries match — choose which applies',evidence:[field.reason,path?`profile:${path}`:''].filter(Boolean),note:unreviewed?(resolvedPreview?.value?'From your resume — review and confirm to fill':'Saved information needs review in Profile'):'Choose which saved entry applies'});continue;}
     if(field.status==='ambiguous'){items.push({key:field.key,label,type:field.type,status:'manual',value:'',displayValue:'',widgetAdapter:field.widgetAdapter,selected:false,autoFillEligible:false,decision:'abstain',decisionReason:field.reason||'Question intent is ambiguous — answer manually',evidence:[field.reason].filter(Boolean),note:'Question is ambiguous — answer manually'});continue;}

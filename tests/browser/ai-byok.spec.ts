@@ -18,6 +18,7 @@ test('BYOK settings validate, encrypt, unlock, change model and remove a selecte
   const panel=await context.newPage();await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html?panel=profile`);
   await panel.locator('#nav-settings').click();
   await expect(panel.locator('#ai-connection-status')).toContainText('No provider configured');
+  await panel.locator('#ai-storage').selectOption('encrypted');
   await panel.locator('#ai-provider').selectOption('openai');
   await panel.locator('#ai-api-key').fill('private-browser-key');
   await panel.locator('#ai-validate').click();
@@ -30,6 +31,11 @@ test('BYOK settings validate, encrypt, unlock, change model and remove a selecte
   expect(vault.provider).toBe('openai');expect(vault.model).toBe('gpt-test');expect(JSON.stringify(vault)).not.toContain('private-browser-key');
   await panel.locator('#ai-model').selectOption('gpt-next');await panel.locator('#ai-save').click();
   await expect(panel.locator('#ai-connection-status')).toContainText('openai · gpt-next · unlocked');
+  await worker.evaluate(()=>chrome.storage.session.remove('applypilotAiSession'));
+  await panel.reload();await panel.locator('#nav-settings').click();
+  await expect(panel.locator('#ai-connection-status')).toContainText('locked');
+  await panel.locator('#ai-unlock-secret').fill('incorrect-browser-secret');await panel.locator('#ai-unlock').click();
+  await expect(panel.locator('#ai-connection-status')).toContainText('incorrect');
   await panel.locator('#ai-unlock-secret').fill('browser-unlock-secret');await panel.locator('#ai-unlock').click();
   await expect(panel.locator('#ai-connection-status')).toContainText('unlocked');
   panel.once('dialog',d=>d.accept());await panel.locator('#ai-remove').click();
@@ -70,6 +76,7 @@ test('switches explicitly from Gemini to OpenRouter and replaces the active cred
   });
   const panel=await context.newPage();await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html?panel=profile`);
   await panel.locator('#nav-settings').click();
+  await panel.locator('#ai-storage').selectOption('encrypted');
   await panel.locator('#ai-provider').selectOption('gemini');await panel.locator('#ai-api-key').fill('synthetic-gemini-key');await panel.locator('#ai-validate').click();
   await expect(panel.locator('#ai-model option')).toHaveCount(2);await panel.locator('#ai-model').selectOption('gemini-test');await panel.locator('#ai-unlock-secret').fill('provider-switch-secret');await panel.locator('#ai-save').click();
   await expect(panel.locator('#ai-connection-status')).toContainText('gemini · gemini-test · unlocked');

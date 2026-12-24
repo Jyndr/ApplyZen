@@ -14,7 +14,9 @@ it('encrypts a key with a user secret and rejects incorrect unlocks',async()=>{
 it('stores one encrypted provider, supports model changes and removal, and blocks disabled use',async()=>{
  const data:Record<string,unknown>={applypilotSettings:{aiEnabled:true}};
  const local={get:vi.fn(async(key:string)=>({[key]:data[key]})),set:vi.fn(async(values:Record<string,unknown>)=>{Object.assign(data,values);}),remove:vi.fn(async(key:string)=>{delete data[key];})};
- const originalChrome=globalThis.chrome;Object.defineProperty(globalThis,'chrome',{configurable:true,value:{storage:{local}}});
+ const memory:Record<string,unknown>={};
+ const session={setAccessLevel:vi.fn(),set:async(v:Record<string,unknown>)=>Object.assign(memory,v),get:async()=>memory,remove:async(k:string)=>delete memory[k]};
+ const originalChrome=globalThis.chrome;Object.defineProperty(globalThis,'chrome',{configurable:true,value:{storage:{local,session}}});
  const provider={id:'gemini',listModels:vi.fn(async()=>[{id:'gemini-test',name:'Gemini Test'},{id:'gemini-next',name:'Gemini Next'}]),generate:vi.fn(async()=>({value:{ok:true},usage:{inputTokens:3,outputTokens:1,latencyMs:2}}))};
  vi.mocked(providerFor).mockReturnValue(provider as never);
  try{
@@ -26,6 +28,14 @@ it('stores one encrypted provider, supports model changes and removal, and block
   await expect(generateAi({instructions:'test',input:{},schema:{},schemaName:'test',maxOutputTokens:10},'application')).rejects.toThrow(/quota/);
   expect(await changeAiModel('gemini-next')).toMatchObject({model:'gemini-next'});
   expect(await unlockAi('long-unlock-secret')).toMatchObject({unlocked:true});
+  const originalVault=structuredClone(data.applypilotAiVault);
+  await saveAiConfig('gemini','gemini-test','temporary-test-key','',true);
+  expect(await aiStatus()).toMatchObject({unlocked:true,sessionOnly:true,hasVault:true});
+  expect(data.applypilotAiVault).toEqual(originalVault);
+  expect(JSON.stringify(data)).not.toContain('temporary-test-key');
+  expect(session.setAccessLevel).toHaveBeenCalledWith({accessLevel:'TRUSTED_CONTEXTS'});
+  await session.remove('applypilotAiSession');
+  expect(await aiStatus()).toMatchObject({unlocked:false,model:'gemini-next'});
   await expect(unlockAi('wrong-password-123')).rejects.toThrow(/incorrect/);
   expect(await aiStatus()).toMatchObject({configured:true,unlocked:false});
   await unlockAi('long-unlock-secret');
