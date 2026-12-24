@@ -1,5 +1,10 @@
 import { hasAccess, requestAccess } from '../features/permissions/browser-access';
-import { loadSettings, saveSettings } from '../storage/settings-repository';
+import {
+  DEFAULT_MAX_AI_REQUESTS_PER_APP,
+  loadSettings,
+  normalizeMaxAiRequests,
+  saveSettings
+} from '../storage/settings-repository';
 
 import { aiChangeModel, aiModels, aiRemove, aiSave, aiStatus, aiUnlock, providerOrigin } from '../ai/client';
 import type { AiModel, ProviderId } from '../ai/types';
@@ -10,19 +15,24 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
   const autoBox = $<HTMLInputElement>('setting-autofill');
   const devBox = $<HTMLInputElement>('setting-devmode');
   const aiBox = $<HTMLInputElement>('setting-ai');
+  const maxRequests = $<HTMLInputElement>('setting-ai-max-requests');
   autoBox.checked = saved?.autoFillEnabled ?? true;
   devBox.checked = saved?.developerMode ?? false;
   aiBox.checked = saved?.aiEnabled ?? false;
   const consent = $<HTMLInputElement>('setting-page-ai');
   consent.checked = saved?.pageAiConsent === true;
   consent.disabled = !aiBox.checked;
+  maxRequests.value = String(saved?.maxAiRequestsPerApplication ?? DEFAULT_MAX_AI_REQUESTS_PER_APP);
   const persist = async () => {
+    const normalizedMax = normalizeMaxAiRequests(maxRequests.value);
+    maxRequests.value = String(normalizedMax);
     await saveSettings({
       ...saved,
       autoFillEnabled: autoBox.checked,
       developerMode: devBox.checked,
       aiEnabled: aiBox.checked,
-      pageAiConsent: consent.checked
+      pageAiConsent: consent.checked,
+      maxAiRequestsPerApplication: normalizedMax
     });
   };
 
@@ -43,6 +53,7 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     });
   }
   autoBox.onchange = savePreferences;
+  maxRequests.onchange = savePreferences;
   devBox.onchange = () => {
     void updateDeveloperMode();
     savePreferences();

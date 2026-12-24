@@ -33,15 +33,40 @@ const SEMANTIC_EQUIVALENTS: string[][] = [
   ['ba', 'b a', 'bachelor of arts'],
   ['ma', 'm a', 'master of arts'],
   ['phd', 'ph d', 'doctorate', 'doctor of philosophy'],
-  ['remote', 'work from home', 'wfh', 'fully remote'],
-  ['onsite', 'on site', 'in office', 'in person'],
-  ['immediate', 'immediately', 'asap', 'right away']
+  ['remote', 'work from home', 'wfh', 'fully remote', 'remote work'],
+  ['onsite', 'on site', 'in office', 'in person', 'work from office', 'wfo'],
+  ['immediate', 'immediately', 'asap', 'right away', 'available immediately'],
+  ['full time', 'fulltime'],
+  ['part time', 'parttime'],
+  ['react', 'reactjs', 'react.js'],
+  ['node.js', 'nodejs', 'node js'],
+  ['postgresql', 'postgres']
 ];
 
 const OTHER_OPTION_RE = /^other(?:\s*[:(\-].*|\s+please\s+specify)?$/i;
 
 function equivalentGroup(norm: string): string[] | undefined {
   return SEMANTIC_EQUIVALENTS.find((g) => g.includes(norm));
+}
+
+// For generated selections, preserve meaningful punctuation (C, C#, C++, ranges)
+// and never reorder words, strip suffixes or fall back to Other.
+export function choiceKey(value: string): string {
+  const key = value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const group = equivalentGroup(key.replace(/[-‑–]/g, ' '));
+  return group?.[0] ?? key;
+}
+
+export function matchChoice(options: string[], candidate: string): string | undefined {
+  const exact = options.filter((o) => o === candidate);
+  if (exact.length === 1) return exact[0];
+  const normalized = options.filter(
+    (o) => o.trim().toLowerCase().replace(/\s+/g, ' ') === candidate.trim().toLowerCase().replace(/\s+/g, ' ')
+  );
+  if (normalized.length === 1) return normalized[0];
+  const key = choiceKey(candidate);
+  const matches = options.filter((o) => key && choiceKey(o) === key);
+  return matches.length === 1 ? matches[0] : undefined;
 }
 
 function stripTechSuffix(norm: string): string {

@@ -43,13 +43,29 @@ export const geminiProvider: AiProvider = {
         }
       }
     )) as {
-      candidates?: { finishReason?: string; content?: { parts?: { text?: string }[] } }[];
+      candidates?: {
+        finishReason?: string;
+        content?: { parts?: { text?: string; thought?: boolean }[] };
+      }[];
       usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
     };
     const candidate = raw.candidates?.[0];
-    if (!candidate || (candidate.finishReason && candidate.finishReason !== 'STOP'))
-      throw new ProviderError('response', 'Gemini did not complete a structured response.');
-    const output = candidate.content?.parts?.map((p) => p.text || '').join('') || '';
+    if (!candidate)
+      throw new ProviderError('response', 'Gemini returned no response candidates.');
+    if (candidate.finishReason && candidate.finishReason !== 'STOP') {
+      const reason =
+        candidate.finishReason === 'MAX_TOKENS'
+          ? 'output token limit reached'
+          : candidate.finishReason === 'SAFETY' || candidate.finishReason === 'RECITATION'
+            ? `stopped for ${candidate.finishReason.toLowerCase()}`
+            : candidate.finishReason;
+      throw new ProviderError('response', `Gemini did not complete a structured response (${reason}).`);
+    }
+    const output =
+      candidate.content?.parts
+        ?.filter((p) => !p.thought)
+        .map((p) => p.text || '')
+        .join('') || '';
     if (!output) throw new ProviderError('response', 'Gemini returned no structured answer.');
     return {
       value: jsonValue(output),

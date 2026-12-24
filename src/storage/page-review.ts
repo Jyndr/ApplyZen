@@ -3,6 +3,7 @@ const retainedPages = 20;
 export type PageReview = {
   attempts: number;
   revision?: string;
+  bootstrappedResumeHash?: string;
   usage?: { inputTokens: number; outputTokens: number; latencyMs: number };
   fields: string[];
   suggestions: Array<{ key: string; request: AiRequest; result: AiResult; session: string }>;
@@ -44,6 +45,7 @@ export function writeAiLedger(key: string, record: PageReview) {
             ...record,
             attempts,
             updatedAt: Math.max(stamp, prevStamp),
+            bootstrappedResumeHash: record.bootstrappedResumeHash || prev?.bootstrappedResumeHash,
             suggestions:
               record.suggestions.length || !sameRevision ? record.suggestions : prev?.suggestions || [],
             usage: record.usage || (sameRevision ? prev?.usage : undefined)

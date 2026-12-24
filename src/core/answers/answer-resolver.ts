@@ -1,8 +1,9 @@
+import { applicationFact, confirmsEmployment } from '../questions/application-facts';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { DetectedField } from '../questions/field-classifier';
 import { acceptsTokenList, requiresLoadedOptions, type WidgetAdapter } from '../questions/widget-model';
 import { resolveNameParts, splitInternationalPhone } from './candidate-identity';
-import { matchCallingCodeOption, matchOption } from './option-matcher';
+import { matchCallingCodeOption, matchChoice, matchOption } from './option-matcher';
 export { resolveNameParts, splitInternationalPhone } from './candidate-identity';
 export { matchOption, matchOptionWithOther } from './option-matcher';
 
@@ -259,6 +260,29 @@ function resolveCandidateValue(
       }
       return { value: raw, displayValue: raw };
     }
+    case 'priorExperience':
+    case 'currentEmployment': {
+      if (!knowledge.experience.some((row) => confirmsEmployment(row, canonical === 'currentEmployment')))
+        return null;
+      const opt =
+        matchChoice(field.options || [], 'Yes') ||
+        (canonical === 'currentEmployment' ? matchChoice(field.options || [], 'Employed') : undefined);
+      return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+    }
+    case 'workPreference': {
+      const keys = /employment/i.test(field.label)
+        ? ['employment']
+        : /work type/i.test(field.label)
+          ? ['workMode', 'employment']
+          : ['workMode'];
+      const choices = keys
+        .flatMap((key) => prefList(knowledge, key))
+        .filter((v) => !/^(?:not decided|not applicable|none|n\/a)$/i.test(v))
+        .map((v) => matchChoice(field.options || [], v))
+        .filter(Boolean);
+      const opt = new Set(choices).size === 1 && choices[0];
+      return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
+    }
     case 'noticePeriod': {
       const raw = prefText(knowledge, 'noticePeriod');
       if (!raw || raw === 'Not applicable') return null;
@@ -272,16 +296,14 @@ function resolveCandidateValue(
       const notice = prefText(knowledge, 'noticePeriod');
       const start = prefText(knowledge, 'startDate');
       if (field.options?.length) {
-        const candidates =
-          notice.toLowerCase() === 'immediate'
-            ? ['Immediately', 'Immediate', 'ASAP']
-            : notice
-              ? [notice, 'Later']
-              : [];
-        const opt = matchOption(field.options, candidates);
+        const choices = [start, notice]
+          .filter((v) => v && !/^(?:not applicable|not decided)$/i.test(v))
+          .map((v) => matchChoice(field.options!, v))
+          .filter(Boolean);
+        const opt = new Set(choices).size === 1 && choices[0];
         return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
       }
-      if (field.type === 'date' && start) return { value: start, displayValue: start };
+      if (field.type === 'date') return start ? { value: start, displayValue: start } : null;
       const text = start || notice;
       return text && text !== 'Not applicable' ? { value: text, displayValue: text } : null;
     }
@@ -334,7 +356,8 @@ function resolveCandidateValue(
       return null;
     case 'positionApplied': {
       if (opts.jobTitle?.trim() && field.options?.length) {
-        const opt = matchOption(field.options, [opts.jobTitle]);
+        const title = opts.jobTitle.trim().replace(/\s+at\s+[^@]+$/i, '');
+        const opt = matchChoice(field.options, opts.jobTitle) || matchChoice(field.options, title);
         if (opt) return { value: opt, displayValue: opt, matchedOption: opt };
       }
       return null;
@@ -501,6 +524,9 @@ export function buildFillPlan(
       linkedin: 'links',
       portfolio: 'links',
       codingProfile: 'links',
+      workPreference: 'preferences',
+      priorExperience: 'experience',
+      currentEmployment: 'experience',
       availability: 'preferences',
       noticePeriod: 'preferences',
       relocation: 'preferences',
@@ -701,7 +727,9 @@ export function buildFillPlan(
         }
       }
       const autoFillEligible =
-        field.canonical !== 'openQuestion' && field.canonical !== 'positionApplied' && field.confidence !== 'low';
+        field.canonical !== 'openQuestion' &&
+        field.confidence !== 'low' &&
+        (field.canonical !== 'positionApplied' || applicationFact(field.label) === 'positionApplied');
       items.push({
         key: field.key,
         label,

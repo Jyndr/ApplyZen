@@ -84,7 +84,12 @@ export function questionEditor({
     }
 
     const clarification = aiSuggestions.get(item.key)?.result;
-    if (clarification?.clarificationRequired) {
+    if (clarification && 'validationError' in clarification) {
+      const hint = document.createElement('p');
+      hint.className = 'af-error-text ui-q-note';
+      hint.textContent = 'Validation failed · ' + clarification.validationError;
+      card.append(hint);
+    } else if (clarification?.clarificationRequired) {
       const hint = document.createElement('p');
       hint.className = 'helper-text';
       hint.textContent =

@@ -1,8 +1,11 @@
 import { aiRemove, aiStatus } from '../ai/client';
 import {
+  deleteResumeIntelligenceIfUnused,
   mergeResumeSuggestions,
   needsAiResumeInterpretation,
-  requestResumeInterpretation
+  requestResumeInterpretation,
+  saveResumeIntelligence,
+  type ResumeResult
 } from '../ai/resume-interpretation';
 import { extract } from '../extraction/resume/document-reader';
 import { recognize } from '../extraction/resume/resume-parser';
@@ -42,6 +45,7 @@ if (!state.onboardingStarted && (state.documents.length || state.knowledge?.name
   state.onboardingStarted = true;
 let pending: Source | undefined;
 let pendingFile: File | undefined;
+let pendingResumeResult: { hash: string; sourceId: string; result: ResumeResult } | undefined;
 let processing = false;
 let saving = false;
 let readProfile: ReturnType<typeof editor>;
@@ -224,6 +228,7 @@ function render(draft = state.knowledge || blankKnowledge()) {
         await save(next);
         state = next;
         await deleteOriginal(doc.id);
+        await deleteResumeIntelligenceIfUnused(doc.hash, next.documents);
         render(currentDraft);
       } catch (e) {
         status(String(e));
@@ -320,9 +325,24 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
       if (pending) await deleteOriginal(pending.id);
       throw e;
     }
+    const savedDoc = pending;
+    const savedResumeIntel =
+      savedDoc && pendingResumeResult?.hash === savedDoc.hash && pendingResumeResult.sourceId === savedDoc.id
+        ? pendingResumeResult
+        : undefined;
     state = next;
     pending = undefined;
     pendingFile = undefined;
+    pendingResumeResult = undefined;
+    if (savedResumeIntel) {
+      await saveResumeIntelligence({
+        version: 1,
+        hash: savedResumeIntel.hash,
+        sourceId: savedResumeIntel.sourceId,
+        result: savedResumeIntel.result,
+        createdAt: new Date().toISOString()
+      }).catch(() => {});
+    }
     $('review').replaceChildren();
     render();
     if (advance) show(confirmed.length && scanner.isActive() ? 'detect' : 'profile');
@@ -410,6 +430,7 @@ async function importFile(file: File) {
     const merged = mergeKnowledge(readProfile(), parsed.knowledge);
     pending = source;
     pendingFile = file;
+    pendingResumeResult = undefined;
     render(merged.knowledge);
     $('review').replaceChildren();
     const warnings = document.createElement('p');
@@ -485,6 +506,7 @@ async function importFile(file: File) {
             status('Resume context changed. AI suggestions were discarded.');
             return;
           }
+          pendingResumeResult = { hash: source.hash, sourceId: source.id, result };
           render(mergeResumeSuggestions(readProfile(), result, source));
           status(
             `AI suggested ${result.facts.length} unreviewed facts. Review each claim and source excerpt before use.${result.warnings.length ? ' ' + result.warnings.join(' ') : ''}`
@@ -566,6 +588,7 @@ action('delete', async () => {
   state = emptyState();
   pending = undefined;
   pendingFile = undefined;
+  pendingResumeResult = undefined;
   $('review').replaceChildren();
   for (const id of ['report', 'context', 'repository', 'prompt-output']) $<HTMLInputElement>(id).value = '';
   render();
@@ -732,13 +755,19 @@ const scanner = mountScanner(
   },
   (message) => {
     if (currentStep === 'detect') {
+      if (!message) {
+        status('');
+        return;
+      }
       if (
         /^(Found |Auto-filled )/.test(message) ||
         message === 'Application submitted successfully.' ||
         scanner.getPhase() === 'submission-failed'
       ) {
+        const curStatus = $('status').textContent || '';
         if (
-          $('status').textContent === 'Checking the next page…' ||
+          curStatus === 'Checking the next page…' ||
+          curStatus === 'Stopped. ApplyPilot is inactive on this page.' ||
           message === 'Application submitted successfully.' ||
           scanner.getPhase() === 'submission-failed'
         ) {

@@ -43,6 +43,27 @@ describe('match', () => {
   };
 
   describe('Phase 3 deterministic fill planning', () => {
+    it('leaves ambiguous, unreviewed or missing StackCart facts for the candidate', () => {
+      const k = blankKnowledge();
+      k.projects = [{ name: 'Internship tracker' }];
+      k.preferences = { workMode: ['Remote', 'Hybrid'], noticePeriod: 'Not applicable' };
+      const plan = (label: string, options: string[], title?: string) =>
+        buildFillPlan([classifyField({ ...base, type: 'radio', label, options })], k, { jobTitle: title })[0];
+      const binary = ['Yes', 'No'];
+      expect(plan('Preferred work type', ['Remote', 'Hybrid']).value).toBe('');
+      expect(plan('How soon can you join?', ['Immediately', 'Later']).value).toBe('');
+      expect(plan('Which position are you applying for?', ['Design', 'Software'], 'StackCart').value).toBe('');
+      expect(plan('Do you have prior experience?', binary).value).toBe('');
+      k.experience = [{ company: 'Beta', role: 'Intern' }];
+      expect(plan('Are you currently employed?', binary).value).toBe('');
+      expect(plan('Do you have prior experience in sales?', binary).autoFillEligible).toBe(false);
+      k.experience[0].endDate = 'Present';
+      expect(plan('Are you currently employed?', binary).autoFillEligible).toBe(true);
+      k.provenance['experience.0'] = { origin: 'resume-extracted' };
+      expect(plan('Do you have prior experience?', binary).autoFillEligible).toBe(false);
+      expect(plan('Are you currently employed?', binary).autoFillEligible).toBe(false);
+    });
+
     it('matches known profile fields, options, checkboxes, radios, and resume without exposing ignored fields', () => {
       const k = blankKnowledge();
       k.name = 'Jordan Sample';

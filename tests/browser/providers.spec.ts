@@ -238,15 +238,21 @@ test.describe('Page assistance', () => {
           expectedFormat: 'paragraph',
           constraints: []
         };
-        const answer = (r: any) => ({
-          questionId: r.question.id,
-          interpretation,
-          proposedAnswer: 'I built a distributed cache using Redis.',
-          supportingEvidenceIds: [r.evidence[0].id],
-          unsupportedClaims: [],
-          uncertainClaims: [],
-          clarificationRequired: false
-        });
+        const answer = (r: any, sharedEvidence: any[] = []) => {
+          const ev = [
+            ...(r.evidence || []),
+            ...(r.evidenceIds || []).map((id: string) => sharedEvidence.find((e) => e.id === id)).filter(Boolean)
+          ];
+          return {
+            questionId: r.question.id,
+            interpretation,
+            proposedAnswer: 'I built a distributed cache using Redis.',
+            supportingEvidenceIds: ev.length ? [ev[0].id] : [],
+            unsupportedClaims: [],
+            uncertainClaims: [],
+            clarificationRequired: false
+          };
+        };
         const value =
           kind === 'applypilot_connection'
             ? { ok: true }
@@ -256,7 +262,7 @@ test.describe('Page assistance', () => {
                   warnings: []
                 }
               : kind === 'applypilot_batch'
-                ? { results: payload.questions.map(answer) }
+                ? { results: payload.questions.map((q: any) => answer(q, payload.evidence || [])) }
                 : answer(payload);
         return new Response(
           JSON.stringify({
@@ -286,6 +292,143 @@ test.describe('Page assistance', () => {
     expect(saved).toMatchObject({ ok: true });
     await config.close();
   }
+
+  test('StackCart fills verified facts and separates grounded suggestions, missing facts and validation errors', async () => {
+    const server = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.end(`<h1>Software Engineer at StackCart</h1><form>
+        <label>Which position are you applying for?<select id="position"><option value="">Choose</option><option>Software Engineer</option><option>Designer</option></select></label>
+        <fieldset><legend>Do you have prior experience?</legend>
+          <label><input type="radio" name="prior" value="Yes">Yes</label>
+          <label><input type="radio" name="prior" value="No">No</label></fieldset>
+        <label>Preferred work type<select id="mode"><option value="">Choose</option><option>Work from home</option><option>Hybrid</option></select></label>
+        <label>How soon can you join?<select id="join"><option value="">Choose</option><option>Immediately</option><option>30 days</option></select></label>
+        <label>Are you currently working somewhere?<select id="current"><option value="">Choose</option><option>Yes</option><option>No</option></select></label>
+        <label>What makes you a good fit for this role?<textarea id="fit"></textarea></label>
+        <label>Describe your other project<textarea id="invalid"></textarea></label>
+      </form>`);
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(async () =>
+        chrome.storage.local.set({
+          candidate: {
+            version: 1,
+            onboardingStarted: true,
+            documents: [],
+            projects: [],
+            knowledge: {
+              preferences: { workMode: ['Remote'], noticePeriod: 'Immediate' },
+              experience: [{ company: 'Beta', role: 'Intern', endDate: '2025-05' }],
+              projects: [
+                {
+                  name: 'StreamCache',
+                  description: 'Distributed Redis cache service.',
+                  repository: 'https://github.com/example/stream'
+                }
+              ],
+              education: [{ institution: 'Example College', degree: 'B.Tech' }],
+              skills: ['Redis', 'TypeScript'],
+              provenance: {
+                'projects.0': { origin: 'user-reviewed' },
+                'experience.0': { origin: 'user-provided' },
+                preferences: { origin: 'user-provided' }
+              }
+            }
+          }
+        })
+      );
+      await mockConfiguredOpenai(context, worker);
+      await worker.evaluate(() => {
+        (globalThis as any).__aiRequests = [];
+        globalThis.fetch = async (_input, init) => {
+          const payload = JSON.parse(JSON.parse(String(init?.body)).input);
+          const results = payload.questions
+            .map(({ question: q }: any) => {
+              const missing = q.text.startsWith('Are you currently');
+              const fit = q.text.includes('good fit');
+              const prior = q.text.includes('prior experience');
+              return {
+                questionId: q.id,
+                interpretation: {
+                  intent: 'Answer',
+                  requiredInformation: missing ? ['Current employment status'] : [],
+                  jobDependent: fit,
+                  expectedFormat: 'text',
+                  constraints: []
+                },
+                proposedAnswer: missing
+                  ? ''
+                  : prior
+                    ? 'Yes'
+                    : 'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive. I won a hackathon for StreamCache.',
+                supportingEvidenceIds: missing
+                  ? []
+                  : [prior ? 'experience.0' : fit ? ' Projects[0] ' : 'projects.99'],
+                unsupportedClaims: [],
+                uncertainClaims: [],
+                clarificationRequired: missing
+              };
+            })
+            .reverse();
+          (globalThis as any).__aiRequests.push(
+            payload.questions.map((r: any) => ({
+              id: r.question.id,
+              evidence: [...(r.evidenceIds || []), ...(r.evidence || []).map((e: any) => e.id)]
+            }))
+          );
+          return Response.json({
+            status: 'completed',
+            output: [{ content: [{ type: 'output_text', text: JSON.stringify({ results }) }] }],
+            usage: { input_tokens: 90, output_tokens: 50 }
+          });
+        };
+      });
+      const page = await context.newPage();
+      await page.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+      await expect(panel.locator('#scan-results')).toContainText('Current employment status', { timeout: 9000 });
+      const batches = await worker.evaluate(() => (globalThis as any).__aiRequests);
+      expect(batches).toHaveLength(1);
+      expect(batches[0]).toHaveLength(3);
+      expect(batches[0][1].evidence).toContain('projects.0');
+      await expect(page.locator('#position')).toHaveValue('Software Engineer');
+      await expect(page.locator('[name=prior]:checked')).toHaveValue('Yes');
+      await expect(page.locator('#mode')).toHaveValue('Work from home');
+      await expect(page.locator('#join')).toHaveValue('Immediately');
+      await expect(panel.locator('#scan-results')).toContainText(
+        'Needs clarification · Current employment status'
+      );
+      await expect(panel.locator('#scan-results')).toContainText(
+        'Validation failed · AI response cites unknown evidence'
+      );
+      await expect(panel.locator('.ai-review-item')).toHaveCount(1);
+      const review = panel.locator('.ai-review-item');
+      await expect(review.locator('textarea')).toHaveValue(
+        'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
+      );
+      await expect(review.locator('details p')).toBeHidden();
+      await review.getByText('Supporting evidence (1)').click();
+      await expect(review.locator('details p')).toBeVisible();
+      await expect(review.locator('details p')).toContainText('StreamCache');
+      await expect(review).not.toContainText('github.com');
+      await expect(review).not.toContainText('Example College');
+      await expect(page.locator('#fit')).toHaveValue('');
+      await panel.getByRole('button', { name: 'Approve & fill', exact: true }).click();
+      await expect(page.locator('#fit')).toHaveValue(
+        'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
+      );
+      await expect(page.locator('#current')).toHaveValue('');
+      await expect(page.locator('#invalid')).toHaveValue('');
+    } finally {
+      await context.close();
+      cleanup();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 
   test('AI suggestion waits for review, uses bounded evidence, and preserves deterministic assistance', async () => {
     const site = http.createServer((_req, res) => {
@@ -330,7 +473,8 @@ test.describe('Page assistance', () => {
       await expect(page.locator('#story')).toHaveValue('');
       const requests = await worker.evaluate(() => (globalThis as any).__aiRequests);
       const assist = requests.find((r: any) => r.kind === 'applypilot_batch');
-      expect(assist.payload.questions[0].evidence.length).toBeLessThanOrEqual(5);
+      const sent = assist.payload.questions[0];
+      expect((sent.evidence || []).length + (sent.evidenceIds || []).length).toBeLessThanOrEqual(5);
       expect(JSON.stringify(assist)).toContain('distributed cache');
       expect(JSON.stringify(assist)).not.toContain('unreviewed secret claim');
       await panel.getByRole('button', { name: 'Approve & fill' }).click();
@@ -866,7 +1010,13 @@ test.describe('internship', () => {
         let result: any = { ok: true };
         if (body.text.format.name === 'applypilot_batch') {
           (globalThis as any).batches.push(payload);
-          const results = payload.questions.map(({ question: q, evidence }: any) => {
+          const results = payload.questions.map(({ question: q, evidence: inline, evidenceIds }: any) => {
+            const evidence = [
+              ...(inline || []),
+              ...(evidenceIds || [])
+                .map((id: string) => (payload.evidence || []).find((e: any) => e.id === id))
+                .filter(Boolean)
+            ];
             const skill = q.text.includes('skills'),
               ranking = q.text.includes('cohort'),
               general = q.text.includes('paper');
@@ -887,7 +1037,7 @@ test.describe('internship', () => {
               proposedAnswer: ranking
                 ? ''
                 : skill
-                  ? 'SQL, Go, Python'
+                  ? 'sql,  GO; python'
                   : general
                     ? 'Attention Is All You Need introduces transformer models.'
                     : 'Vision AI detects labels. https://example.test/vision',
@@ -1075,7 +1225,8 @@ test.describe('internship', () => {
           const [batch] = await batches();
           expect(batch.questions.map((r: any) => r.question.text)).toHaveLength(4);
           expect(batch.questions[0].question.description).toContain('exactly three');
-          expect(batch.questions[0].jobRequirements).toContain('SQL');
+          expect(batch.jobRequirements).toContain('SQL');
+          expect(batch.questions.every((q: any) => !q.jobRequirements)).toBe(true);
           expect(JSON.stringify(batch)).not.toContain('taylor@example.test');
           await expect(panel.locator('.ai-review-item')).toHaveCount(3);
           await expect(panel.locator('#scan-results')).toContainText('Candidate ranking');
@@ -1317,6 +1468,214 @@ test.describe('internship', () => {
         )[0].result;
       }, site.url());
       expect(restricted).toBe(true);
+    } finally {
+      await context.close();
+      cleanup();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  test('first application request saves smart resume intelligence once and subsequent applications reuse it without resending the resume', async () => {
+    const server = http.createServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      const role = req.url === '/job2' ? 'Backend Systems Engineer at Beta' : 'Platform Engineer at Alpha';
+      res.end(
+        `<!doctype html><h1>${role}</h1><div id="jobDescription">Build distributed Redis caches and queues.</div><form><label>Describe your distributed Redis cache project<textarea id="proj"></textarea></label></form>`
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      const ext = 'chrome-extension://' + new URL(worker.url()).host + '/index.html';
+      await worker.evaluate(() => {
+        (globalThis as any).__resumeBatches = [];
+        globalThis.fetch = async (input, init) => {
+          if (String(input).endsWith('/models')) return Response.json({ data: [{ id: 'gpt-test' }] });
+          const body = JSON.parse(String(init?.body));
+          const payload = JSON.parse(body.input);
+          const hasResumeSchema = Boolean(body.text?.format?.schema?.properties?.resumeIntelligence);
+          if (body.text?.format?.name === 'applypilot_batch') {
+            (globalThis as any).__resumeBatches.push({ payload, hasResumeSchema });
+            const q = payload.questions[0];
+            const out = {
+              results: [
+                {
+                  questionId: q.question.id,
+                  interpretation: {
+                    intent: 'Describe project',
+                    requiredInformation: ['project'],
+                    jobDependent: true,
+                    expectedFormat: 'paragraph',
+                    constraints: []
+                  },
+                  proposedAnswer: 'Built a distributed Redis cache with 42% lower latency in 2025.',
+                  supportingEvidenceIds: [hasResumeSchema ? 'resume-intel:projects.0.name' : 'resume-intel:projects.0'],
+                  unsupportedClaims: [],
+                  uncertainClaims: [],
+                  clarificationRequired: false
+                }
+              ],
+              ...(hasResumeSchema
+                ? {
+                    resumeIntelligence: {
+                      facts: [
+                        {
+                          path: 'projects.0.name',
+                          value: 'StreamCache',
+                          sourceExcerpt: 'StreamCache | Built a distributed Redis cache with 42% lower latency in 2025.',
+                          uncertain: false
+                        }
+                      ],
+                      warnings: []
+                    }
+                  }
+                : {})
+            };
+            return Response.json({
+              status: 'completed',
+              output: [{ content: [{ type: 'output_text', text: JSON.stringify(out) }] }],
+              usage: { input_tokens: 120, output_tokens: 55 }
+            });
+          }
+          return Response.json({
+            status: 'completed',
+            output: [{ content: [{ type: 'output_text', text: '{"ok":true}' }] }],
+            usage: { input_tokens: 5, output_tokens: 2 }
+          });
+        };
+      });
+
+      const panel = await context.newPage();
+      await panel.goto(ext);
+      expect(
+        await panel.evaluate(() =>
+          chrome.runtime.sendMessage({
+            type: 'applypilot:ai:save',
+            provider: 'openai',
+            key: 'synthetic-key',
+            model: 'gpt-test',
+            sessionOnly: true
+          })
+        )
+      ).toMatchObject({ ok: true });
+      await panel.evaluate(() =>
+        chrome.storage.local.set({
+          applypilotSettings: {
+            autoFillEnabled: true,
+            developerMode: true,
+            aiEnabled: true,
+            pageAiConsent: true,
+            maxAiRequestsPerApplication: 4
+          }
+        })
+      );
+
+      // Step 1: Onboarding resume upload must make zero AI calls.
+      const resumeText =
+        'Jordan Example\njordan@example.test\nPROJECTS\nStreamCache | Built a distributed Redis cache with 42% lower latency in 2025.';
+      await panel.getByLabel('Import document').setInputFiles({
+        name: 'jordan-resume.txt',
+        mimeType: 'text/plain',
+        buffer: Buffer.from(resumeText)
+      });
+      await panel.locator('#save-profile-btn').click();
+      await expect(panel.locator('#status')).toContainText('saved locally');
+      expect(await worker.evaluate(() => (globalThis as any).__resumeBatches.length)).toBe(0);
+      expect(
+        await worker.evaluate(
+          async () => (await chrome.storage.local.get('applypilotResumeIntelligence')).applypilotResumeIntelligence
+        )
+      ).toBeUndefined();
+
+      const savedDocHash = await worker.evaluate(
+        async () => (await chrome.storage.local.get('candidate')).candidate.documents[0].hash as string
+      );
+      const beforeKnowledge = await worker.evaluate(
+        async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
+      );
+
+      // Step 2: First application sends minimized resume text + generates smart intelligence + answers in ONE request.
+      const port = (server.address() as { port: number }).port;
+      const job1 = await context.newPage();
+      await job1.goto(`http://127.0.0.1:${port}/job1`);
+      const job1Tab = await worker.evaluate(
+        async (url) => (await chrome.tabs.query({ url }))[0].id!,
+        job1.url()
+      );
+      await panel.goto(`${ext}?tabId=${job1Tab}`);
+      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      await expect(job1.locator('#proj')).toHaveValue('');
+
+      const firstBatch = await worker.evaluate(() => (globalThis as any).__resumeBatches[0]);
+      expect(firstBatch.hasResumeSchema).toBe(true);
+      expect(firstBatch.payload.resumeText).toContain('StreamCache');
+      expect(firstBatch.payload.resumeText).not.toContain('jordan@example.test');
+      await expect(panel.locator('.ai-review-item')).toContainText('42% lower latency');
+
+      const storedIntel = await worker.evaluate(
+        async () => (await chrome.storage.local.get('applypilotResumeIntelligence')).applypilotResumeIntelligence
+      );
+      expect(storedIntel[savedDocHash]?.result?.facts?.[0]?.value).toBe('StreamCache');
+
+      // Verified candidate knowledge must not be mutated automatically.
+      const afterKnowledge = await worker.evaluate(
+        async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
+      );
+      expect(afterKnowledge).toEqual(beforeKnowledge);
+
+      // Reload panel on job1 — suggestion must persist with zero duplicate AI requests.
+      await panel.reload();
+      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      expect(await worker.evaluate(() => (globalThis as any).__resumeBatches.length)).toBe(1);
+
+      // Step 3: Subsequent application reuses saved intelligence and does NOT resend resumeText.
+      const job2 = await context.newPage();
+      await job2.goto(`http://127.0.0.1:${port}/job2`);
+      const job2Tab = await worker.evaluate(
+        async (url) => (await chrome.tabs.query({ url }))[0].id!,
+        job2.url()
+      );
+      await panel.goto(`${ext}?tabId=${job2Tab}`);
+      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      const batches = await worker.evaluate(() => (globalThis as any).__resumeBatches);
+      expect(batches).toHaveLength(2);
+      expect(batches[1].hasResumeSchema).toBe(false);
+      expect(batches[1].payload.resumeText).toBeUndefined();
+      expect(JSON.stringify(batches[1].payload)).toContain('resume-intel:projects.0');
+      expect(JSON.stringify(batches[1].payload)).toContain('StreamCache');
+      expect(JSON.stringify(batches[1].payload)).not.toContain('jordan@example.test');
+    } finally {
+      await context.close();
+      cleanup();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  test('restarting scan clears stale stopped status message', async () => {
+    const server = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.end('<h1>Engineer application</h1><form><label>Full name<input id="name"></label></form>');
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(() =>
+        chrome.storage.local.set({
+          candidate: { version: 1, onboardingStarted: true, documents: [], projects: [], knowledge: { name: 'Alex' } }
+        })
+      );
+      const site = await context.newPage();
+      await site.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}/`);
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+      await expect(panel.locator('#stop-scan-btn')).toBeVisible({ timeout: 6000 });
+      await panel.locator('#stop-scan-btn').click();
+      await expect(panel.locator('#status')).toContainText('Stopped. ApplyPilot is inactive on this page.');
+      await panel.locator('#start-scan-btn').click();
+      await expect(panel.locator('#stop-scan-btn')).toBeVisible({ timeout: 6000 });
+      await expect(panel.locator('#status')).not.toContainText('Stopped. ApplyPilot is inactive on this page.');
     } finally {
       await context.close();
       cleanup();

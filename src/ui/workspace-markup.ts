@@ -134,7 +134,8 @@ export const workspaceMarkup = `
       <p>Only empty, supported fields are filled after activation. Review any attachments on the page.</p>
       <label class="settings-toggle"><input id="setting-ai" type="checkbox"><span>AI suggestions</span></label>
       <label class="settings-toggle"><input id="setting-page-ai" type="checkbox"><span>Automatic page assistance</span></label>
-      <p>Allow unresolved questions, choices, job context and relevant approved facts to go to your provider. Charges may apply. Sharing resume text requires a separate action.</p>
+      <p>Allow unresolved questions, choices, job context and relevant approved facts to go to your provider. Charges may apply. On the first eligible request for a resume version, extracted resume text is included once to save reusable structured intelligence.</p>
+      <label>Max AI requests per application<input id="setting-ai-max-requests" type="number" min="1" max="20" step="1" value="4"></label>
     </section>
     <section id="ai-configuration" class="setting-group">
       <h3>AI provider</h3>

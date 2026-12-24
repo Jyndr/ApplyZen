@@ -1,3 +1,4 @@
+import { evidenceValues } from '../../ai/answer-context';
 import type { AiRequest, AiResult } from '../../ai/answer-assistance';
 import type { FillPlanItem } from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
@@ -69,6 +70,7 @@ export function suggestionReview({
   const approvals: Array<() => Promise<void>> = [];
   for (const entry of reviewEntries) {
     const suggestion = aiSuggestions.get(entry.item.key)!;
+    if ('validationError' in suggestion.result) continue;
     const card = document.createElement('div');
     card.className = 'ui-q-card ai-review-item';
     const key = entry.item.key;
@@ -96,23 +98,29 @@ export function suggestionReview({
       onEdit();
     };
     card.append(input);
-    const evidence = document.createElement('p');
-    evidence.className = 'helper-text';
-    evidence.textContent = suggestion.request.question.general
-      ? 'General recommendation · Verify the title before using it.'
-      : 'Evidence · ' +
-        suggestion.result.supportingEvidenceIds
-          .map((id) => suggestion.request.evidence.find((e) => e.id === id)?.text)
-          .map((text) => {
-            if (!text?.startsWith('{')) return text;
-            try {
-              return Object.values(JSON.parse(text)).filter(Boolean).join(' · ');
-            } catch {
-              return text;
-            }
-          })
-          .join(' · ');
-    card.append(evidence);
+    if (suggestion.request.question.general) {
+      const note = document.createElement('p');
+      note.className = 'helper-text';
+      note.textContent = 'General recommendation · Verify the title before using it.';
+      card.append(note);
+    } else {
+      const details = document.createElement('details');
+      const summary = document.createElement('summary');
+      const ids = suggestion.result.supportingEvidenceIds;
+      summary.textContent = `Supporting evidence (${ids.length})`;
+      details.append(summary);
+      for (const id of ids) {
+        const source = suggestion.request.evidence.find((e) => e.id === id);
+        if (!source) continue;
+        const evidence = document.createElement('p');
+        evidence.className = 'helper-text';
+        const excerpt = evidenceValues(source.text);
+        const label = id.startsWith('resume-') ? 'Resume · Review' : id.split(/[.:]/)[0];
+        evidence.textContent = label + ' · ' + (excerpt.length > 220 ? excerpt.slice(0, 217) + '…' : excerpt);
+        details.append(evidence);
+      }
+      card.append(details);
+    }
     if (validationErrors.has(key)) {
       const error = document.createElement('p');
       error.className = 'af-error-text';

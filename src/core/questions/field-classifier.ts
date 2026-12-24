@@ -1,3 +1,4 @@
+import { applicationFact } from './application-facts';
 import type { WidgetAdapter } from '../questions/widget-model';
 
 export type FieldStatus = 'recognized' | 'ambiguous' | 'unsupported' | 'ignored';
@@ -40,6 +41,9 @@ export type CanonicalField =
   | 'gpa'
   | 'company'
   | 'role'
+  | 'workPreference'
+  | 'priorExperience'
+  | 'currentEmployment'
   | 'positionApplied'
   | 'skills'
   | 'openQuestion';
@@ -81,6 +85,9 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   gpa: 'CGPA / GPA',
   company: 'Company',
   role: 'Role / Title',
+  workPreference: 'Work preference',
+  priorExperience: 'Prior experience',
+  currentEmployment: 'Current employment',
   positionApplied: 'Position applied for',
   skills: 'Skills',
   openQuestion: 'Open-ended question'
@@ -512,6 +519,16 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
     )
   )
     return defer('Requests an academic, institution, or cohort ranking rather than institution identity or GPA');
+
+  const fact = applicationFact(question);
+  if (fact && (fact === 'availability' || (raw.options?.length && !raw.multiple)))
+    return {
+      ...raw,
+      status: 'recognized',
+      canonical: fact,
+      confidence: 'high',
+      reason: 'Explicit application question'
+    };
 
   // Research / subjective / opinion / candidate-specific prompts.
   if (

@@ -1,12 +1,18 @@
+import { needsResumeContext } from '../../ai/answer-context';
 import {
   aiCacheKey,
   clearAiCache,
   prepareAiRequest,
   requestAiBatch,
+  validateAiResult,
   type AiRequest,
   type AiResult
 } from '../../ai/answer-assistance';
 import { aiStatus, type AiStatus } from '../../ai/client';
+import {
+  getResumeIntelligence,
+  type ResumeIntelligenceRecord
+} from '../../ai/resume-interpretation';
 import { questionMeaning, scopes, type ApplicationContext } from '../../core/answers/answer-memory';
 import {
   buildFillPlan,
@@ -127,6 +133,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   const aiRejected = new Set<string>();
   const aiApproved = new Set<string>();
   const pageAiAttempts = new Map<string, number>();
+  const bootstrappedResumeHashes = new Map<string, string>();
+  let activeResumeIntel: ResumeIntelligenceRecord | undefined;
+  let resumeIntelWarning = '';
   let batchPending = false;
   let config: AiStatus | undefined;
   let aiStage = '';
@@ -370,7 +379,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               userEditedAnswer: item ? aiReviewDrafts.get(item.key) || drafts.get(item.key) : undefined,
               filledValue: outcome?.value,
               fillAccepted: outcome?.ok,
-              validationFailure: (item && validationErrors.get(item.key)) || outcome?.reason
+              validationFailure: (item && validationErrors.get(item.key)) || outcome?.reason ||
+                (suggestion && 'validationError' in suggestion.result ? suggestion.result.validationError : undefined)
             };
           })
         }
@@ -395,6 +405,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       attempts: pageAiAttempts.get(key) || 0,
       fields: allQuestions.map((q) => q.controlKey || ''),
       revision: config?.revision,
+      bootstrappedResumeHash: bootstrappedResumeHashes.get(key),
       usage: aiUsage.get(key),
       suggestions: [...aiSuggestions].map(([fieldKey, s]) => ({ key: fieldKey, ...s })),
       failure: aiFailure,
@@ -443,11 +454,35 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       return;
     }
     aiFailure = record.failure;
+    if (record.bootstrappedResumeHash) bootstrappedResumeHashes.set(key, record.bootstrappedResumeHash);
+    const activeResume = selectedResume();
+    const stripResumeEvidence = (req: AiRequest): AiRequest => ({
+      ...req,
+      evidence: req.evidence.filter((e) => !/^(?:resume-intel|resume-excerpt):/.test(e.id))
+    });
+    const allowBootstrappedMatch =
+      !!record.bootstrappedResumeHash && record.bootstrappedResumeHash === activeResume?.hash;
     const eligible = eligibleAiQuestions();
+    const original = allowBootstrappedMatch ? eligibleAiQuestions(false) : [];
     for (const s of record.suggestions) {
       const targetKey = remap(s.key);
       const match = eligible.find((e) => e.item.key === targetKey);
-      if (match && aiCacheKey(s.request) === aiCacheKey(match.request)) aiSuggestions.set(match.item.key, s);
+      if (
+        match &&
+        (aiCacheKey(s.request) === aiCacheKey(match.request) ||
+          original.some(
+            (e) => e.item.key === targetKey && aiCacheKey(stripResumeEvidence(s.request)) === aiCacheKey(e.request)
+          ))
+      ) {
+        // The session ledger can outlive an extension update. Apply the current
+        // answer contract before restoring a previously generated suggestion.
+        try {
+          const result = 'validationError' in s.result ? s.result : validateAiResult(s.result, s.request);
+          aiSuggestions.set(match.item.key, { ...s, result });
+        } catch {
+          continue;
+        }
+      }
     }
     for (const [k, v] of record.reviewDrafts) {
       const targetKey = remap(k);
@@ -464,18 +499,61 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     render();
   }
 
-  function aiCandidates() {
+  function selectedResume(): Source | undefined {
+    const docs = savedState?.documents;
+    if (!docs?.length) return undefined;
+    for (const docId of resumeOverrides.values()) {
+      const hit = docs.find((d) => d.id === docId);
+      if (hit) return hit;
+    }
+    const primary = primaryFrame(frameResults);
+    const context = {
+      jobTitle: primary?.optionalContext?.jobTitle,
+      jobDescription: primary?.optionalContext?.descriptionPreview
+    };
+    if (docs.length > 1 && (context.jobTitle || context.jobDescription)) {
+      const ranked = compatibleResumes(docs, {}, context);
+      if (ranked[0]) return ranked[0];
+    }
+    return docs.at(-1);
+  }
+  async function refreshResumeIntel() {
+    const resume = selectedResume();
+    if (!resume?.hash) {
+      activeResumeIntel = undefined;
+      return undefined;
+    }
+    activeResumeIntel = await getResumeIntelligence(resume.hash).catch(() => undefined);
+    return activeResumeIntel;
+  }
+  function aiCandidates(includeIntel = true) {
     if (!savedState || !sessionActive) return [];
     const app = application(),
       primary = primaryFrame(frameResults),
       description = primary?.optionalContext?.descriptionPreview || '';
     const page = pageId();
+    const activeResume = selectedResume();
+    const resumeContext = activeResume
+      ? {
+          source: activeResume,
+          intelligence:
+            includeIntel && activeResumeIntel?.hash === activeResume.hash ? activeResumeIntel : undefined
+        }
+      : undefined;
     return allQuestions.map((q, index) => {
       const item = plan.find((p) => p.key === q.controlKey);
       if (!item || q.frameId !== primary?.diagnostics.frameId)
         return { q, item, reason: 'Outside the active form' };
       if (drafts.has(item.key)) return { q, item, reason: 'Candidate draft' };
-      const { request, reason } = prepareAiRequest(q, item, savedState!, app, answers, description);
+      const { request, reason } = prepareAiRequest(
+        q,
+        item,
+        savedState!,
+        app,
+        answers,
+        description,
+        resumeContext
+      );
       if (request) {
         request.applicationIdentity = activeSessionId;
         request.applicationSession = page;
@@ -484,8 +562,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       return { q, item, request, reason };
     });
   }
-  function eligibleAiQuestions() {
-    return aiCandidates().filter(
+  function eligibleAiQuestions(includeIntel = true) {
+    return aiCandidates(includeIntel).filter(
       (e): e is { q: UniversalQuestion; item: FillPlanItem; request: AiRequest; reason: string } => !!e.request
     );
   }
@@ -504,7 +582,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         (e) => aiSuggestions.get(e.item.key)?.result.proposedAnswer && !aiRejected.has(e.item.key)
       )
         ? 'Suggestions ready · Review before filling'
-        : 'Needs clarification · Add your own answers';
+        : [...aiSuggestions.values()].some((s) => 'validationError' in s.result)
+          ? 'Validation failed · Review the affected questions'
+          : 'Needs clarification · Add your own answers';
     return pageAiAttempts.get(currentPage)
       ? 'Page already requested · No current suggestions'
       : 'Preparing AI context';
@@ -529,6 +609,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         render();
         return;
       }
+      await refreshResumeIntel();
       await restoreAiPage();
       const attempts = pageAiAttempts.get(pageKey) || 0;
       if (
@@ -546,9 +627,20 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         render();
         return;
       }
+      const activeResume = selectedResume();
+      const rawResumeText = activeResume?.normalizedText || activeResume?.text || '';
+      const resumeBootstrap =
+        activeResume &&
+        activeResume.hash &&
+        eligible.some((entry) => needsResumeContext(entry.request)) &&
+        rawResumeText.trim() &&
+        activeResumeIntel?.hash !== activeResume.hash
+          ? { sourceId: activeResume.id, hash: activeResume.hash, text: rawResumeText }
+          : undefined;
       pageAiAttempts.set(pageKey, attempts + 1);
       batchPending = true;
       aiFailure = '';
+      resumeIntelWarning = '';
       aiStage = 'Preparing AI context';
       render();
       const identity = application().identity;
@@ -562,8 +654,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             aiStage = stage;
             render();
           },
-          retry
+          retry,
+          resumeBootstrap
         );
+        if (response.resumeIntelligenceSaved && activeResume) {
+          bootstrappedResumeHashes.set(pageKey, activeResume.hash);
+          await refreshResumeIntel();
+        }
+        if (response.resumeIntelligenceWarning) resumeIntelWarning = response.resumeIntelligenceWarning;
         aiUsage.set(pageKey, response.usage);
         await recordAiMetric(
           { calls: response.calls, ...response.usage, cacheHits: response.cacheHits },
@@ -577,15 +675,26 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           !settings.aiEnabled
         )
           return;
-        const latest = eligibleAiQuestions();
+        // Recheck the inputs as sent. First-use extraction can change ranking,
+        // summaries and the five-entry cutoff before the same response is rendered.
+        const latest = eligibleAiQuestions(!resumeBootstrap);
         for (const [index, e] of eligible.entries()) {
           const match = latest.find((v) => v.request.question.id === e.request.question.id);
-          if (match && aiCacheKey(match.request) === aiCacheKey(e.request))
+          if (match && aiCacheKey(match.request) === aiCacheKey(e.request)) {
+            const extra = response.supplementalEvidence?.[e.request.question.id] || [];
+            const existingIds = new Set(e.request.evidence.map((ev) => ev.id));
+            const enrichedRequest = extra.length
+              ? {
+                  ...e.request,
+                  evidence: [...e.request.evidence, ...extra.filter((ev) => !existingIds.has(ev.id))]
+                }
+              : e.request;
             aiSuggestions.set(match.item.key, {
-              request: e.request,
+              request: enrichedRequest,
               result: response.results[index],
               session: application().session
             });
+          }
         }
         await saveAiLedger(pageKey);
         queueSessionSnapshot();
@@ -711,6 +820,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     aiReviewDrafts.clear();
     aiRejected.clear();
     aiApproved.clear();
+    bootstrappedResumeHashes.clear();
+    activeResumeIntel = undefined;
+    resumeIntelWarning = '';
     if (nextPhase !== 'submitted') {
       learning.clear();
       reviewAnswers = [];
@@ -1239,7 +1351,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       }
       select.onchange = () => {
         resumeOverrides.set(entry.fileKey!, select.value);
+        aiSuggestions.clear();
+        aiReviewDrafts.clear();
         rebuildPlan();
+        void refreshResumeIntel().then(() => {
+          if (sessionActive) render();
+        });
         render();
       };
       pickerLabel.append(select);
@@ -1804,7 +1921,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       settings.pageAiConsent &&
       config?.unlocked &&
       pageAiAttempts.get(currentPage) &&
-      !aiSuggestions.size &&
+      (!aiSuggestions.size || [...aiSuggestions.values()].every((s) => 'validationError' in s.result)) &&
       eligibleAiQuestions().length
     ) {
       const retry = document.createElement('button');
@@ -2029,7 +2146,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         config,
         usage: aiUsage.get(currentPage),
         attempts: pageAiAttempts.get(currentPage) || 0,
-        aiStatus: aiFailure || aiStatusText(),
+        aiStatus: aiFailure || (resumeIntelWarning ? `${aiStatusText()} (${resumeIntelWarning})` : aiStatusText()),
         candidates: aiCandidates(),
         aiApproved,
         outcomes,
@@ -2218,6 +2335,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     permissionMessage = '';
     if (!opts?.isStepTransition) {
       phase = 'scanning';
+      onStatus('');
       render();
     }
     try {
@@ -2387,6 +2505,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       mergeFrameResults();
       lastStepSignature = stepSignature();
       rebuildPlan();
+      await refreshResumeIntel();
       await restoreAiPage();
       if (generation !== scanGeneration || navGen !== navigationGeneration) return;
       render();
@@ -2451,6 +2570,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       }
       mergeFrameResults();
       rebuildPlan();
+      await refreshResumeIntel();
       await restoreAiPage();
       if (navGen !== navigationGeneration || !sessionActive) return;
       render();
@@ -2486,6 +2606,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       void markApplicationSession(recordedId, state, recordedEvidence).catch(() => {});
     }
     clearSessionState(nextPhase);
+    const stopGen = scanGeneration;
     if (tabId !== undefined) {
       void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId }).catch(() => {});
       await Promise.all(
@@ -2497,8 +2618,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         .sendMessage({ type: 'applypilot:session-badge', tabId, active: false, count: 0 })
         .catch(() => {});
     }
+    if (scanGeneration !== stopGen) return;
     await persistSessionMeta(true, true);
-    if (!silent) onStatus('Stopped. ApplyPilot is inactive on this page.');
+    if (!silent && !sessionActive && phase === nextPhase)
+      onStatus('Stopped. ApplyPilot is inactive on this page.');
     render();
   }
 

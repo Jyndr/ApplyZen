@@ -16,6 +16,35 @@ Vitest runs grouped domain suites. Provider tests use mocked responses. Vault te
 
 The unit entry point is `tests/unit.test.ts`. Resolution, AI, isolated credential mocks and benchmarks have dedicated suites. Browser tests start in `tests/browser/browser.spec.ts`. The other suites cover application transitions and uploads, controls, questions, providers, and the generated and curated matrix. Use the existing group for new regressions.
 
+## StackCart answer regression
+
+Run `npm test -- tests/ai.test.ts tests/resolution.test.ts` and, after building, `npx playwright test tests/browser/providers.spec.ts -g StackCart`. The local form uses synthetic facts. The extension runs in Chromium with a simulated provider response. This verifies the adapter, worker, panel and website interactions. It does not measure live model behavior.
+
+The earlier AI fixtures at `57b9fb6` and the implementation at `140f518` already required literal option substrings and exact evidence IDs. The later working-tree changes hoisted even single-use evidence, assigned excerpt IDs by retrieval rank, and reranked evidence after first-use extraction. Those changes made question scope harder to follow and could hide a validated result when the new ranking changed the original evidence set. Generic prior experience also lost its retrieval signal because “experience” was a stop word and the intent boost required a positive score. Validation exceptions were displayed as missing candidate information.
+
+The seven-field fixture originally batched all seven questions. The expected trace after repair is as follows.
+
+| Stage | Expected observation |
+| --- | --- |
+| Local planning | The role matches the heading, a reviewed internship supports prior experience, and saved work mode and notice period map to four verified website values in total. |
+| Request | One generation for three remaining questions. The fit question includes `projects.0` alongside other relevant references. |
+| Response and parsing | The simulated Responses API returns JSON in reverse question order. The adapter parses the output text and question IDs restore the association. |
+| Validation and UI | ` Projects[0] ` resolves to `projects.0`. The mock appends an invented hackathon win. The fit editor retains the backend experience summary and prospective benefit and omits the win. The source excerpt is initially collapsed. Expanding it leaves the draft unchanged. Only the approved answer reaches the form. `projects.99` produces a validation error. An ended job leaves current employment open for clarification. Both fields stay blank. |
+
+The answer-quality cases cover serialized records, extra response fields, evidence IDs in prose, unrelated education or jobs, unsolicited links and unsupported employment, qualifications, availability, technologies and metrics. A percentage tied to latency cannot establish revenue growth. An internship cannot establish five years of work experience. The same tests accept a first-person paraphrase of approved contributions, an explanation of prospective value, and an explicitly requested URL with exact evidence. The StackCart provider fixture supplies the example prose, so it checks separation and validation rather than live writing quality.
+
+## Project-backed fit answers
+
+Run `npm test -- tests/ai.test.ts -t "project-backed fit answers"`. The regression goes through `prepareAiRequest` and `validateAiResult` with the supplied synthetic Cloud Video Storage Platform fixture. It checks that the request retains the final HLS implementation detail, verifies paraphrases of several contributions and rejects invented employment, qualifications, metrics, technology, achievements and responsibilities. Three simulated zones cannot establish production deployment. An S3-inspired design cannot establish Amazon S3 usage.
+
+A second fixture describes a PostgreSQL service with a React admin view. The former `validateNarrative` required a matching content word per factual sentence and at least one match overall. That rejected “I have hands-on experience building backend systems” even when the ID resolved correctly. The worker returned a per-question validation error and the panel displayed it. The regression accepts the summary with the cited service and rejects it with only a skill, a frontend project or an unrelated education record.
+
+Tests check that one independent unsupported sentence or clause can be removed and that validating the repaired result again leaves it unchanged. They also check that ambiguous provider flags and invalid evidence IDs fail before review. The StackCart browser test covers the approval boundary with one simulated generation.
+
+On 2026-12-24 the production build passed. All 165 Vitest tests and all 190 Playwright tests passed with `GENERATED_FORMS=1`, including the Brave smoke check. Provider responses were simulated. The benchmark limitations below still apply.
+
+Use synthetic inputs for diagnostics. Do not log raw provider bodies, candidate text or credentials.
+
 ## Benchmarks
 
 Reports under ignored `benchmark-results/` are regenerated locally. Tests check safety and enumeration invariants. Inspect reported misses separately.
