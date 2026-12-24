@@ -89,46 +89,94 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   clearBadge(tabId);
 });
 
+function originOf(url?: string): string {
+  if (!url) return '';
+  try {
+    return new URL(url).origin;
+  } catch {
+    return '';
+  }
+}
+
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
+  if (info.url && !info.status) {
+    const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
+      | import('../features/application/application-session').SessionMeta
+      | undefined;
+    if (meta?.tabId === tabId && !meta.stopped && meta.sessionId) {
+      const curOrigin = originOf(info.url);
+      if (curOrigin && curOrigin === originOf(meta.url)) {
+        await chrome.storage.session.set({
+          applypilotSessionMeta: { ...meta, url: info.url, updatedAt: Date.now() }
+        });
+      }
+    }
+    return;
+  }
   if (info.status === 'loading') {
     clearBadge(tabId);
     return;
   }
   if (info.status === 'complete') {
+    const curOrigin = originOf(tab.url);
     const nav = await pendingNavByTab.get(tabId);
-    if (!nav) return;
-    if (Date.now() > nav.expiresAt) {
-      pendingNavByTab.delete(tabId);
-      return;
-    }
-    let curOrigin = '';
-    try {
-      curOrigin = tab.url ? new URL(tab.url).origin : '';
-    } catch {
-      curOrigin = '';
-    }
-    // Preserve authorized session ONLY across same-origin step transitions triggered by the user clicking Next/Continue/Submit.
-    if (!curOrigin || curOrigin !== nav.origin) {
-      pendingNavByTab.delete(tabId);
-      return;
-    }
-    pendingNavByTab.delete(tabId);
     const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
       | import('../features/application/application-session').SessionMeta
       | undefined;
-    if (meta?.tabId !== tabId || meta.sessionId !== nav.sessionId) return;
-    await chrome.storage.session.set({
-      applypilotSessionMeta: { ...meta, url: tab.url, checkSubmission: nav.isFinalSubmission }
-    });
-    void chrome.runtime
-      .sendMessage({
-        type: 'applypilot:step-navigation-complete',
-        tabId,
-        sessionId: nav.sessionId,
-        url: tab.url || '',
-        isFinalSubmission: nav.isFinalSubmission
-      })
-      .catch(() => {});
+    if (nav) {
+      pendingNavByTab.delete(tabId);
+      if (Date.now() > nav.expiresAt) {
+        // Fall through to active session check below if the same-origin session is still active.
+      } else {
+        if (!curOrigin || curOrigin !== nav.origin) return;
+        if (meta?.tabId !== tabId || meta.sessionId !== nav.sessionId || meta.stopped) return;
+        await chrome.storage.session.set({
+          applypilotSessionMeta: {
+            ...meta,
+            url: tab.url || meta.url,
+            checkSubmission: nav.isFinalSubmission,
+            updatedAt: Date.now()
+          }
+        });
+        void chrome.runtime
+          .sendMessage({
+            type: 'applypilot:step-navigation-complete',
+            tabId,
+            sessionId: nav.sessionId,
+            url: tab.url || '',
+            isFinalSubmission: nav.isFinalSubmission
+          })
+          .catch(() => {});
+        return;
+      }
+    }
+    // Preserve an explicitly activated session across ordinary same-origin navigation even when
+    // the button label was unconventional, the worker suspended, or pending nav timed out.
+    if (
+      meta?.tabId === tabId &&
+      meta.sessionId &&
+      !meta.stopped &&
+      curOrigin &&
+      curOrigin === originOf(meta.url)
+    ) {
+      await chrome.storage.session.set({
+        applypilotSessionMeta: {
+          ...meta,
+          url: tab.url || meta.url,
+          checkSubmission: false,
+          updatedAt: Date.now()
+        }
+      });
+      void chrome.runtime
+        .sendMessage({
+          type: 'applypilot:step-navigation-complete',
+          tabId,
+          sessionId: meta.sessionId,
+          url: tab.url || '',
+          isFinalSubmission: false
+        })
+        .catch(() => {});
+    }
   }
 });
 
@@ -157,7 +205,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       sessionId: String(msg.sessionId || ''),
       origin: msg.origin,
       isFinalSubmission: !!msg.isFinalSubmission,
-      expiresAt: Date.now() + 20_000
+      expiresAt: Date.now() + 30_000
     });
   }
   if (
@@ -170,7 +218,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       sessionId: String(msg.sessionId || ''),
       origin: msg.origin,
       isFinalSubmission: true,
-      expiresAt: Date.now() + 20_000
+      expiresAt: Date.now() + 30_000
     });
   }
   if (
@@ -184,7 +232,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       sessionId: String(msg.sessionId || ''),
       origin: msg.origin,
       isFinalSubmission: false,
-      expiresAt: Date.now() + 20_000
+      expiresAt: Date.now() + 30_000
     });
   }
   if (msg?.type === 'applypilot:clear-step-nav') {

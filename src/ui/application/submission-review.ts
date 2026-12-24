@@ -2,8 +2,24 @@ import { scopes } from '../../core/answers/answer-memory';
 import type { SubmissionOutcome } from '../../core/questions/question-model';
 import type { LearnedAnswer } from '../../features/application/learning-session';
 
+const ICON_SUCCESS = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`;
+const ICON_WARN = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v5"/><path d="M12 16h.01"/></svg>`;
+const ICON_ERROR = `<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="m15 9-6 6"/><path d="m9 9 6 6"/></svg>`;
+
+export interface SubmissionMetadata {
+  title?: string;
+  company?: string;
+  url?: string;
+  submittedAt: string;
+  referenceNumber?: string;
+  confirmedBy: 'website' | 'user';
+  failureMessage?: string;
+  evidence?: string[];
+}
+
 interface ReviewContext {
   lastSubmissionOutcome: SubmissionOutcome;
+  meta?: SubmissionMetadata;
   reviewAnswers: LearnedAnswer[];
   reviewSelected: Set<string>;
   reviewValues: Map<string, string>;
@@ -13,10 +29,44 @@ interface ReviewContext {
   approveLearning: (replace?: boolean, onlyKey?: string) => Promise<void>;
   render: () => void;
   done: () => void;
+  openHistory: () => void;
   skipLearning: () => void;
 }
+
+function makeIcon(cls: string, svg: string): HTMLDivElement {
+  const wrap = document.createElement('div');
+  wrap.className = `ui-submission-icon ${cls}`;
+  wrap.innerHTML = svg;
+  return wrap;
+}
+
+function formatTimestamp(iso?: string): string {
+  if (!iso) return '';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '';
+  return date.toLocaleString(undefined, {
+    month: 'short',
+    day: 'numeric',
+    year: 'numeric',
+    hour: 'numeric',
+    minute: '2-digit'
+  });
+}
+
+function metaRow(label: string, value: string): HTMLDivElement {
+  const row = document.createElement('div');
+  row.className = 'ui-submission-meta-row';
+  const dt = document.createElement('dt');
+  dt.textContent = label;
+  const dd = document.createElement('dd');
+  dd.textContent = value;
+  row.append(dt, dd);
+  return row;
+}
+
 export function submissionReview({
   lastSubmissionOutcome,
+  meta,
   reviewAnswers,
   reviewSelected,
   reviewValues,
@@ -26,35 +76,63 @@ export function submissionReview({
   approveLearning,
   render,
   done,
+  openHistory,
   skipLearning
 }: ReviewContext) {
   const card = document.createElement('div');
   card.className = 'ui-submitted-card';
   card.id = 'submitted-card';
+  const websiteConfirmed = lastSubmissionOutcome.status === 'verified';
   const heading = document.createElement('h2');
-  heading.textContent =
-    lastSubmissionOutcome.status === 'verified'
-      ? 'Application submitted successfully'
-      : 'Submission confirmed by you';
+  heading.textContent = websiteConfirmed ? 'Application submitted successfully' : 'Submission confirmed by you';
   const sub = document.createElement('p');
-  sub.textContent = lastSubmissionOutcome.message || 'Confirmed on the webpage. Active scanning has stopped.';
-  card.append(heading, sub);
-  if (lastSubmissionOutcome.referenceNumber) {
+  sub.textContent =
+    lastSubmissionOutcome.message ||
+    (websiteConfirmed
+      ? 'The website confirmed your submission. Active monitoring has stopped.'
+      : 'Marked as submitted based on your confirmation. Active monitoring has stopped.');
+  card.append(makeIcon('is-success', ICON_SUCCESS), heading, sub);
+
+  const refNum = meta?.referenceNumber || lastSubmissionOutcome.referenceNumber;
+  if (refNum) {
     const ref = document.createElement('p');
     ref.className = 'ui-ref-badge';
-    ref.textContent = `Reference: ${lastSubmissionOutcome.referenceNumber}`;
+    ref.textContent = `Reference: ${refNum}`;
     card.append(ref);
   }
+
+  const dl = document.createElement('dl');
+  dl.className = 'ui-submission-meta';
+  if (meta?.title) dl.append(metaRow('Role', meta.title));
+  if (meta?.company) dl.append(metaRow('Company', meta.company));
+  dl.append(metaRow('Status', websiteConfirmed ? 'Confirmed by website' : 'Confirmed by you'));
+  const ts = formatTimestamp(meta?.submittedAt);
+  if (ts) dl.append(metaRow('Completed', ts));
+  card.append(dl);
+
+  const actions = document.createElement('div');
+  actions.className = 'ui-submission-actions';
+  const historyBtn = document.createElement('button');
+  historyBtn.type = 'button';
+  historyBtn.className = 'btn-secondary btn-sm';
+  historyBtn.textContent = 'View history';
+  historyBtn.onclick = openHistory;
   const doneBtn = document.createElement('button');
   doneBtn.type = 'button';
-  doneBtn.className = 'btn-ghost';
-  doneBtn.textContent = 'Done';
+  doneBtn.className = 'btn-ghost btn-sm';
+  doneBtn.textContent = 'Return to dashboard';
   doneBtn.onclick = done;
+  actions.append(historyBtn, doneBtn);
+
   if (reviewAnswers.length) {
+    const learnWrap = document.createElement('div');
+    learnWrap.className = 'ui-submission-learning';
+    const learnTitle = document.createElement('h3');
+    learnTitle.textContent = 'Save new answers for future applications';
     const prompt = document.createElement('p');
     prompt.textContent =
       'You answered new questions during this application. Would you like ApplyPilot to remember them for future applications?';
-    card.append(prompt);
+    learnWrap.append(learnTitle, prompt);
     for (const a of reviewAnswers) {
       const row = document.createElement('div');
       row.className = 'memory-row';
@@ -99,6 +177,7 @@ export function submissionReview({
           'Conflicts with saved information. Choose Replace to approve this correction, or deselect to keep the saved value.';
         const replace = document.createElement('button');
         replace.type = 'button';
+        replace.className = 'btn-secondary btn-sm';
         replace.textContent = 'Replace saved value';
         replace.onclick = () => {
           reviewConflicts.delete(a.key);
@@ -106,26 +185,32 @@ export function submissionReview({
         };
         row.append(conflict, replace);
       }
-      card.append(row);
+      learnWrap.append(row);
     }
+    card.append(learnWrap);
     const approve = document.createElement('button');
     approve.type = 'button';
+    approve.style.width = '100%';
+    approve.style.marginTop = '10px';
     approve.textContent = 'Remember selected answers';
     approve.onclick = () => void approveLearning();
     const skip = document.createElement('button');
     skip.type = 'button';
-    skip.className = 'btn-secondary';
+    skip.className = 'btn-ghost btn-sm';
     skip.textContent = 'Skip learning';
     skip.onclick = skipLearning;
-    card.append(approve, skip);
+    card.append(approve);
+    actions.prepend(skip);
   }
-  card.append(doneBtn);
+  card.append(actions);
   return card;
 }
+
 export function unconfirmedSubmission(
   rescanActiveTab: () => Promise<void>,
   stopScan: () => Promise<void>,
-  confirm: () => void
+  confirm: () => void,
+  evidence: string[] = []
 ) {
   const card = document.createElement('div');
   card.className = 'ui-unconfirmed-card';
@@ -135,8 +220,53 @@ export function unconfirmedSubmission(
   const sub = document.createElement('p');
   sub.textContent =
     'ApplyPilot could not verify an explicit confirmation message. Check the webpage directly — ApplyPilot will not retry automatically.';
+  card.append(makeIcon('is-warn', ICON_WARN), heading, sub);
+  if (evidence.length) {
+    const note = document.createElement('p');
+    note.className = 'ui-submission-evidence';
+    note.textContent = evidence[0];
+    card.append(note);
+  }
   const row = document.createElement('div');
-  row.className = 'ux-session-actions';
+  row.className = 'ui-submission-actions';
+  const checkBtn = document.createElement('button');
+  checkBtn.type = 'button';
+  checkBtn.className = 'btn-sm';
+  checkBtn.textContent = 'Check page again';
+  checkBtn.onclick = () => void rescanActiveTab();
+  const confirmBtn = document.createElement('button');
+  confirmBtn.type = 'button';
+  confirmBtn.className = 'btn-secondary btn-sm';
+  confirmBtn.textContent = 'I confirmed submission on the website';
+  confirmBtn.onclick = confirm;
+  const doneBtn = document.createElement('button');
+  doneBtn.type = 'button';
+  doneBtn.className = 'btn-ghost btn-sm';
+  doneBtn.textContent = 'Return to dashboard';
+  doneBtn.onclick = () => void stopScan();
+  row.append(checkBtn, confirmBtn, doneBtn);
+  card.append(row);
+  return card;
+}
+
+export function failedSubmission(
+  message: string,
+  rescanActiveTab: () => Promise<void>,
+  stopScan: () => Promise<void>
+) {
+  const card = document.createElement('div');
+  card.className = 'ui-failed-card';
+  card.id = 'submission-failed-card';
+  const heading = document.createElement('h2');
+  heading.textContent = 'Submission failed';
+  const sub = document.createElement('p');
+  sub.textContent =
+    message || 'The website reported a submission error. Review the page directly before trying again.';
+  const safety = document.createElement('p');
+  safety.className = 'ui-submission-evidence';
+  safety.textContent = 'ApplyPilot will never resubmit automatically.';
+  const row = document.createElement('div');
+  row.className = 'ui-submission-actions';
   const checkBtn = document.createElement('button');
   checkBtn.type = 'button';
   checkBtn.className = 'btn-secondary btn-sm';
@@ -145,15 +275,9 @@ export function unconfirmedSubmission(
   const doneBtn = document.createElement('button');
   doneBtn.type = 'button';
   doneBtn.className = 'btn-ghost btn-sm';
-  doneBtn.textContent = 'Done';
+  doneBtn.textContent = 'Return to dashboard';
   doneBtn.onclick = () => void stopScan();
   row.append(checkBtn, doneBtn);
-  const confirmBtn = document.createElement('button');
-  confirmBtn.type = 'button';
-  confirmBtn.className = 'btn-secondary btn-sm';
-  confirmBtn.textContent = 'I confirmed submission on the website';
-  confirmBtn.onclick = confirm;
-  row.append(confirmBtn);
-  card.append(heading, sub, row);
+  card.append(makeIcon('is-error', ICON_ERROR), heading, sub, safety, row);
   return card;
 }

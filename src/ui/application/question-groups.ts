@@ -1,10 +1,11 @@
 import { type AiResult } from '../../ai/answer-assistance';
-import { type FillPlanItem } from '../../core/answers/answer-resolver';
+import { type FillPlanItem, type UploadStage } from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalQuestion, ValidationIssue } from '../../core/questions/question-model';
 import { partialReason } from './answer-controls';
 
 import type { WorkflowPhase } from './application-navigation';
+import type { FillOutcome } from './page-plan';
 interface GroupInput {
   allQuestions: UniversalQuestion[];
   allDetectedFields: DetectedField[];
@@ -15,7 +16,20 @@ interface GroupInput {
   validationErrors: ReadonlyMap<string, string>;
   aiSuggestions: ReadonlyMap<string, { result: AiResult }>;
   aiRejected: ReadonlySet<string>;
+  outcomes?: ReadonlyMap<string, FillOutcome>;
   filling: boolean;
+}
+export interface ResumeUploadRow {
+  label: string;
+  note: string;
+  stage: UploadStage;
+  required?: boolean;
+  fileDocId?: string;
+  fileName?: string;
+  fileKey?: string;
+  fileFrameId?: number;
+  field?: DetectedField;
+  question?: UniversalQuestion;
 }
 export function groupQuestions({
   allQuestions,
@@ -27,6 +41,7 @@ export function groupQuestions({
   validationErrors,
   aiSuggestions,
   aiRejected,
+  outcomes,
   filling
 }: GroupInput) {
   const issueByField = new Map<string, string>();
@@ -58,6 +73,7 @@ export function groupQuestions({
   }> = [];
   let suggested = 0,
     requiredSuggestions = 0;
+  const resumeUploadRows: ResumeUploadRow[] = [];
   const manualWebsiteRows: Array<{
     label: string;
     note: string;
@@ -120,15 +136,22 @@ export function groupQuestions({
     }
 
     if (q.questionType === 'file' || field?.type === 'file') {
+      const outcome = item ? outcomes?.get(item.key) : undefined;
       if (item?.status === 'ready' && field?.type === 'file' && q.autofillStatus === 'supported') {
-        manualWebsiteRows.push({
+        // Attempted automatically first — surface cleanly as an active Resume upload card, not buried in manual fallback.
+        resumeUploadRows.push({
           label: q.originalText,
-          note: filling ? 'Attaching saved resume…' : 'Ready to attach ' + item.fileName,
+          note: filling
+            ? `Attaching ${item.fileName || 'saved resume'}…`
+            : `Selected locally · Ready to attach ${item.fileName || 'saved resume'}`,
+          stage: filling ? 'uploading' : 'selected-local',
           required: q.required === 'required',
           fileDocId: item.fileDocId,
           fileName: item.fileName,
           fileKey: filling ? undefined : q.controlKey,
-          fileFrameId: q.frameId
+          fileFrameId: q.frameId,
+          field,
+          question: q
         });
       } else {
         manualWebsiteRows.push({
@@ -137,9 +160,11 @@ export function groupQuestions({
             serverErr ||
             (item?.status === 'failed' || item?.note?.startsWith('No compatible')
               ? item.note
-              : item?.fileDocId
-                ? 'Upload using the page file dialog · Download the saved resume and choose it on the website if the picker is protected.'
-                : 'Upload directly on the website') ||
+              : outcome?.reason
+                ? outcome.reason
+                : item?.fileDocId
+                  ? 'Upload using the page file dialog · Download the saved resume and choose it on the website if the picker is protected.'
+                  : 'Upload directly on the website') ||
             'Choose a file on the website',
           required: q.required === 'required' && q.answerState !== 'has-value',
           fileDocId: item?.fileDocId,
@@ -222,11 +247,17 @@ export function groupQuestions({
   }
 
   const requiredManual = manualWebsiteRows.filter((r) => r.required).length;
+  const requiredUploads = resumeUploadRows.filter((r) => r.required).length;
   const partialCount =
     requiredNeeds.filter((r) => !!r.partialNote).length + optionalNeeds.filter((r) => !!r.partialNote).length;
   const invalidCount = requiredNeeds.filter((r) => !!r.serverError || validationErrors.has(r.item.key)).length;
   const totalTrackable =
-    suggested + completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
+    suggested +
+    completedRows.length +
+    requiredNeeds.length +
+    optionalNeeds.length +
+    resumeUploadRows.length +
+    manualWebsiteRows.length;
 
   return {
     generalIssues,
@@ -235,6 +266,8 @@ export function groupQuestions({
     optionalNeeds,
     suggested,
     requiredSuggestions,
+    resumeUploadRows,
+    requiredUploads,
     manualWebsiteRows,
     requiredManual,
     partialCount,

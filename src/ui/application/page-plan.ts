@@ -1,5 +1,10 @@
 import { findAnswers, type ApplicationContext } from '../../core/answers/answer-memory';
-import { buildFillPlan, type FillPlanItem, type PostFillVerification } from '../../core/answers/answer-resolver';
+import {
+  buildFillPlan,
+  type FillPlanItem,
+  type PostFillVerification,
+  type UploadStage
+} from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalExtractionResult, UniversalQuestion } from '../../core/questions/question-model';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
@@ -13,6 +18,7 @@ export type FillOutcome = {
   value: string;
   ok: boolean;
   reason?: string;
+  uploadStage?: UploadStage;
   byApplyPilot: boolean;
   verification?: PostFillVerification;
 };
@@ -29,6 +35,7 @@ interface PagePlanInput {
   knowledgeDraft: Knowledge;
   drafts: Map<string, string>;
   outcomes: Map<string, FillOutcome>;
+  resumeOverrides?: ReadonlyMap<string, string>;
 }
 export function buildPagePlan({
   savedState,
@@ -42,7 +49,8 @@ export function buildPagePlan({
   latestDocument,
   knowledgeDraft,
   drafts,
-  outcomes
+  outcomes,
+  resumeOverrides
 }: PagePlanInput): FillPlanItem[] {
   const doc = savedState?.documents.at(-1) || latestDocument;
 
@@ -72,10 +80,19 @@ export function buildPagePlan({
       !field.existingValue &&
       savedState?.documents.length
     ) {
-      const [selected] = compatibleResumes(savedState.documents, {
-        ...field,
-        instructions: field.label + ' ' + (question?.instructions || '')
-      });
+      const compatible = compatibleResumes(
+        savedState.documents,
+        {
+          ...field,
+          instructions: field.label + ' ' + (question?.instructions || '')
+        },
+        {
+          jobTitle: primary?.optionalContext?.jobTitle,
+          jobDescription: primary?.optionalContext?.descriptionPreview
+        }
+      );
+      const overrideId = resumeOverrides?.get(field.key);
+      const selected = (overrideId && compatible.find((d) => d.id === overrideId)) || compatible[0];
       if (selected) {
         item.fileDocId = selected.id;
         item.fileName = item.value = item.displayValue = selected.name;

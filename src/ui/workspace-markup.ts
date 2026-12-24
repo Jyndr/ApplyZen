@@ -2,6 +2,7 @@
 const ICON_USER = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/></svg>`;
 export const ICON_MAXIMIZE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
 export const ICON_MINIMIZE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>`;
+export const ICON_RESTORE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
 export const ICON_COLLAPSE = `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="18" height="18" x="3" y="3" rx="2"/><path d="M15 3v18"/><path d="m8 9 3 3-3 3"/></svg>`;
 
 export const workspaceMarkup = `
@@ -14,11 +15,29 @@ export const workspaceMarkup = `
   </div>
   <div class="header-actions" role="toolbar" aria-label="ApplyPilot controls">
     <button id="open-profile-btn" class="icon-btn" type="button" title="Profile" aria-label="Profile">${ICON_USER}</button>
-  <button id="nav-settings" title="Settings" aria-label="Settings" class="icon-btn" type="button"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="m10 2 4 0 1 3 3 1 3 0 1 4-2 2 2 2-1 4-3 0-3 1-1 3h-4l-1-3-3-1H3l-1-4 2-2-2-2 1-4h3l3-1z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
-    <button id="collapse-panel-btn"  class="icon-btn" type="button" title="Collapse workspace" aria-label="Collapse workspace">${ICON_MINIMIZE}</button>
+    <button id="nav-settings" title="Settings" aria-label="Settings" class="icon-btn" type="button"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="m10 2 4 0 1 3 3 1 3 0 1 4-2 2 2 2-1 4-3 0-3 1-1 3h-4l-1-3-3-1H3l-1-4 2-2-2-2 1-4h3l3-1z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
+    <button id="collapse-panel-btn" class="icon-btn" type="button" aria-expanded="true" title="Minimize workspace" aria-label="Minimize workspace">${ICON_MINIMIZE}</button>
     <button id="open-full-view" class="icon-btn" type="button" aria-label="Open full window" title="Open full window">${ICON_MAXIMIZE}</button>
   </div>
 </header>
+<section id="minimized-bar" class="minimized-bar" aria-label="Minimized ApplyPilot summary" hidden>
+  <div class="minimized-bar-main">
+    <div class="minimized-bar-top">
+      <span id="minimized-status-pill" class="pill-muted">Ready</span>
+      <span id="minimized-meta" class="minimized-meta"></span>
+    </div>
+    <p id="minimized-title" class="minimized-title">ApplyPilot</p>
+    <p id="minimized-subtitle" class="minimized-subtitle">No active application</p>
+    <div id="minimized-progress" class="ui-progress minimized-progress" role="progressbar" aria-label="Application completion" aria-valuenow="0" hidden>
+      <div id="minimized-progress-fill" class="ui-progress-fill" style="width:0%"></div>
+    </div>
+  </div>
+  <div class="minimized-bar-actions">
+    <button id="minimized-scan-btn" class="btn-secondary btn-sm" type="button" hidden>Scan tab</button>
+    <button id="minimized-expand-btn" class="btn-sm" type="button">Restore</button>
+  </div>
+  <p id="minimized-note" class="minimized-note">Browser side-panel width is controlled by the browser.</p>
+</section>
 <nav id="workspace-nav" class="subtabs workspace-nav" aria-label="ApplyPilot sections">
   <button id="back-to-app-btn" title="Back to application" type="button">Assistant</button>
   <button id="nav-profile" type="button">Profile</button>

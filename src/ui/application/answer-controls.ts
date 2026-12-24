@@ -107,7 +107,8 @@ export function renderCompletedRow(
   q: UniversalQuestion,
   item: FillPlanItem,
   byBot: boolean,
-  copyText: (text: string, button: HTMLButtonElement) => Promise<void>
+  copyText: (text: string, button: HTMLButtonElement) => Promise<void>,
+  stageLabel?: string
 ): HTMLElement {
   const details = document.createElement('details');
   details.className = 'ui-done-row';
@@ -122,15 +123,17 @@ export function renderCompletedRow(
   const check = document.createElement('span');
   check.className = 'ui-done-check';
   check.textContent = '✓';
-  summary.title = byBot ? 'Filled by ApplyPilot' : 'Already on website';
+  summary.title = stageLabel || (byBot ? 'Filled by ApplyPilot' : 'Already on website');
   summary.append(name, val, check);
 
   const info = document.createElement('div');
   info.className = 'ui-done-detail';
   const origin = document.createElement('span');
-  origin.textContent = byBot
-    ? 'Filled by ApplyPilot (verified on page)'
-    : 'Already present on website (not saved to profile)';
+  origin.textContent =
+    stageLabel ||
+    (byBot
+      ? 'Filled by ApplyPilot (verified on page)'
+      : 'Already present on website (not saved to profile)');
   info.append(origin);
   if (formatted && item.type !== 'file') {
     const copy = document.createElement('button');

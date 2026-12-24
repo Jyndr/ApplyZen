@@ -1,5 +1,6 @@
 import { originPattern, requestAccess } from '../src/features/permissions/browser-access';
-import { incompatibility } from '../src/features/resume/resume-selection';
+import { compatibleResumes, incompatibility } from '../src/features/resume/resume-selection';
+import { classifyNavOrSubmitLabel } from '../src/content/application-actions';
 import { describe, expect, it, vi } from 'vitest';
 import {
   emptyState,
@@ -727,10 +728,66 @@ describe('Browser permission state', () => {
       vi.unstubAllGlobals();
     }
   });
-  it('uses MIME and size limits for resume selection', () => {
+  it('uses MIME and size limits for resume selection and ranks compatible resumes by relevance', () => {
     const resume = { name: 'Document.PDF', size: 5000, type: 'application/octet-stream' };
     expect(incompatibility(resume, { accept: 'application/pdf' })).toBeUndefined();
     expect(incompatibility(resume, { accept: '.txt' })).toContain('accepts');
     expect(incompatibility(resume, { instructions: 'Maximum file size 4 KB' })).toContain('size limit');
+    const docx = {
+      id: 'd1',
+      name: 'Backend_Engineer.docx',
+      type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      size: 4000,
+      hash: 'h1',
+      text: 'Go PostgreSQL Kubernetes distributed systems',
+      links: [],
+      warnings: [],
+      extractedAt: '2026-01-01T00:00:00.000Z'
+    };
+    const pdfFrontend = {
+      id: 'd2',
+      name: 'Frontend_Designer.pdf',
+      type: 'application/pdf',
+      size: 4000,
+      hash: 'h2',
+      text: 'Figma CSS React UI prototyping',
+      links: [],
+      warnings: [],
+      extractedAt: '2026-01-02T00:00:00.000Z'
+    };
+    const pdfBackend = {
+      id: 'd3',
+      name: 'Systems_Backend.pdf',
+      type: 'application/pdf',
+      size: 4000,
+      hash: 'h3',
+      text: 'Rust PostgreSQL Kubernetes backend APIs',
+      links: [],
+      warnings: [],
+      extractedAt: '2026-01-01T12:00:00.000Z'
+    };
+    // Explicit accept permits DOCX even if instructional prose mentions PDF preference.
+    expect(
+      incompatibility(docx, { accept: '.docx,.pdf', instructions: 'PDF preferred' })
+    ).toBeUndefined();
+    expect(compatibleResumes([docx, pdfFrontend], { accept: '.docx' }).map((d) => d.id)).toEqual(['d1']);
+    // Relevance picks backend PDF over newer frontend PDF for a backend role; ties stay newest-first.
+    expect(
+      compatibleResumes(
+        [docx, pdfBackend, pdfFrontend],
+        { accept: '.pdf,.docx' },
+        { jobTitle: 'Backend Systems Engineer', jobDescription: 'Kubernetes and PostgreSQL APIs' }
+      )[0].id
+    ).toBe('d3');
+  });
+  it('classifies generalized step navigation and final submit action labels', () => {
+    expect(classifyNavOrSubmitLabel('Save & Continue')).toBe('step');
+    expect(classifyNavOrSubmitLabel('Review')).toBe('step');
+    expect(classifyNavOrSubmitLabel('Next step 2 →')).toBe('step');
+    expect(classifyNavOrSubmitLabel('Suivant')).toBe('step');
+    expect(classifyNavOrSubmitLabel('Submit', { isSubmitType: true, hasForwardSibling: true })).toBe('step');
+    expect(classifyNavOrSubmitLabel('Submit application')).toBe('final');
+    expect(classifyNavOrSubmitLabel('Complete submission')).toBe('final');
+    expect(classifyNavOrSubmitLabel('Download resume')).toBe('none');
   });
 });

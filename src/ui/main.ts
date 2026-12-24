@@ -24,13 +24,14 @@ import './styles/forms.css';
 import './styles/profile.css';
 import './styles/settings.css';
 import './styles/workspace.css';
-import { ICON_COLLAPSE, ICON_MAXIMIZE, ICON_MINIMIZE, workspaceMarkup } from './workspace-markup';
+import { ICON_COLLAPSE, ICON_MINIMIZE, ICON_RESTORE, workspaceMarkup } from './workspace-markup';
 
 const urlParams = new URLSearchParams(location.search);
 const isExpandedView = urlParams.get('view') === 'full';
 const paramTabIdRaw = urlParams.get('tabId');
 const paramTabId = paramTabIdRaw && /^\d+$/.test(paramTabIdRaw) ? Number(paramTabIdRaw) : undefined;
 const initialViewParam = urlParams.get('panel');
+const explicitActivate = urlParams.get('activate') === '1';
 
 const app = $('app');
 app.innerHTML = workspaceMarkup;
@@ -68,7 +69,8 @@ function show(step: string) {
   }
   currentStep = step;
   app.dataset.screen = step;
-  $('workspace-nav').hidden = step === 'detect' || !state.onboardingStarted;
+  $('workspace-nav').hidden =
+    (step === 'detect' && !isExpandedView) || !state.onboardingStarted;
   if (step !== 'settings') {
     $<HTMLInputElement>('ai-api-key').value = '';
     $<HTMLInputElement>('ai-unlock-secret').value = '';
@@ -106,6 +108,7 @@ function show(step: string) {
     else $(nav).removeAttribute('aria-current');
   }
   app.classList.toggle('is-onboarding', !state.onboardingStarted && (step === 'upload' || step === 'profile'));
+  updateMinimizedSummary();
 }
 
 function render(draft = state.knowledge || blankKnowledge()) {
@@ -591,19 +594,160 @@ $<HTMLTextAreaElement>('report').value = JSON.stringify(
   2
 );
 
-const shouldAutoActivate = state.onboardingStarted && initialViewParam !== 'profile';
+let latestScannerState: import('./application/application-controller').ScannerStateSnapshot = {
+  sessionActive: false,
+  phase: 'idle',
+  title: 'ApplyPilot',
+  company: '',
+  completed: 0,
+  remaining: 0
+};
+let preMinimizeScrollY = 0;
+
+function updateMinimizedSummary() {
+  const pill = $('minimized-status-pill');
+  const meta = $('minimized-meta');
+  const title = $('minimized-title');
+  const subtitle = $('minimized-subtitle');
+  const progress = $('minimized-progress');
+  const fill = $('minimized-progress-fill');
+  const scanBtn = $('minimized-scan-btn');
+  const note = $('minimized-note');
+
+  const s = latestScannerState;
+  const total = s.completed + s.remaining;
+  const pct = total ? Math.round((100 * s.completed) / total) : 0;
+  note.textContent = s.sessionActive
+    ? 'Monitoring stays active while minimized. Browser side-panel width is controlled by the browser.'
+    : 'Browser side-panel width is controlled by the browser.';
+
+  if (s.phase === 'submitted') {
+    pill.className = 'pill-ok';
+    pill.textContent = 'Submitted';
+    title.textContent = s.title || 'Application submitted';
+    subtitle.textContent = s.company || 'Confirmation recorded';
+    meta.textContent = '';
+    progress.hidden = true;
+    scanBtn.hidden = true;
+    return;
+  }
+  if (s.phase === 'unconfirmed') {
+    pill.className = 'pill-warn';
+    pill.textContent = 'Unconfirmed';
+    title.textContent = s.title || 'Check submission';
+    subtitle.textContent = s.company || 'Check the webpage directly';
+    meta.textContent = '';
+    progress.hidden = true;
+    scanBtn.hidden = true;
+    return;
+  }
+  if (s.phase === 'submission-failed') {
+    pill.className = 'pill-danger';
+    pill.textContent = 'Failed';
+    title.textContent = s.title || 'Submission failed';
+    subtitle.textContent = 'Review on the website before retrying';
+    meta.textContent = '';
+    progress.hidden = true;
+    scanBtn.hidden = true;
+    return;
+  }
+  if (s.sessionActive) {
+    pill.className =
+      s.phase === 'validation-failed'
+        ? 'pill-danger'
+        : s.phase === 'navigating' || s.phase === 'submitting' || s.phase === 'scanning'
+          ? 'pill-info'
+          : 'pill-ok';
+    pill.textContent =
+      s.phase === 'validation-failed'
+        ? 'Needs attention'
+        : s.phase === 'navigating'
+          ? 'Navigating…'
+          : s.phase === 'submitting'
+            ? 'Submitting…'
+            : s.phase === 'scanning'
+              ? 'Scanning…'
+              : 'Active';
+    title.textContent = s.title || 'Active application';
+    subtitle.textContent = s.company || (total ? `${s.completed} of ${total} completed` : 'Monitoring page');
+    meta.textContent = total ? `${s.completed} done · ${s.remaining} left · ${pct}%` : '';
+    progress.hidden = !total;
+    progress.setAttribute('aria-valuenow', String(pct));
+    fill.style.width = `${pct}%`;
+    scanBtn.hidden = true;
+    return;
+  }
+  const sectionLabels: Record<string, string> = {
+    upload: 'Resumes & sources',
+    profile: 'Your profile',
+    preferences: 'Job preferences',
+    knowledge: 'Additional knowledge',
+    settings: 'Settings',
+    history: 'Application history',
+    detect: 'Ready to scan'
+  };
+  pill.className = 'pill-muted';
+  pill.textContent = state.onboardingStarted ? 'Idle' : 'Setup';
+  title.textContent = state.onboardingStarted ? 'ApplyPilot Workspace' : 'Finish setup';
+  subtitle.textContent = `Viewing: ${sectionLabels[currentStep] || 'Workspace'} · No active application`;
+  meta.textContent = '';
+  progress.hidden = true;
+  scanBtn.hidden = !state.onboardingStarted;
+}
+
+const allowedPanels = new Set(['detect', 'profile', 'preferences', 'knowledge', 'upload', 'settings', 'history']);
+const shouldAutoActivate =
+  state.onboardingStarted &&
+  (isExpandedView ? explicitActivate : !initialViewParam || initialViewParam === 'detect');
 const scanner = mountScanner(
   $('scanner-root'),
   {
     getKnowledge: () => (readProfile ? readProfile() : state.knowledge || blankKnowledge()),
     getLatestDocument: () => state.documents.at(-1),
+    getDocumentsCount: () => state.documents.length,
+    getPendingImportsCount: () => pendingClaims(readProfile ? readProfile() : state.knowledge || blankKnowledge()).length,
     targetTabId: paramTabId,
     autoActivate: shouldAutoActivate,
     onSiteAccessChanged: () => void refreshAccess(),
+    onOpenHistory: () => {
+      show('history');
+      void renderHistory();
+    },
+    onNavigate: (screen) => {
+      if (screen === 'history') {
+        show('history');
+        void renderHistory();
+      } else if (screen === 'settings') {
+        show('settings');
+        void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));
+      } else if (allowedPanels.has(screen)) {
+        show(screen);
+      }
+    },
+    onStateChange: (snapshot) => {
+      latestScannerState = snapshot;
+      updateMinimizedSummary();
+    },
     isExpandedView
   },
   (message) => {
-    if (currentStep === 'detect' && !/^(Found |Auto-filled )/.test(message)) status(message);
+    if (currentStep === 'detect') {
+      if (
+        /^(Found |Auto-filled )/.test(message) ||
+        message === 'Application submitted successfully.' ||
+        scanner.getPhase() === 'submission-failed'
+      ) {
+        if (
+          $('status').textContent === 'Checking the next page…' ||
+          message === 'Application submitted successfully.' ||
+          scanner.getPhase() === 'submission-failed'
+        ) {
+          status('');
+        }
+      } else {
+        status(message);
+      }
+    }
   }
 );
 
@@ -645,35 +789,126 @@ if (isExpandedView) {
   expand.setAttribute('aria-label', expand.title);
   expand.innerHTML = ICON_COLLAPSE;
 }
-action('collapse-panel-btn', () => {
-  const minimized = app.classList.toggle('is-minimized');
+
+function setMinimized(minimized: boolean) {
+  if (minimized === app.classList.contains('is-minimized')) return;
+  if (minimized) {
+    preMinimizeScrollY = window.scrollY;
+    updateMinimizedSummary();
+  }
+  app.classList.toggle('is-minimized', minimized);
+  $('minimized-bar').hidden = !minimized;
   collapse.setAttribute('aria-expanded', String(!minimized));
-  collapse.title = minimized ? 'Restore workspace' : 'Collapse workspace';
+  collapse.title = minimized ? 'Restore workspace' : 'Minimize workspace';
   collapse.setAttribute('aria-label', collapse.title);
-  collapse.innerHTML = minimized ? ICON_MAXIMIZE : ICON_MINIMIZE;
+  collapse.innerHTML = minimized ? ICON_RESTORE : ICON_MINIMIZE;
+  if (!minimized) {
+    window.scrollTo(0, preMinimizeScrollY);
+  }
+}
+
+action('collapse-panel-btn', () => {
+  setMinimized(!app.classList.contains('is-minimized'));
 });
+action('minimized-expand-btn', () => {
+  setMinimized(false);
+});
+action('minimized-scan-btn', () => {
+  setMinimized(false);
+  show('detect');
+  void scanner.scan();
+});
+
 action('open-full-view', async () => {
   const tabId = scanner.getTargetTabId();
-  if (tabId === undefined || !scanner.isActive()) {
-    status('Start a scan on an application tab first.');
-    return;
-  }
+  const isActive = scanner.isActive();
+  const panelParam = allowedPanels.has(currentStep) ? currentStep : 'detect';
   expand.disabled = true;
   try {
     if (isExpandedView) {
-      const opening = chrome.sidePanel.open({ tabId });
-      await Promise.all([opening, chrome.tabs.update(tabId, { active: true }), scanner.suspendForCollapse()]);
-    } else {
+      let targetTab = tabId;
+      let opening: Promise<void> | undefined;
+      if (targetTab !== undefined && chrome.sidePanel?.open) {
+        opening = chrome.sidePanel.open({ tabId: targetTab });
+      } else if (chrome.sidePanel?.open) {
+        const currentWin = await chrome.windows?.getCurrent().catch(() => undefined);
+        if (currentWin?.id !== undefined) opening = chrome.sidePanel.open({ windowId: currentWin.id });
+      }
       await scanner.suspendForCollapse();
-      const url = chrome.runtime.getURL('index.html?view=full&tabId=' + tabId);
-      await chrome.tabs.create({ url, active: true });
+      if (opening) await opening;
+      if (targetTab !== undefined) await chrome.tabs.update(targetTab, { active: true }).catch(() => {});
+      if (opening) window.close();
+      return;
     }
+
+    await scanner.suspendForCollapse();
+    const base = chrome.runtime.getURL('index.html');
+    const params = new URLSearchParams({ view: 'full' });
+    if (tabId !== undefined) params.set('tabId', String(tabId));
+    if (panelParam !== 'detect') params.set('panel', panelParam);
+    if (isActive && tabId !== undefined) params.set('activate', '1');
+    const fullUrl = `${base}?${params.toString()}`;
+
+    const allTabs = await chrome.tabs.query({}).catch(() => [] as chrome.tabs.Tab[]);
+    const existing = allTabs.find((t) => {
+      if (!t.url || !t.url.startsWith(base)) return false;
+      try {
+        return new URL(t.url).searchParams.get('view') === 'full';
+      } catch {
+        return false;
+      }
+    });
+    if (existing?.id !== undefined) {
+      await chrome.tabs.update(existing.id, { active: true });
+      if (existing.windowId !== undefined && chrome.windows?.update) {
+        await chrome.windows.update(existing.windowId, { focused: true }).catch(() => {});
+      }
+      void chrome.runtime
+        .sendMessage({
+          type: 'applypilot:sync-view',
+          panel: panelParam,
+          tabId: isActive ? tabId : undefined,
+          activate: isActive && tabId !== undefined
+        })
+        .catch(() => {});
+      window.close();
+      return;
+    }
+
+    await chrome.tabs.create({ url: fullUrl, active: true });
     window.close();
   } finally {
     expand.disabled = false;
   }
 });
 
+chrome.runtime.onMessage.addListener((msg) => {
+  if (!isExpandedView || msg?.type !== 'applypilot:sync-view') return false;
+  setMinimized(false);
+  const nextPanel = typeof msg.panel === 'string' && allowedPanels.has(msg.panel) ? msg.panel : 'detect';
+  show(nextPanel);
+  if (nextPanel === 'history') void renderHistory();
+  if (nextPanel === 'settings') void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));
+  if (msg.activate && typeof msg.tabId === 'number') {
+    if (!scanner.isActive() || scanner.getTargetTabId() !== msg.tabId) {
+      void scanner.scan(msg.tabId);
+    } else {
+      scanner.refresh();
+    }
+  }
+  return false;
+});
+
+window.addEventListener('pagehide', () => {
+  void scanner.suspendForCollapse();
+});
+
 render();
-const initialDefault = !state.onboardingStarted ? 'upload' : initialViewParam === 'profile' ? 'profile' : 'detect';
+const initialDefault = !state.onboardingStarted
+  ? 'upload'
+  : initialViewParam && allowedPanels.has(initialViewParam)
+    ? initialViewParam
+    : 'detect';
 show(initialDefault);
+if (initialDefault === 'history') void renderHistory();
+if (initialDefault === 'settings') void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));

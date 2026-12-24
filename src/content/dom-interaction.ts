@@ -7,6 +7,7 @@ import {
   hasVisibleUploadWrapper,
   querySelectorAllDeep,
   resolveWrapperLabel,
+  UPLOAD_TRIGGER_BUTTON_RE,
   type WidgetAdapter
 } from './widget-adapters';
 
@@ -218,19 +219,25 @@ export async function applyFill(
     if (
       item.file &&
       (first instanceof HTMLButtonElement || first.getAttribute('role') === 'button') &&
-      /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(
-        first.textContent || first.getAttribute('aria-label') || ''
-      )
+      UPLOAD_TRIGGER_BUTTON_RE.test(first.textContent || first.getAttribute('aria-label') || '')
     ) {
-      const host = first.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset');
+      const host = first.closest(
+        '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, fieldset'
+      );
       if (uploadReceipt(host)) {
-        results.push({ key: item.key, ok: false, reason: 'An attachment is already present.' });
+        results.push({
+          key: item.key,
+          ok: false,
+          uploadStage: 'upload-completed',
+          reason: 'An attachment is already present.'
+        });
         continue;
       }
       if (first instanceof HTMLButtonElement && first.form && first.type !== 'button') {
         results.push({
           key: item.key,
           ok: false,
+          uploadStage: 'manual-required',
           reason: 'This upload control also acts on the form. Attach the file manually.'
         });
         continue;
@@ -257,6 +264,7 @@ export async function applyFill(
           results.push({
             key: item.key,
             ok: false,
+            uploadStage: 'manual-required',
             reason:
               'Use the opened file picker to choose the saved resume. ApplyPilot cannot access this protected picker.'
           });
@@ -597,9 +605,12 @@ export async function applyFill(
         accepted &&= valueApplied && constraintsSatisfied;
       }
     } else if (item.file && el) {
-      const host = el.closest('[role="listitem"], [data-question-id], .question-card, .form-field, fieldset');
+      const host = el.closest(
+        '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, fieldset'
+      );
       valueApplied = !!(
-        host?.querySelector<HTMLInputElement>('input[type="file"]')?.files?.[0] || uploadReceipt(host)
+        host?.querySelector<HTMLInputElement>('input[type="file"]')?.files?.[0] ||
+        uploadReceipt(host, item.file.name)
       );
       accepted &&= valueApplied;
     } else if (el instanceof HTMLTextAreaElement) {

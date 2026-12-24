@@ -51,10 +51,19 @@ export interface PostFillVerification {
   unrelatedUnchanged: boolean;
 }
 
+export type UploadStage =
+  | 'selected-local'
+  | 'attached-to-page'
+  | 'accepted-by-website'
+  | 'upload-completed'
+  | 'uploading'
+  | 'manual-required';
+
 export interface FillResultItem {
   key: string;
   ok: boolean;
   reason?: string;
+  uploadStage?: UploadStage;
   verification?: PostFillVerification;
 }
 

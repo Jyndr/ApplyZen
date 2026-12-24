@@ -1,5 +1,5 @@
 import { uploadReceipt } from '../../content/file-attachment';
-import { ariaOptionText, optionLabel, type WidgetAdapter } from '../../content/widget-adapters';
+import { ariaOptionText, optionLabel, UPLOAD_TRIGGER_BUTTON_RE, type WidgetAdapter } from '../../content/widget-adapters';
 import {
   type AutofillCompatibility,
   type QuestionLimits,
@@ -272,9 +272,9 @@ export function answerStateForControl(
 } {
   if (
     (el instanceof HTMLButtonElement || el.getAttribute('role') === 'button') &&
-    /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(cleanText(el.textContent || el.getAttribute('aria-label')))
+    UPLOAD_TRIGGER_BUTTON_RE.test(cleanText(el.textContent || el.getAttribute('aria-label')))
   ) {
-    const host = el.closest('[role="listitem"], [data-question-id], .question-card, .form-field');
+    const host = el.closest('[role="listitem"], [data-question-id], .question-card, .form-field, .form-group');
     const receipt = uploadReceipt(host);
     if (receipt)
       return { state: 'has-value', currentValue: cleanText(receipt.textContent, 120) || 'File attached' };

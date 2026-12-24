@@ -93,12 +93,8 @@ main.is-onboarding {
 }
 
 main.is-onboarding .app-header {
-  justify-content: center;
+  justify-content: space-between;
   margin-bottom: 24px;
-}
-
-main.is-onboarding #open-full-view {
-  display: none;
 }
 
 /* Navigation Tabs */

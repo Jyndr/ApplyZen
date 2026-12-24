@@ -968,10 +968,10 @@ test.describe('Scoped answer reuse', () => {
       await expect(page.locator('#answer')).toHaveValue('I tested replication and recovery.', { timeout: 5000 });
       await expect(panel.locator('#scan-results')).not.toContainText('Reuse scope');
 
-      // Cross-document navigation invalidates previous session -> fresh Start Scan required.
+      // Same-origin cross-document navigation automatically continues session and rescans /b.
       await page.goto(url + '/b');
-      await expect(panel.locator('#start-scan-btn')).toBeVisible();
-      await panel.locator('#start-scan-btn').click();
+      await expect(page.locator('#name')).toHaveValue('Test Person', { timeout: 6000 });
+      await expect(panel.locator('#start-scan-btn')).toHaveCount(0);
 
       await panel.getByLabel('Why this company?', { exact: true }).fill('Acme matches my interests.');
       await expect(page.locator('#company-answer')).toHaveValue('Acme matches my interests.', { timeout: 5000 });
@@ -1018,3 +1018,446 @@ test.describe('Scoped answer reuse', () => {
     }
   });
 });
+
+test.describe('window lifecycle, automatic navigation, submission confirmation and resume upload', () => {
+  async function startAppServer(handler: http.RequestListener) {
+    const server = http.createServer(handler);
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as { port: number }).port;
+    return { url: `http://127.0.0.1:${port}`, close: () => new Promise<void>((r) => server.close(() => r())) };
+  }
+
+  async function seedProfile(worker: any, withResumes = false) {
+    await worker.evaluate(async (withResumes: boolean) => {
+      if (withResumes) {
+        const req = indexedDB.open('applypilot-files', 1);
+        await new Promise<void>((resolve, reject) => {
+          req.onupgradeneeded = () => {
+            if (!req.result.objectStoreNames.contains('resumes')) req.result.createObjectStore('resumes');
+          };
+          req.onerror = () => reject(req.error);
+          req.onsuccess = () => {
+            const tx = req.result.transaction('resumes', 'readwrite');
+            tx.objectStore('resumes').put(
+              new File(['BACKEND-PDF'], 'Backend_Systems.pdf', { type: 'application/pdf' }),
+              'res-be'
+            );
+            tx.objectStore('resumes').put(
+              new File(['FRONTEND-DOCX'], 'Frontend_React.docx', {
+                type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+              }),
+              'res-fe-docx'
+            );
+            tx.objectStore('resumes').put(
+              new File(['DESIGN-PDF'], 'Visual_Design.pdf', { type: 'application/pdf' }),
+              'res-design'
+            );
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          };
+        });
+      }
+      await chrome.storage.local.set({
+        candidate: {
+          version: 1,
+          onboardingStarted: true,
+          documents: withResumes
+            ? [
+                {
+                  id: 'res-be',
+                  name: 'Backend_Systems.pdf',
+                  type: 'application/pdf',
+                  size: 11,
+                  hash: 'h-be',
+                  text: 'Go PostgreSQL Kubernetes backend API distributed systems',
+                  links: [],
+                  warnings: [],
+                  extractedAt: '2026-01-01T00:00:00.000Z'
+                },
+                {
+                  id: 'res-fe-docx',
+                  name: 'Frontend_React.docx',
+                  type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                  size: 13,
+                  hash: 'h-fe',
+                  text: 'React TypeScript CSS frontend design systems',
+                  links: [],
+                  warnings: [],
+                  extractedAt: '2026-01-02T00:00:00.000Z'
+                },
+                {
+                  id: 'res-design',
+                  name: 'Visual_Design.pdf',
+                  type: 'application/pdf',
+                  size: 10,
+                  hash: 'h-ds',
+                  text: 'Figma illustration brand typography',
+                  links: [],
+                  warnings: [],
+                  extractedAt: '2026-01-03T00:00:00.000Z'
+                }
+              ]
+            : [],
+          projects: [],
+          knowledge: {
+            name: 'Asha Rao',
+            firstName: 'Asha',
+            lastName: 'Rao',
+            email: 'asha.rao@example.test',
+            phone: '+91 9876543210',
+            location: { city: 'Bengaluru', state: 'Karnataka', country: 'India' },
+            skills: ['TypeScript', 'PostgreSQL'],
+            education: [],
+            experience: [],
+            links: [],
+            projects: [],
+            achievements: [],
+            preferences: {},
+            provenance: {
+              name: { origin: 'user-reviewed' },
+              email: { origin: 'user-reviewed' },
+              phone: { origin: 'user-reviewed' }
+            },
+            legacy: {}
+          }
+        }
+      });
+    }, withResumes);
+  }
+
+  test('minimize works with and without active session, maximize works from every section and reuses tab', async () => {
+    const srv = await startAppServer((_req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(
+        '<h1>Platform Engineer — Northstar</h1><form><label>Full name<input id="n"></label><label>Why join?<textarea id="why"></textarea></label></form>'
+      );
+    });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedProfile(worker);
+      const extUrl = `chrome-extension://${new URL(worker.url()).host}/index.html`;
+
+      // 1) Idle panel (no active http tab yet) -> minimize renders compact meaningful bar, never blank!
+      const idlePanel = await context.newPage();
+      await idlePanel.setViewportSize({ width: 380, height: 760 });
+      await idlePanel.goto(`${extUrl}?panel=profile`);
+      await expect(idlePanel.locator('#profile-section')).toBeVisible();
+      await expect(idlePanel.locator('#open-full-view')).toBeVisible();
+      await idlePanel.locator('#collapse-panel-btn').click();
+      await expect(idlePanel.locator('#minimized-bar')).toBeVisible();
+      await expect(idlePanel.locator('#minimized-bar')).toContainText('No active application');
+      await expect(idlePanel.locator('#minimized-expand-btn')).toBeVisible();
+      await idlePanel.screenshot({ path: '/tmp/applypilot-review-minimized-idle.png' });
+      await idlePanel.locator('#minimized-expand-btn').click();
+      await expect(idlePanel.locator('#profile-section')).toBeVisible();
+      await expect(idlePanel.locator('#minimized-bar')).toBeHidden();
+
+      // 2) Maximize works from profile, settings, and history — and reuses the single full-window tab!
+      const fullOpen = context.waitForEvent('page');
+      await idlePanel.locator('#open-full-view').click();
+      const full = await fullOpen;
+      await full.setViewportSize({ width: 1200, height: 800 });
+      await expect(full).toHaveURL(/view=full.*panel=profile/);
+      await expect(full.locator('#profile-section')).toBeVisible();
+      await full.locator('#nav-settings').click();
+      await expect(full.locator('#settings-section')).toBeVisible();
+      await full.locator('#nav-history').click();
+      await expect(full.locator('#history-section')).toBeVisible();
+
+      // Full-window dashboard when no session exists is a real usable dashboard, never empty.
+      await full.locator('#back-to-app-btn').click();
+      await expect(full.locator('.dashboard-shell')).toBeVisible();
+      await expect(full.locator('.dashboard-hero')).toContainText('ApplyPilot Workspace');
+      await expect(full.locator('.dashboard-stats')).toContainText('Asha Rao');
+      await full.screenshot({ path: '/tmp/applypilot-review-full-dashboard.png' });
+
+      // Maximize again from another panel's settings reuses the existing full-window tab (no duplicate tab).
+      const secondPanel = await context.newPage();
+      await secondPanel.goto(`${extUrl}?panel=settings`);
+      await expect(secondPanel.locator('#open-full-view')).toBeVisible();
+      await secondPanel.locator('#open-full-view').click();
+      await expect(full.locator('#settings-section')).toBeVisible({ timeout: 5000 });
+      const fullPages = context.pages().filter((p) => p.url().includes('view=full'));
+      expect(fullPages).toHaveLength(1);
+
+      // 3) Active session minimize keeps session, counts, monitoring & restores exact state.
+      const site = await context.newPage();
+      await site.goto(srv.url);
+      const panel = await context.newPage();
+      await panel.setViewportSize({ width: 380, height: 760 });
+      await panel.goto(extUrl);
+      await expect(site.locator('#n')).toHaveValue('Asha Rao', { timeout: 6000 });
+      await panel.getByLabel('Why join?').fill('Building reliable developer tools');
+      await panel.locator('#collapse-panel-btn').click();
+      await expect(panel.locator('#minimized-bar')).toBeVisible();
+      await expect(panel.locator('#minimized-status-pill')).toHaveText('Active');
+      await expect(panel.locator('#minimized-title')).toContainText('Platform Engineer');
+      await expect(panel.locator('#minimized-meta')).toContainText('done');
+      await panel.screenshot({ path: '/tmp/applypilot-review-minimized-active.png' });
+      await panel.locator('#minimized-expand-btn').click();
+      await expect(panel.locator('#detect-section')).toBeVisible();
+      await expect(panel.getByLabel('Why join?')).toHaveValue('Building reliable developer tools');
+
+      // 4) Sync edits from full-window back to reopened side panel with same session.
+      const tabId = await worker.evaluate(
+        async (u) => (await chrome.tabs.query({ url: u + '/*' }))[0].id!,
+        srv.url
+      );
+      await full.goto(`${extUrl}?view=full&tabId=${tabId}&activate=1`);
+      await expect(full.getByLabel('Why join?')).toHaveValue('Building reliable developer tools', {
+        timeout: 6000
+      });
+      await full.getByLabel('Why join?').fill('Edited in full window');
+      await expect(site.locator('#why')).toHaveValue('Edited in full window', { timeout: 5000 });
+      await panel.reload();
+      await expect(panel.locator('#completed-section > summary')).toContainText('Completed fields (2)', {
+        timeout: 6000
+      });
+      await panel.locator('#completed-section > summary').click();
+      await expect(panel.locator('#completed-section')).toContainText('Edited in full window');
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
+  test('automatic navigation across native pages, History API pushState, delayed render, Back & reopening', async () => {
+    const srv = await startAppServer((req, res) => {
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      if (req.url === '/step2') {
+        res.end(
+          '<h1>Backend Engineer — Orbit</h1><div id="mount"></div><script>setTimeout(()=>{document.getElementById("mount").innerHTML="<form><label>Email address<input id=email type=email></label><a href=/step1>Previous page</a><a href=/step3 id=unusual-next>Go onward</a></form>"},450)</script>'
+        );
+        return;
+      }
+      if (req.url === '/step3') {
+        res.end(
+          '<h1>Backend Engineer — Orbit</h1><div id="spa"></div><script>document.getElementById("spa").innerHTML="<form><label>Phone number<input id=phone type=tel></label><button type=button id=push-next>Advance</button></form>";document.getElementById("push-next").onclick=()=>{history.pushState({step:4},"","/step4");setTimeout(()=>{document.getElementById("spa").innerHTML="<form><label>Portfolio note<textarea id=note></textarea></label></form>"},450)};</script>'
+        );
+        return;
+      }
+      res.end(
+        '<h1>Backend Engineer — Orbit</h1><form><label>Full name<input id="name"></label><label>Cover note<textarea id="cover"></textarea></label><a href="/step2" id="go-step2">Proceed onward</a></form>'
+      );
+    });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedProfile(worker);
+      const site = await context.newPage();
+      await site.goto(srv.url + '/step1');
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+
+      // Step 1 auto-fills and saves draft answer.
+      await expect(site.locator('#name')).toHaveValue('Asha Rao', { timeout: 6000 });
+      await panel.getByLabel('Cover note').fill('Remembered across back navigation');
+      await expect(site.locator('#cover')).toHaveValue('Remembered across back navigation', { timeout: 5000 });
+
+      // Click an unconventional <a> navigation link -> auto-detects step 2 + delayed render (zero manual Scan click!).
+      await site.locator('#go-step2').click();
+      await expect(site.locator('#email')).toHaveValue('asha.rao@example.test', { timeout: 8000 });
+      await expect(panel.locator('#start-scan-btn')).toHaveCount(0);
+
+      // Navigate back -> step 1 answer is preserved (bfcache keeps value on website and panel marks it complete).
+      await site.goBack();
+      await expect(site).toHaveURL(/\/step1$/);
+      await expect(site.locator('#cover')).toHaveValue('Remembered across back navigation', { timeout: 8000 });
+      await expect(panel.locator('#completed-section > summary')).toContainText('Completed fields (2)', {
+        timeout: 8000
+      });
+      await panel.locator('#completed-section > summary').click();
+      await expect(panel.locator('#completed-section')).toContainText('Remembered across back navigation');
+
+      // Forward to step 2 -> step 3 -> History API pushState /step4 with delayed DOM replacement!
+      await site.locator('#go-step2').click();
+      await expect(site.locator('#email')).toHaveValue('asha.rao@example.test', { timeout: 8000 });
+      await site.locator('#unusual-next').click();
+      await expect(site.locator('#phone')).toHaveValue('+91 9876543210', { timeout: 8000 });
+      await site.locator('#push-next').click();
+      await expect(site).toHaveURL(/\/step4$/);
+      await expect(panel.locator('#scan-results')).toContainText('Portfolio note', { timeout: 8000 });
+
+      // Reopen panel while on step 4 -> recovers active session automatically.
+      await panel.reload();
+      await expect(panel.locator('#scan-results')).toContainText('Portfolio note', { timeout: 8000 });
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
+  test('generalized submission detection: recorded response, accessible status, negation guard & failure state', async () => {
+    const scenarios = [
+      {
+        name: 'recorded-response',
+        html: '<h1>Operations Associate — Beta</h1><form id="f"><label>Full name<input id="n"></label><button type="submit">Send</button></form><script>document.getElementById("f").onsubmit=e=>{e.preventDefault();document.body.innerHTML="<main><h2>Form finished</h2><p>Your response has been recorded.</p></main>";};</script>',
+        expectCard: '#submitted-card',
+        expectText: 'Application submitted successfully'
+      },
+      {
+        name: 'accessible-status',
+        html: '<h1>Data Analyst — Gamma</h1><form id="f"><label>Full name<input id="n"></label><button type="submit">Submit application</button></form><script>document.getElementById("f").onsubmit=e=>{e.preventDefault();document.getElementById("f").remove();const s=document.createElement("div");s.setAttribute("role","status");s.setAttribute("aria-live","polite");s.textContent="Your submission has been received. Reference ID: SUB-77219";document.body.append(s);};</script>',
+        expectCard: '#submitted-card',
+        expectText: 'SUB-77219'
+      },
+      {
+        name: 'negated-not-verified',
+        html: '<h1>Intern — Delta</h1><form id="f"><label>Full name<input id="n"></label><button type="submit">Submit application</button></form><script>document.getElementById("f").onsubmit=e=>{e.preventDefault();document.body.innerHTML="<main><p>Your application has not been submitted yet.</p></main>";};</script>',
+        expectCard: '#unconfirmed-card',
+        expectText: 'Submission status unconfirmed'
+      },
+      {
+        name: 'explicit-failure',
+        html: '<h1>Engineer — Epsilon</h1><form id="f"><label>Full name<input id="n"></label><button type="submit">Submit application</button></form><script>document.getElementById("f").onsubmit=e=>{e.preventDefault();const a=document.createElement("div");a.setAttribute("role","alert");a.textContent="Submission failed. Could not record your response.";document.body.append(a);};</script>',
+        expectCard: '#submission-failed-card',
+        expectText: 'Submission failed'
+      }
+    ];
+    for (const sc of scenarios) {
+      const srv = await startAppServer((_req, res) => {
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end(sc.html);
+      });
+      const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+      try {
+        const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+        await seedProfile(worker);
+        const site = await context.newPage();
+        await site.goto(srv.url);
+        const panel = await context.newPage();
+        await panel.setViewportSize({ width: 390, height: 780 });
+        await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+        await expect(site.locator('#n')).toHaveValue('Asha Rao', { timeout: 6000 });
+        await site.locator('button[type="submit"]').click();
+        await expect(panel.locator(sc.expectCard)).toContainText(sc.expectText, { timeout: 8000 });
+        if (sc.name === 'recorded-response') {
+          await expect(panel.locator('#submitted-card')).toContainText('Confirmed by website');
+          await expect(panel.locator('#submitted-card')).toContainText('Operations Associate');
+          await expect(panel.locator('#submitted-card')).toContainText('View history');
+          await panel.screenshot({ path: '/tmp/applypilot-review-submitted.png' });
+          // Duplicate confirmation mutations must not create duplicate history entries.
+          await site.evaluate(() => {
+            const p = document.createElement('p');
+            p.textContent = 'Your response has been recorded.';
+            document.body.append(p);
+          });
+          await pageWait(350);
+          const history = await worker.evaluate(
+            async () => (await chrome.storage.local.get('applypilotHistory')).applypilotHistory
+          );
+          expect(history).toHaveLength(1);
+        } else if (sc.name === 'negated-not-verified') {
+          await expect(panel.locator('#submitted-card')).toHaveCount(0);
+          await panel.screenshot({ path: '/tmp/applypilot-review-unconfirmed.png' });
+        } else if (sc.name === 'explicit-failure') {
+          await expect(panel.locator('#submitted-card')).toHaveCount(0);
+          await panel.screenshot({ path: '/tmp/applypilot-review-failed.png' });
+        }
+      } finally {
+        await context.close();
+        cleanup();
+        await srv.close();
+      }
+    }
+  });
+
+  test('automatic resume upload selects relevant compatible resume, supports DOCX, hidden wrapper & honest stage', async () => {
+    const srv = await startAppServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      if (req.url === '/docx') {
+        res.end(
+          '<h1>Product Designer</h1><form><div><label for="cv">Upload Resume (DOCX)</label><input id="cv" type="file" accept=".docx"></div></form>'
+        );
+        return;
+      }
+      res.end(
+        '<h1>Backend Systems Engineer</h1><p>PostgreSQL and Kubernetes distributed APIs</p><form><div><label for="cv">Upload Resume</label><button type="button" id="fake">Upload Resume</button><input id="cv" type="file" accept=".pdf,.docx" style="display:none"><div id="receipt"></div></div></form><script>document.getElementById("cv").onchange=e=>{const f=e.target.files[0];if(f){document.getElementById("receipt").innerHTML="<span class=uploaded-file>"+f.name+"</span>";}};</script>'
+      );
+    });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedProfile(worker, true);
+      const site = await context.newPage();
+      await site.goto(srv.url + '/backend');
+      const panel = await context.newPage();
+      await panel.setViewportSize({ width: 390, height: 780 });
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+
+      // Automatically attaches the most relevant compatible resume (Backend_Systems.pdf), NOT newest Visual_Design.pdf!
+      await expect
+        .poll(() => site.locator('#cv').evaluate((el: HTMLInputElement) => el.files?.[0]?.name || ''), {
+          timeout: 8000
+        })
+        .toBe('Backend_Systems.pdf');
+      await expect(site.locator('.uploaded-file')).toHaveText('Backend_Systems.pdf');
+      await panel.locator('#completed-section > summary').click();
+      await expect(panel.locator('#completed-section')).toContainText('Upload completed');
+      await panel.screenshot({ path: '/tmp/applypilot-review-upload-completed.png' });
+
+      // Navigate to DOCX-only upload -> automatically attaches Frontend_React.docx!
+      await site.goto(srv.url + '/docx');
+      await expect
+        .poll(() => site.locator('#cv').evaluate((el: HTMLInputElement) => el.files?.[0]?.name || ''), {
+          timeout: 8000
+        })
+        .toBe('Frontend_React.docx');
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
+  test('Brave smoke test: minimize, maximize, auto-navigation, recorded response & auto resume upload', async () => {
+    const srv = await startAppServer((req, res) => {
+      res.setHeader('content-type', 'text/html');
+      if (req.url === '/page2') {
+        res.setHeader('content-type', 'text/html; charset=utf-8');
+        res.end(
+          '<h1>Backend Engineer — BraveTest</h1><form id="f2"><label>Upload Resume<input id="cv" type="file" accept=".pdf"></label><button type="submit">Send</button></form><script>document.getElementById("f2").onsubmit=e=>{e.preventDefault();document.body.innerHTML="<main><h1>Done</h1><p>Your response has been recorded.</p></main>";};</script>'
+        );
+        return;
+      }
+      res.setHeader('content-type', 'text/html; charset=utf-8');
+      res.end(
+        '<h1>Backend Engineer — BraveTest</h1><form><label>Full name<input id="n"></label><a href="/page2" id="next-link">Continue onward</a></form>'
+      );
+    });
+    const { context, cleanup } = await launchTestExtension({ brave: true, grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedProfile(worker, true);
+      const site = await context.newPage();
+      await site.goto(srv.url + '/page1');
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+      await expect(site.locator('#n')).toHaveValue('Asha Rao', { timeout: 6000 });
+      await panel.locator('#collapse-panel-btn').click();
+      await expect(panel.locator('#minimized-bar')).toBeVisible();
+      await panel.locator('#minimized-expand-btn').click();
+      await site.locator('#next-link').click();
+      await expect
+        .poll(() => site.locator('#cv').evaluate((el: HTMLInputElement) => el.files?.[0]?.name || ''), {
+          timeout: 8000
+        })
+        .toBe('Backend_Systems.pdf');
+      await site.locator('button[type="submit"]').click();
+      await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully', {
+        timeout: 8000
+      });
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+});
+
+function pageWait(ms: number) {
+  return new Promise((r) => setTimeout(r, ms));
+}

@@ -12,7 +12,8 @@ import {
   buildFillPlan,
   type FillPayloadItem,
   type FillPlanItem,
-  type FillResultItem
+  type FillResultItem,
+  type UploadStage
 } from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type {
@@ -25,17 +26,20 @@ import type {
 } from '../../core/questions/question-model';
 import { combineFrames, primaryFrame } from '../../extraction/questions/frame-results';
 import {
+  listHistory,
+  listSessions,
   markApplicationSession,
   recordHistory,
   saveApplicationSession,
   waitForApplicationSessionWrites,
-  type ApplicationSessionRecord
+  type ApplicationSessionRecord,
+  type SessionMeta
 } from '../../features/application/application-session';
 import { LearningSession, type LearnedAnswer } from '../../features/application/learning-session';
 import { hasAccess, originPattern, requestAccess } from '../../features/permissions/browser-access';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { Source } from '../../features/profile/candidate-model';
-import { findOriginal, resumePayload } from '../../features/resume/resume-selection';
+import { compatibleResumes, findOriginal, resumePayload } from '../../features/resume/resume-selection';
 import { approvedAnswers, remember } from '../../storage/answer-repository';
 import { load } from '../../storage/candidate-repository';
 import { download, getOriginal } from '../../storage/original-files';
@@ -47,16 +51,36 @@ import { renderFooter, renderOverview, sanitizeLocation, type WorkflowPhase } fr
 import { renderDiagnostics } from './diagnostics';
 import { buildPagePlan, type FillOutcome } from './page-plan';
 import { questionEditor } from './question-editor';
-import { groupQuestions } from './question-groups';
-import { submissionReview, unconfirmedSubmission } from './submission-review';
+import { groupQuestions, type ResumeUploadRow } from './question-groups';
+import {
+  failedSubmission,
+  submissionReview,
+  unconfirmedSubmission,
+  type SubmissionMetadata
+} from './submission-review';
 import { suggestionReview } from './suggestion-review';
+
+export interface ScannerStateSnapshot {
+  sessionActive: boolean;
+  phase: WorkflowPhase;
+  title: string;
+  company: string;
+  completed: number;
+  remaining: number;
+  tabId?: number;
+}
 
 export interface ScannerContext {
   getKnowledge: () => Knowledge;
   getLatestDocument: () => Source | undefined;
+  getDocumentsCount?: () => number;
+  getPendingImportsCount?: () => number;
   targetTabId?: number;
   autoActivate?: boolean;
   onSiteAccessChanged: () => void;
+  onOpenHistory?: () => void;
+  onNavigate?: (screen: string) => void;
+  onStateChange?: (snapshot: ScannerStateSnapshot) => void;
   isExpandedView?: boolean;
 }
 
@@ -70,11 +94,14 @@ function urlOrigin(url?: string): string {
 }
 
 export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStatus: (msg: string) => void) {
+  const instanceId = crypto.randomUUID();
   const drafts = new Map<string, string>();
   const validationErrors = new Map<string, string>();
   const outcomes = new Map<string, FillOutcome>();
+  const resumeOverrides = new Map<string, string>();
   const attempted = new Set<string>();
   const activeFills = new Set<string>();
+  const recordedSubmissions = new Set<string>();
   const queuedFills = new Map<
     string,
     {
@@ -165,6 +192,18 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   const visitedUrls = new Set<string>();
   let currentPage = '';
   let scanGeneration = 0;
+  let navigationGeneration = 0;
+  let rescanInFlight = false;
+  let rescanQueued = false;
+  let lastTransitionKey = '';
+  let lastTransitionAt = 0;
+  let knownJobTitle = '';
+  let knownCompany = '';
+  let submittedMeta: SubmissionMetadata | undefined;
+  let recentDashboardSessions: ApplicationSessionRecord[] = [];
+  let dashboardHistoryCount = 0;
+  let dashboardLoaded = false;
+  let dashboardLoading = false;
   let filling = false;
   let pendingSubmitAction: ApplicationAction | undefined;
   let lastActionNote = '';
@@ -173,6 +212,71 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   let permissionBlockedOrigin: string | undefined;
   let permissionCanRequest = false;
   let permissionMessage = '';
+
+  function cancelPendingAi() {
+    if (aiPageTimer) {
+      clearTimeout(aiPageTimer);
+      aiPageTimer = undefined;
+    }
+    aiStage = '';
+  }
+
+  function uploadStageLabel(stage?: UploadStage): string | undefined {
+    switch (stage) {
+      case 'upload-completed':
+        return 'Upload completed (website confirmed attachment)';
+      case 'accepted-by-website':
+        return 'File accepted by input control (review upload status before submitting)';
+      case 'attached-to-page':
+        return 'Attached to page — awaiting website confirmation';
+      case 'selected-local':
+        return 'Selected locally — ready to attach';
+      case 'uploading':
+        return 'Uploading…';
+      case 'manual-required':
+        return 'Manual upload required on website';
+      default:
+        return undefined;
+    }
+  }
+
+  function emitState(completed = 0, remaining = 0) {
+    if (!ctx.onStateChange) return;
+    const primary = primaryFrame(frameResults);
+    const title =
+      submittedMeta?.title ||
+      primary?.optionalContext?.jobTitle ||
+      primary?.title ||
+      (activeTabUrl ? sanitizeLocation(activeTabUrl) : 'ApplyPilot');
+    const company = submittedMeta?.company || primary?.optionalContext?.company || '';
+    ctx.onStateChange({
+      sessionActive,
+      phase,
+      title,
+      company,
+      completed,
+      remaining,
+      tabId: activeTabId
+    });
+  }
+
+  function loadDashboardSummary() {
+    if (dashboardLoading) return;
+    dashboardLoading = true;
+    void Promise.all([listSessions(), listHistory()])
+      .then(([sessions, history]) => {
+        recentDashboardSessions = sessions.slice(0, 3);
+        dashboardHistoryCount = history.length;
+        dashboardLoaded = true;
+        if (!sessionActive && phase !== 'submitted' && phase !== 'unconfirmed' && phase !== 'submission-failed') {
+          render();
+        }
+      })
+      .catch(() => {})
+      .finally(() => {
+        dashboardLoading = false;
+      });
+  }
 
   const frameResults = new Map<number, UniversalExtractionResult>();
   const pendingUpdates = new Map<number, UniversalExtractionResult>();
@@ -286,6 +390,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
 
   function saveAiLedger(key: string) {
+    if (!key || !allQuestions.length) return Promise.resolve();
     const record: PageReview = {
       attempts: pageAiAttempts.get(key) || 0,
       fields: allQuestions.map((q) => q.controlKey || ''),
@@ -296,7 +401,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       drafts: [...drafts],
       reviewDrafts: [...aiReviewDrafts],
       rejected: [...aiRejected],
-      approved: [...aiApproved]
+      approved: [...aiApproved],
+      updatedAt: Date.now(),
+      senderId: instanceId
     };
     const work = aiLedgerWrite.then(() => writeAiLedger(key, record));
     aiLedgerWrite = work.then(
@@ -305,24 +412,53 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     );
     return work;
   }
-  async function restoreAiPage() {
+  async function restoreAiPage(syncFromRemote = false) {
     const key = aiPageKey();
+    if (!key || !allQuestions.length) return;
     await aiLedgerWrite;
     const record = (await readAiLedger())[key];
     if (!record || key !== aiPageKey() || !sessionActive) return;
-    pageAiAttempts.set(key, record.attempts);
+    const focusedLabel =
+      document.activeElement && output.contains(document.activeElement)
+        ? document.activeElement.getAttribute('aria-label') || ''
+        : '';
+    pageAiAttempts.set(key, Math.max(pageAiAttempts.get(key) || 0, record.attempts || 0));
     if (record.usage) aiUsage.set(key, record.usage);
-    const remap = (k: string) => allQuestions[record.fields.indexOf(k)]?.controlKey || k;
-    for (const [k, v] of record.drafts) if (!drafts.has(remap(k))) drafts.set(remap(k), v);
-    if (!settings.aiEnabled || !settings.pageAiConsent || record.revision !== config?.revision) return;
+    const remap = (k: string) => {
+      const idx = record.fields.indexOf(k);
+      return idx >= 0 ? allQuestions[idx]?.controlKey || k : k;
+    };
+    for (const [k, v] of record.drafts) {
+      const targetKey = remap(k);
+      if (syncFromRemote) {
+        const q = allQuestions.find((item) => item.controlKey === targetKey);
+        if (focusedLabel && q && q.originalText === focusedLabel) continue;
+        drafts.set(targetKey, v);
+      } else if (!drafts.has(targetKey)) {
+        drafts.set(targetKey, v);
+      }
+    }
+    if (!settings.aiEnabled || !settings.pageAiConsent || record.revision !== config?.revision) {
+      render();
+      return;
+    }
     aiFailure = record.failure;
     const eligible = eligibleAiQuestions();
     for (const s of record.suggestions) {
-      const match = eligible.find((e) => e.item.key === remap(s.key));
+      const targetKey = remap(s.key);
+      const match = eligible.find((e) => e.item.key === targetKey);
       if (match && aiCacheKey(s.request) === aiCacheKey(match.request)) aiSuggestions.set(match.item.key, s);
     }
-    for (const [k, v] of record.reviewDrafts)
-      if (aiSuggestions.has(remap(k)) && !aiReviewDrafts.has(remap(k))) aiReviewDrafts.set(remap(k), v);
+    for (const [k, v] of record.reviewDrafts) {
+      const targetKey = remap(k);
+      if (aiSuggestions.has(targetKey) && (syncFromRemote || !aiReviewDrafts.has(targetKey))) {
+        aiReviewDrafts.set(targetKey, v);
+      }
+    }
+    if (syncFromRemote) {
+      aiRejected.clear();
+      aiApproved.clear();
+    }
     for (const k of record.rejected) aiRejected.add(remap(k));
     for (const k of record.approved) aiApproved.add(remap(k));
     render();
@@ -384,11 +520,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     )
       return;
     const pageKey = currentPage;
+    const navGen = navigationGeneration;
     if (!retry && pageAiAttempts.get(pageKey)) return;
     await navigator.locks.request('applypilot-' + pageId(), async () => {
-      if (pageKey !== currentPage || batchPending || isBusy()) return;
+      if (navGen !== navigationGeneration || pageKey !== currentPage || batchPending || isBusy()) return;
       config = await aiStatus().catch(() => undefined);
-      if (!config?.configured || !config.unlocked) {
+      if (navGen !== navigationGeneration || !config?.configured || !config.unlocked) {
         render();
         return;
       }
@@ -396,6 +533,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       const attempts = pageAiAttempts.get(pageKey) || 0;
       if (
         (attempts && !retry) ||
+        navGen !== navigationGeneration ||
         pageKey !== currentPage ||
         isBusy() ||
         phase !== 'active' ||
@@ -416,10 +554,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       const identity = application().identity;
       try {
         await saveAiLedger(pageKey);
-        if (pageKey !== currentPage) return;
+        if (navGen !== navigationGeneration || pageKey !== currentPage) return;
         const response = await requestAiBatch(
           eligible.map((e) => e.request),
           (stage) => {
+            if (navGen !== navigationGeneration || pageKey !== currentPage) return;
             aiStage = stage;
             render();
           },
@@ -430,7 +569,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           { calls: response.calls, ...response.usage, cacheHits: response.cacheHits },
           identity
         ).catch(() => {});
-        if (pageKey !== currentPage || !sessionActive || !settings.aiEnabled || !settings.pageAiConsent) return;
+        if (
+          navGen !== navigationGeneration ||
+          pageKey !== currentPage ||
+          !sessionActive ||
+          !settings.pageAiConsent ||
+          !settings.aiEnabled
+        )
+          return;
         const latest = eligibleAiQuestions();
         for (const [index, e] of eligible.entries()) {
           const match = latest.find((v) => v.request.question.id === e.request.question.id);
@@ -444,7 +590,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         await saveAiLedger(pageKey);
         queueSessionSnapshot();
       } catch (e) {
-        if (pageKey !== currentPage) return;
+        if (navGen !== navigationGeneration || pageKey !== currentPage) return;
         aiFailure =
           e instanceof Error && e.name === 'Error'
             ? e.message
@@ -455,7 +601,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         batchPending = false;
         aiStage = '';
         render();
-        if (pageKey !== currentPage) scheduleAutoFill();
+        if (navGen !== navigationGeneration || pageKey !== currentPage) scheduleAutoFill();
       }
     });
   }
@@ -468,23 +614,25 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }, 450);
   }
 
-  function persistSessionMeta(suspended = false) {
+  function persistSessionMeta(suspended = false, stopped = false) {
     if (!chrome.storage?.session || activeTabId === undefined) return;
     const primary = primaryFrame(frameResults);
+    const meta: SessionMeta = {
+      tabId: activeTabId,
+      sessionId: activeSessionId,
+      visited: [...visitedUrls].slice(-32),
+      url: activeTabUrl || primary?.url || '',
+      title: submittedMeta?.title || primary?.optionalContext?.jobTitle || primary?.title || '',
+      company: submittedMeta?.company || primary?.optionalContext?.company || '',
+      questionCount: allQuestions.length,
+      phase,
+      suspended,
+      stopped,
+      updatedAt: Date.now(),
+      senderId: instanceId
+    };
     return chrome.storage.session
-      .set({
-        applypilotSessionMeta: {
-          tabId: activeTabId,
-          sessionId: activeSessionId,
-          visited: [...visitedUrls].slice(-32),
-          url: activeTabUrl || primary?.url || '',
-          title: primary?.optionalContext?.jobTitle || primary?.title || '',
-          company: primary?.optionalContext?.company || '',
-          questionCount: allQuestions.length,
-          suspended,
-          updatedAt: Date.now()
-        }
-      })
+      .set({ applypilotSessionMeta: meta })
       .catch(() => onStatus('Unable to preserve this application session.'));
   }
 
@@ -519,7 +667,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
   function clearSessionState(nextPhase: WorkflowPhase = 'idle') {
     clearNavTimer();
+    cancelPendingAi();
     scanGeneration++;
+    navigationGeneration++;
     visitedUrls.clear();
     currentPage = '';
     sessionActive = false;
@@ -540,11 +690,19 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     allValidationIssues = [];
     allRegions = [];
     activeRegionInfo = undefined;
-    if (nextPhase !== 'submitted') lastSubmissionOutcome = { status: 'none', evidence: [] };
+    const keepOutcome =
+      nextPhase === 'submitted' || nextPhase === 'unconfirmed' || nextPhase === 'submission-failed';
+    if (!keepOutcome) {
+      lastSubmissionOutcome = { status: 'none', evidence: [] };
+      submittedMeta = undefined;
+      knownJobTitle = '';
+      knownCompany = '';
+    }
     fieldFrameMap.clear();
     plan = [];
     attempted.clear();
     outcomes.clear();
+    resumeOverrides.clear();
     queuedFills.clear();
     drafts.clear();
     validationErrors.clear();
@@ -553,11 +711,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     aiReviewDrafts.clear();
     aiRejected.clear();
     aiApproved.clear();
-    if (aiPageTimer) clearTimeout(aiPageTimer);
     if (nextPhase !== 'submitted') {
       learning.clear();
       reviewAnswers = [];
     }
+    if (!keepOutcome) loadDashboardSummary();
   }
 
   function updateBadge(active: boolean, count: number) {
@@ -611,6 +769,34 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
 
     // Handle post-navigation or post-submission outcome transitions.
+    const failedOutcome = [...frameResults.values()]
+      .map((r) => r.submissionOutcome)
+      .find((o) => o?.status === 'failed');
+    if (failedOutcome && (phase === 'submitting' || phase === 'active')) {
+      clearNavTimer();
+      cancelPendingAi();
+      submitLocked = false;
+      lastSubmissionOutcome = failedOutcome;
+      const p = primaryFrame(frameResults);
+      submittedMeta = {
+        title: p?.optionalContext?.jobTitle || knownJobTitle || p?.title || sanitizeLocation(activeTabUrl),
+        company: p?.optionalContext?.company || knownCompany || '',
+        url: activeTabUrl || p?.url || '',
+        submittedAt: new Date().toISOString(),
+        confirmedBy: 'website',
+        failureMessage: failedOutcome.message,
+        evidence: failedOutcome.evidence
+      };
+      phase = 'submission-failed';
+      lastActionNote = failedOutcome.message || 'Submission failed on the website.';
+      if (activeSessionId) {
+        void markApplicationSession(activeSessionId, 'unconfirmed', failedOutcome.evidence).catch(() => {});
+      }
+      onStatus(lastActionNote);
+      emitState();
+      return;
+    }
+
     if (
       phase === 'submitting' ||
       (phase === 'active' && [...frameResults.values()].some((r) => r.submissionOutcome?.status === 'verified'))
@@ -620,19 +806,34 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         .find((o) => o?.status === 'verified');
       if (outcome) {
         clearNavTimer();
+        cancelPendingAi();
         lastSubmissionOutcome = outcome;
         const p = primaryFrame(frameResults);
-        const title = p?.optionalContext?.jobTitle || p?.title || sanitizeLocation(activeTabUrl);
-        const company = p?.optionalContext?.company || '';
-        void recordHistory({
-          id: crypto.randomUUID(),
+        const title = p?.optionalContext?.jobTitle || knownJobTitle || p?.title || sanitizeLocation(activeTabUrl);
+        const company = p?.optionalContext?.company || knownCompany || '';
+        const submittedAt = new Date().toISOString();
+        submittedMeta = {
           title,
           company,
-          origin: urlOrigin(activeTabUrl || p?.url),
-          submittedAt: new Date().toISOString(),
+          url: activeTabUrl || p?.url || '',
+          submittedAt,
           referenceNumber: outcome.referenceNumber,
-          status: 'verified'
-        }).catch(() => onStatus('The site confirmed submission, but history could not be saved.'));
+          confirmedBy: 'website',
+          evidence: outcome.evidence
+        };
+        const submissionKey = `${activeSessionId}:${outcome.referenceNumber || title}`;
+        if (!recordedSubmissions.has(submissionKey)) {
+          recordedSubmissions.add(submissionKey);
+          void recordHistory({
+            id: crypto.randomUUID(),
+            title,
+            company,
+            origin: urlOrigin(activeTabUrl || p?.url),
+            submittedAt,
+            referenceNumber: outcome.referenceNumber,
+            status: 'verified'
+          }).catch(() => onStatus('The site confirmed submission, but history could not be saved.'));
+        }
         reviewAnswers = newAnswersForReview();
         reviewSelected.clear();
         reviewAnswers.forEach((a) => reviewSelected.add(a.key));
@@ -687,6 +888,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
 
     if (sessionActive && phase === 'active') {
+      if (primary?.optionalContext?.jobTitle) knownJobTitle = primary.optionalContext.jobTitle;
+      if (primary?.optionalContext?.company) knownCompany = primary.optionalContext.company;
       if (primary?.diagnostics.frameId === 0 && primary.url && urlOrigin(primary.url) === urlOrigin(activeTabUrl))
         activeTabUrl = primary.url;
       if (activeTabUrl) visitedUrls.add(activeTabUrl);
@@ -704,8 +907,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       prev?.questions.length &&
       prev.questions.every((q) => !res.questions.some((next) => next.controlKey === q.controlKey));
     if (isPrimary && prev && (prev.application?.session !== res.application?.session || replaced)) {
+      if (allQuestions.length) void saveAiLedger(aiPageKey()).catch(() => {});
+      navigationGeneration++;
+      cancelPendingAi();
       currentPage = '';
-      void saveAiLedger(aiPageKey()).catch(() => {});
       aiSuggestions.clear();
       aiReviewDrafts.clear();
       aiRejected.clear();
@@ -713,10 +918,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       aiFailure = '';
       attempted.clear();
       outcomes.clear();
+      resumeOverrides.clear();
       drafts.clear();
       validationErrors.clear();
       pendingSubmitAction = undefined;
-      if (phase !== 'submitting' && phase !== 'submitted' && phase !== 'navigating') {
+      if (phase !== 'submitting' && phase !== 'submitted' && phase !== 'submission-failed' && phase !== 'navigating') {
         lastActionNote = '';
       }
     }
@@ -756,7 +962,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       latestDocument: ctx.getLatestDocument(),
       knowledgeDraft: ctx.getKnowledge(),
       drafts,
-      outcomes
+      outcomes,
+      resumeOverrides
     });
     if (plan.length) queueSessionSnapshot();
   }
@@ -970,6 +1177,151 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     fillEnteredBtn.textContent = `Fill all entered (${count})`;
   }
 
+  function renderResumeUploadCard(entry: ResumeUploadRow): HTMLElement {
+    const card = document.createElement('div');
+    card.className = 'ui-q-card ui-resume-card';
+    const head = document.createElement('div');
+    head.className = 'ui-resume-head';
+    const title = document.createElement('span');
+    title.className = 'ui-q-label';
+    title.textContent = entry.label;
+    if (entry.required) {
+      const req = document.createElement('span');
+      req.className = 'ui-req-mark';
+      req.textContent = ' *';
+      title.append(req);
+    }
+    const stagePill = document.createElement('span');
+    stagePill.className = entry.stage === 'uploading' ? 'pill-info' : 'pill-muted';
+    stagePill.textContent =
+      entry.stage === 'uploading'
+        ? 'Uploading…'
+        : entry.stage === 'attached-to-page'
+          ? 'Attached to page'
+          : entry.stage === 'accepted-by-website'
+            ? 'Accepted by website'
+            : entry.stage === 'upload-completed'
+              ? 'Upload completed'
+              : 'Selected locally';
+    head.append(title, stagePill);
+
+    const note = document.createElement('p');
+    note.className = 'ui-q-note';
+    note.textContent = entry.note;
+    card.append(head, note);
+
+    const compatibleDocs =
+      savedState?.documents.length && entry.field
+        ? compatibleResumes(
+            savedState.documents,
+            {
+              ...entry.field,
+              instructions: entry.field.label + ' ' + (entry.question?.instructions || '')
+            },
+            {
+              jobTitle: primaryFrame(frameResults)?.optionalContext?.jobTitle,
+              jobDescription: primaryFrame(frameResults)?.optionalContext?.descriptionPreview
+            }
+          )
+        : [];
+    if (compatibleDocs.length > 1 && entry.fileKey) {
+      const pickerLabel = document.createElement('label');
+      pickerLabel.className = 'ui-resume-picker';
+      pickerLabel.textContent = 'Resume version (recommended first)';
+      const select = document.createElement('select');
+      select.setAttribute('aria-label', `Select resume for ${entry.label}`);
+      for (const doc of compatibleDocs) {
+        const opt = document.createElement('option');
+        opt.value = doc.id;
+        opt.textContent = doc.name;
+        if (doc.id === entry.fileDocId) opt.selected = true;
+        select.append(opt);
+      }
+      select.onchange = () => {
+        resumeOverrides.set(entry.fileKey!, select.value);
+        rebuildPlan();
+        render();
+      };
+      pickerLabel.append(select);
+      card.append(pickerLabel);
+    }
+
+    const row = document.createElement('div');
+    row.className = 'ui-resume-actions';
+    if (entry.fileDocId && entry.fileKey && entry.fileFrameId !== undefined) {
+      const attach = document.createElement('button');
+      attach.type = 'button';
+      attach.className = 'btn-sm';
+      attach.textContent = 'Attach resume';
+      attach.onclick = () =>
+        void attachSavedFile(entry.fileDocId!, entry.fileKey!, entry.fileFrameId!, attach);
+      row.append(attach);
+    }
+    if (entry.fileDocId) {
+      const dl = document.createElement('button');
+      dl.type = 'button';
+      dl.className = 'btn-secondary btn-sm';
+      dl.textContent = 'Download';
+      dl.onclick = async () => {
+        const file = await getOriginal(entry.fileDocId!);
+        if (file) download(file, entry.fileName || file.name);
+        else onStatus('Original resume file is not saved yet.');
+      };
+      row.append(dl);
+    }
+    if (row.children.length) card.append(row);
+    return card;
+  }
+
+  async function attachSavedFile(
+    fileDocId: string,
+    fileKey: string,
+    fileFrameId: number,
+    button: HTMLButtonElement
+  ) {
+    if (activeTabId === undefined) return;
+    const original = await getOriginal(fileDocId);
+    if (!original) {
+      onStatus('Original resume is unavailable. Re-import it in Resumes.');
+      return;
+    }
+    button.disabled = true;
+    try {
+      const response = await chrome.tabs.sendMessage(
+        activeTabId,
+        {
+          type: 'applypilot:fill',
+          sessionId: activeSessionId,
+          applicationSession: frameResults.get(fileFrameId)?.application?.session,
+          items: [{ key: fileKey, type: 'file', value: original.name, file: await resumePayload(original) }]
+        },
+        { frameId: fileFrameId }
+      );
+      const result = response?.results?.[0] as FillResultItem | undefined;
+      if (result) {
+        outcomes.set(fileKey, {
+          ok: result.ok,
+          value: original.name,
+          byApplyPilot: true,
+          reason: result.reason,
+          uploadStage: result.uploadStage,
+          verification: result.verification
+        });
+      }
+      onStatus(result?.reason || 'Choose the resume in the website file picker.');
+      if (response?.result) {
+        adoptFrameResult(fileFrameId, response.result as UniversalExtractionResult);
+        mergeFrameResults();
+        rebuildPlan();
+        render();
+      }
+    } catch {
+      onStatus('This uploader requires manual selection. Download the resume and choose it on the website.');
+    } finally {
+      button.disabled = false;
+    }
+  }
+
   function renderWebsiteOnlyRow(
     label: string,
     note: string,
@@ -998,47 +1350,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         attach.type = 'button';
         attach.className = 'btn-secondary btn-sm';
         attach.textContent = 'Attach resume';
-        attach.onclick = async () => {
-          if (activeTabId === undefined) return;
-          const original = await getOriginal(fileDocId);
-          if (!original) {
-            onStatus('Original resume is unavailable. Re-import it in Profile.');
-            return;
-          }
-          attach.disabled = true;
-          try {
-            const response = await chrome.tabs.sendMessage(
-              activeTabId,
-              {
-                type: 'applypilot:fill',
-                sessionId: activeSessionId,
-                applicationSession: frameResults.get(fileFrameId)?.application?.session,
-                items: [{ key: fileKey, type: 'file', value: original.name, file: await resumePayload(original) }]
-              },
-              { frameId: fileFrameId }
-            );
-            const result = response?.results?.[0] as FillResultItem | undefined;
-            if (result)
-              outcomes.set(fileKey, {
-                ok: result.ok,
-                value: original.name,
-                byApplyPilot: true,
-                reason: result.reason,
-                verification: result.verification
-              });
-            onStatus(result?.reason || 'Choose the resume in the website file picker.');
-            if (response?.result) {
-              adoptFrameResult(fileFrameId, response.result as UniversalExtractionResult);
-              mergeFrameResults();
-              rebuildPlan();
-              render();
-            }
-          } catch {
-            onStatus('This uploader requires manual selection. Download the resume and choose it on the website.');
-          } finally {
-            attach.disabled = false;
-          }
-        };
+        attach.onclick = () => void attachSavedFile(fileDocId, fileKey, fileFrameId, attach);
         row.append(attach);
       }
       const dl = document.createElement('button');
@@ -1209,6 +1521,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       output.append(
         submissionReview({
           lastSubmissionOutcome,
+          meta: submittedMeta,
           reviewAnswers,
           reviewSelected,
           reviewValues,
@@ -1217,8 +1530,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           reviewConflicts,
           approveLearning,
           render,
+          openHistory: () => ctx.onOpenHistory?.(),
           done: () => {
-            clearSessionState('stopped');
+            clearSessionState('idle');
             render();
           },
           skipLearning: () => {
@@ -1228,6 +1542,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           }
         })
       );
+      emitState();
       return;
     }
 
@@ -1241,6 +1556,18 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             reviewAnswers = newAnswersForReview();
             reviewSelected.clear();
             reviewAnswers.forEach((a) => reviewSelected.add(a.key));
+            const p = primaryFrame(frameResults);
+            const submittedAt = new Date().toISOString();
+            const title =
+              submittedMeta?.title || p?.optionalContext?.jobTitle || p?.title || sanitizeLocation(activeTabUrl);
+            const company = submittedMeta?.company || p?.optionalContext?.company || '';
+            submittedMeta = {
+              title,
+              company,
+              url: activeTabUrl || p?.url || '',
+              submittedAt,
+              confirmedBy: 'user'
+            };
             lastSubmissionOutcome = {
               status: 'unconfirmed',
               evidence: ['Candidate manually confirmed submission'],
@@ -1248,9 +1575,24 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             };
             void stopScan(true, 'submitted');
             render();
-          }
+          },
+          lastSubmissionOutcome.evidence
         )
       );
+      emitState();
+      return;
+    }
+
+    if (phase === 'submission-failed') {
+      footer.hidden = true;
+      output.append(
+        failedSubmission(
+          submittedMeta?.failureMessage || lastSubmissionOutcome.message || '',
+          rescanActiveTab,
+          () => stopScan()
+        )
+      );
+      emitState();
       return;
     }
 
@@ -1265,28 +1607,147 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       bar.setAttribute('aria-label', 'Scanning page');
       box.append(title, bar);
       output.append(box);
+      emitState();
       return;
     }
 
     if (!sessionActive) {
       footer.hidden = true;
-      const empty = document.createElement('div');
-      empty.className = 'af-empty';
-      const heading = document.createElement('p');
-      heading.className = 'ux-idle-title';
-      heading.textContent =
-        phase === 'stopped' ? 'Stopped — ApplyPilot is inactive on this page.' : 'Ready to scan this page';
-      const hint = document.createElement('p');
-      hint.className = 'af-note';
-      hint.textContent = 'ApplyPilot extracts questions from any webpage and safely auto-fills verified details.';
-      const startBtn = document.createElement('button');
-      startBtn.type = 'button';
-      startBtn.id = 'start-scan-btn';
-      startBtn.className = 'af-primary-btn';
-      startBtn.textContent = phase === 'stopped' ? 'Scan again' : 'Start Scan';
-      startBtn.onclick = () => void startScan();
-      empty.append(heading, hint, startBtn);
-      output.append(empty);
+      if (!dashboardLoaded) loadDashboardSummary();
+      const shell = document.createElement('div');
+      shell.className = ctx.isExpandedView ? 'dashboard-shell' : 'af-empty';
+      if (ctx.isExpandedView) {
+        const hero = document.createElement('div');
+        hero.className = 'dashboard-hero';
+        const heading = document.createElement('h1');
+        heading.textContent =
+          phase === 'stopped' ? 'Session paused' : 'ApplyPilot Workspace';
+        const hint = document.createElement('p');
+        hint.textContent =
+          phase === 'stopped'
+            ? 'Active monitoring is stopped. Start a scan when you are ready to assist on an application tab.'
+            : 'No active application right now. Open a job application tab to scan automatically, or manage your profile, resumes, history, and settings below.';
+        const actions = document.createElement('div');
+        actions.className = 'dashboard-hero-actions';
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.id = 'start-scan-btn';
+        startBtn.className = 'af-primary-btn';
+        startBtn.textContent = phase === 'stopped' ? 'Scan again' : 'Scan application tab';
+        startBtn.onclick = () => void startScan();
+        actions.append(startBtn);
+        hero.append(heading, hint, actions);
+        shell.append(hero);
+
+        const knowledge = ctx.getKnowledge();
+        const docsCount = ctx.getDocumentsCount?.() ?? 0;
+        const pendingCount = ctx.getPendingImportsCount?.() ?? 0;
+        const stats = document.createElement('div');
+        stats.className = 'dashboard-stats';
+        const makeStat = (label: string, value: string, note: string) => {
+          const card = document.createElement('div');
+          card.className = 'dashboard-stat';
+          const l = document.createElement('span');
+          l.className = 'dashboard-stat-label';
+          l.textContent = label;
+          const v = document.createElement('strong');
+          v.className = 'dashboard-stat-value';
+          v.textContent = value;
+          const n = document.createElement('span');
+          n.className = 'dashboard-stat-note';
+          n.textContent = note;
+          card.append(l, v, n);
+          return card;
+        };
+        stats.append(
+          makeStat(
+            'Profile',
+            knowledge.name?.trim() || 'Not set',
+            pendingCount ? `${pendingCount} pending review` : `${knowledge.skills.length} skills saved`
+          ),
+          makeStat('Resumes', String(docsCount), docsCount === 1 ? 'Original stored locally' : 'Originals stored locally'),
+          makeStat(
+            'Applications',
+            String(dashboardHistoryCount),
+            dashboardHistoryCount === 1 ? 'Confirmed submission' : 'Confirmed submissions'
+          ),
+          makeStat(
+            'AI Assistance',
+            settings.aiEnabled ? (config?.unlocked ? 'Ready' : 'Setup needed') : 'Off',
+            settings.aiEnabled ? 'Batched per page' : 'Deterministic only'
+          )
+        );
+        shell.append(stats);
+
+        const links = document.createElement('div');
+        links.className = 'dashboard-links';
+        for (const [screen, title, desc] of [
+          ['profile', 'Candidate profile', 'Review facts, education, experience, and skills'],
+          ['upload', 'Resumes & sources', 'Manage saved originals and project reports'],
+          ['history', 'Application history', 'View tracked steps and confirmed submissions'],
+          ['settings', 'Settings & permissions', 'Configure autofill, AI consent, and site access']
+        ] as const) {
+          const btn = document.createElement('button');
+          btn.type = 'button';
+          btn.className = 'dashboard-link-card';
+          const st = document.createElement('strong');
+          st.textContent = title;
+          const sp = document.createElement('span');
+          sp.textContent = desc;
+          btn.append(st, sp);
+          btn.onclick = () => ctx.onNavigate?.(screen);
+          links.append(btn);
+        }
+        shell.append(links);
+
+        if (recentDashboardSessions.length) {
+          const recent = document.createElement('div');
+          recent.className = 'dashboard-recent';
+          const rh = document.createElement('h3');
+          rh.textContent = 'Recent applications';
+          recent.append(rh);
+          for (const s of recentDashboardSessions) {
+            const item = document.createElement('div');
+            item.className = 'dashboard-recent-item';
+            const text = document.createElement('div');
+            text.className = 'dashboard-recent-text';
+            const titleEl = document.createElement('strong');
+            titleEl.textContent = s.role || s.title || 'Application';
+            const metaEl = document.createElement('span');
+            metaEl.textContent = `${s.company ? s.company + ' · ' : ''}${s.pages.length} page${s.pages.length === 1 ? '' : 's'}`;
+            text.append(titleEl, metaEl);
+            const pill = document.createElement('span');
+            pill.className =
+              s.submissionState === 'submitted'
+                ? 'pill-ok'
+                : s.submissionState === 'unconfirmed'
+                  ? 'pill-warn'
+                  : 'pill-muted';
+            pill.textContent = s.submissionState;
+            item.append(text, pill);
+            recent.append(item);
+          }
+          shell.append(recent);
+        }
+      } else {
+        const heading = document.createElement('p');
+        heading.className = 'ux-idle-title';
+        heading.textContent =
+          phase === 'stopped' ? 'Stopped — ApplyPilot is inactive on this page.' : 'Ready to scan this page';
+        const hint = document.createElement('p');
+        hint.className = 'af-note';
+        hint.textContent =
+          'ApplyPilot extracts questions from any webpage and safely auto-fills verified details.';
+        const startBtn = document.createElement('button');
+        startBtn.type = 'button';
+        startBtn.id = 'start-scan-btn';
+        startBtn.className = 'af-primary-btn';
+        startBtn.textContent = phase === 'stopped' ? 'Scan again' : 'Start Scan';
+        startBtn.onclick = () => void startScan();
+        shell.append(heading, hint, startBtn);
+      }
+      output.append(shell);
+      emitState();
       return;
     }
 
@@ -1298,6 +1759,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       optionalNeeds,
       suggested,
       requiredSuggestions,
+      resumeUploadRows,
+      requiredUploads,
       manualWebsiteRows,
       requiredManual,
       partialCount,
@@ -1313,6 +1776,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       validationErrors,
       aiSuggestions,
       aiRejected,
+      outcomes,
       filling
     });
     const overview = renderOverview({
@@ -1360,12 +1824,16 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       const list = document.createElement('div');
       list.className = 'ui-done-list';
       for (const entry of completedRows) {
+        const outcome = outcomes.get(entry.item.key);
+        const stageLbl =
+          entry.q.questionType === 'file' ? uploadStageLabel(outcome?.uploadStage) : undefined;
         list.append(
           renderCompletedRow(
             entry.q,
             entry.item,
-            !!outcomes.get(entry.item.key)?.ok && !!outcomes.get(entry.item.key)?.byApplyPilot,
-            copyText
+            !!outcome?.ok && !!outcome?.byApplyPilot,
+            copyText,
+            stageLbl
           )
         );
       }
@@ -1485,14 +1953,17 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     updateFillEnteredButton();
     output.append(fillEnteredBtn);
 
-    // Needs your input (required / invalid first)
-    if (requiredNeeds.length > 0) {
+    // Needs your input (required / invalid / automatic resume upload first)
+    if (requiredNeeds.length > 0 || resumeUploadRows.length > 0) {
       const group = document.createElement('div');
       group.className = 'ui-section';
       const gHead = document.createElement('h3');
       gHead.className = 'ui-section-title';
-      gHead.textContent = `Needs your input (${requiredNeeds.length})`;
+      gHead.textContent = `Needs your input (${requiredNeeds.length + resumeUploadRows.length})`;
       group.append(gHead);
+      for (const entry of resumeUploadRows) {
+        group.append(renderResumeUploadCard(entry));
+      }
       for (const entry of requiredNeeds) {
         group.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote));
       }
@@ -1595,12 +2066,13 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           render();
         }
       },
-      requiredNeeds.length + requiredManual + requiredSuggestions,
+      requiredNeeds.length + requiredManual + requiredUploads + requiredSuggestions,
       optionalNeeds.length + suggested - requiredSuggestions,
       manualWebsiteRows.length,
       completedRows.length
     );
 
+    emitState(completedRows.length, totalTrackable - completedRows.length);
     restoreFocus();
   }
 
@@ -1780,23 +2252,53 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         await stopScan(true);
       }
 
+      const prevUrl = activeTabUrl;
       activeTabId = tab.id;
       activeTabUrl = tab.url || '';
+      if (opts?.isStepTransition && currentPage && allQuestions.length) {
+        await saveAiLedger(currentPage).catch(() => {});
+      }
       const generation = ++scanGeneration;
+      const navGen = ++navigationGeneration;
+      cancelPendingAi();
+      if (opts?.isStepTransition) {
+        attempted.clear();
+        outcomes.clear();
+        resumeOverrides.clear();
+        drafts.clear();
+        validationErrors.clear();
+        aiSuggestions.clear();
+        aiReviewDrafts.clear();
+        aiRejected.clear();
+        aiApproved.clear();
+        aiFailure = '';
+      }
       if (!opts?.isStepTransition || !activeSessionId) {
         const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
-          | import('../../features/application/application-session').SessionMeta
+          | SessionMeta
           | undefined;
-        if (meta?.tabId === tab.id && meta.sessionId && meta.url === tab.url && !meta.suspended) {
+        if (
+          meta?.tabId === tab.id &&
+          meta.sessionId &&
+          !meta.stopped &&
+          urlOrigin(meta.url) &&
+          urlOrigin(meta.url) === urlOrigin(tab.url)
+        ) {
           activeSessionId = meta.sessionId;
           for (const url of meta.visited || []) visitedUrls.add(url);
           if (meta.checkSubmission) opts = { ...opts, keepPhase: 'submitting' };
-        } else activeSessionId = crypto.randomUUID();
+        } else {
+          activeSessionId = crypto.randomUUID();
+        }
+      }
+      if (opts?.isStepTransition && prevUrl && urlOrigin(prevUrl) !== urlOrigin(activeTabUrl)) {
+        activeSessionId = crypto.randomUUID();
       }
       reloadPendingUrl = '';
       currentPage = '';
       savedState = await load();
       answers = await approvedAnswers();
+      if (generation !== scanGeneration || navGen !== navigationGeneration) return;
 
       let frameIds: number[] = [0];
       const deniedFrames: string[] = [];
@@ -1843,7 +2345,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         }
       }
 
-      if (generation !== scanGeneration) return;
+      if (generation !== scanGeneration || navGen !== navigationGeneration) return;
       frameResults.clear();
       pendingUpdates.clear();
       sessionActive = true;
@@ -1862,7 +2364,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               },
               { frameId: fId }
             )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
-            if (generation === scanGeneration && resp?.ok && resp.result) {
+            if (generation === scanGeneration && navGen === navigationGeneration && resp?.ok && resp.result) {
               if (deniedFrames.length && fId === 0) {
                 resp.result.diagnostics.inaccessibleComponents.push(...deniedFrames);
               }
@@ -1874,7 +2376,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         })
       );
 
-      if (generation !== scanGeneration) return;
+      if (generation !== scanGeneration || navGen !== navigationGeneration) return;
       if (!frameResults.size) {
         clearSessionState('idle');
         onStatus('Could not read this page. Refresh it and retry.');
@@ -1886,6 +2388,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       lastStepSignature = stepSignature();
       rebuildPlan();
       await restoreAiPage();
+      if (generation !== scanGeneration || navGen !== navigationGeneration) return;
       render();
 
       const eligible = plan.filter((p) => p.autoFillEligible && p.status === 'ready');
@@ -1894,7 +2397,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       } else if (phase === 'active') {
         onStatus(`Found ${allQuestions.length} field${allQuestions.length === 1 ? '' : 's'}.`);
       }
-      if (phase === 'active') schedulePageAi();
+      if (phase === 'active' && generation === scanGeneration && navGen === navigationGeneration) {
+        schedulePageAi();
+      }
     } catch (e) {
       phase = 'idle';
       onStatus(e instanceof Error ? e.message : String(e));
@@ -1907,36 +2412,69 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       void startScan();
       return;
     }
-    settings = await loadSettings();
-    savedState = await load();
-    answers = await approvedAnswers();
-    const frameIds = [...frameResults.keys()];
-    await Promise.all(
-      (frameIds.length ? frameIds : [0]).map(async (fId) => {
-        try {
-          const resp = (await chrome.tabs.sendMessage(
-            activeTabId!,
-            { type: 'applypilot:rescan', sessionId: activeSessionId },
-            { frameId: fId }
-          )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
-          if (resp?.ok && resp.result) adoptFrameResult(fId, resp.result);
-        } catch {
-          frameResults.delete(fId);
-        }
-      })
-    );
-    mergeFrameResults();
-    rebuildPlan();
-    await restoreAiPage();
-    render();
-    if (settings.autoFillEnabled && phase === 'active') scheduleAutoFill();
-    else if (phase === 'active') schedulePageAi();
+    if (rescanInFlight) {
+      rescanQueued = true;
+      return;
+    }
+    rescanInFlight = true;
+    const navGen = navigationGeneration;
+    let reneedFullScan = false;
+    try {
+      settings = await loadSettings();
+      savedState = await load();
+      answers = await approvedAnswers();
+      if (navGen !== navigationGeneration || !sessionActive || activeTabId === undefined) return;
+      const frameIds = [...frameResults.keys()];
+      let primaryResponded = false;
+      await Promise.all(
+        (frameIds.length ? frameIds : [0]).map(async (fId) => {
+          try {
+            const resp = (await chrome.tabs.sendMessage(
+              activeTabId!,
+              { type: 'applypilot:rescan', sessionId: activeSessionId },
+              { frameId: fId }
+            )) as { ok?: boolean; result?: UniversalExtractionResult } | undefined;
+            if (navGen !== navigationGeneration) return;
+            if (resp?.ok && resp.result) {
+              if (fId === 0) primaryResponded = true;
+              adoptFrameResult(fId, resp.result);
+            }
+          } catch {
+            frameResults.delete(fId);
+          }
+        })
+      );
+      if (navGen !== navigationGeneration || !sessionActive) return;
+      if (!primaryResponded && !frameResults.size) {
+        reneedFullScan = true;
+        return;
+      }
+      mergeFrameResults();
+      rebuildPlan();
+      await restoreAiPage();
+      if (navGen !== navigationGeneration || !sessionActive) return;
+      render();
+      if (settings.autoFillEnabled && phase === 'active') scheduleAutoFill();
+      else if (phase === 'active') schedulePageAi();
+    } finally {
+      rescanInFlight = false;
+      if (reneedFullScan && sessionActive) {
+        rescanQueued = false;
+        void startScan({
+          keepPhase: phase === 'submitting' ? 'submitting' : 'active',
+          isStepTransition: true
+        });
+      } else if (rescanQueued && sessionActive) {
+        rescanQueued = false;
+        void rescanActiveTab();
+      }
+    }
   }
 
   async function stopScan(silent = false, nextPhase: WorkflowPhase = 'stopped') {
     const tabId = activeTabId;
     const fIds = [...frameResults.keys()];
-    if (activeSessionId && allQuestions.length) void saveAiLedger(aiPageKey()).catch(() => {});
+    if (activeSessionId && allQuestions.length) await saveAiLedger(aiPageKey()).catch(() => {});
     queueSessionSnapshot(
       nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' ? 'unconfirmed' : 'stopped'
     );
@@ -1959,15 +2497,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         .sendMessage({ type: 'applypilot:session-badge', tabId, active: false, count: 0 })
         .catch(() => {});
     }
-    persistSessionMeta(true);
+    await persistSessionMeta(true, true);
     if (!silent) onStatus('Stopped. ApplyPilot is inactive on this page.');
     render();
   }
 
   async function suspendForCollapse() {
     if (sessionActive) {
-      await persistSessionMeta();
-      await saveAiLedger(aiPageKey());
+      await persistSessionMeta(true, false);
+      if (allQuestions.length) await saveAiLedger(aiPageKey()).catch(() => {});
     }
   }
 
@@ -1976,10 +2514,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       return;
     if (phase === 'submitting' || phase === 'submitted' || phase === 'unconfirmed') return;
     const generation = scanGeneration;
+    const navGen = navigationGeneration;
     savedState = await load();
     answers = await approvedAnswers();
     rebuildPlan();
-    if (generation !== scanGeneration || !sessionActive) return;
+    if (generation !== scanGeneration || navGen !== navigationGeneration || !sessionActive) return;
     const selected = plan.filter(
       (p) =>
         p.status === 'ready' &&
@@ -2007,7 +2546,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             (await findOriginal(
               savedState.documents,
               { ...field, instructions: field.label + ' ' + (question?.instructions || '') },
-              getOriginal
+              getOriginal,
+              {
+                preferredDocId: resumeOverrides.get(item.key),
+                context: {
+                  jobTitle: primaryFrame(frameResults)?.optionalContext?.jobTitle,
+                  jobDescription: primaryFrame(frameResults)?.optionalContext?.descriptionPreview
+                }
+              }
             ).catch(() => undefined));
           if (!choice) {
             outcomes.set(item.key, {
@@ -2015,6 +2561,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               byApplyPilot: true,
               value: item.value,
               missingOriginal: true,
+              uploadStage: 'manual-required',
               reason:
                 'Original file unavailable or incompatible. Re-import it in Resumes or choose it on the website.'
             });
@@ -2055,13 +2602,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           },
           { frameId: fId }
         )) as { ok?: boolean; results?: FillResultItem[]; result?: UniversalExtractionResult } | undefined;
-        if (generation !== scanGeneration || !sessionActive) return;
+        if (generation !== scanGeneration || navGen !== navigationGeneration || !sessionActive) return;
         if (!res?.ok || !Array.isArray(res.results)) {
           for (const file of payload.filter((p) => p.file))
             outcomes.set(file.key, {
               value: file.value,
               ok: false,
               byApplyPilot: true,
+              uploadStage: 'manual-required',
               reason: 'No reply from the page. Check the file picker and attach manually if necessary.'
             });
           continue;
@@ -2073,6 +2621,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               value: sent.value,
               ok: r.ok,
               reason: r.reason,
+              uploadStage: r.uploadStage,
               byApplyPilot: true,
               verification: r.verification
             });
@@ -2119,6 +2668,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       msg.sessionId === activeSessionId &&
       sender.tab?.id === activeTabId
     ) {
+      if (allQuestions.length && currentPage) void saveAiLedger(currentPage).catch(() => {});
+      navigationGeneration++;
+      cancelPendingAi();
       phase = 'navigating';
       lastStepSignature = stepSignature();
       clearNavTimer();
@@ -2136,6 +2688,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       msg.sessionId === activeSessionId &&
       sender.tab?.id === activeTabId
     ) {
+      cancelPendingAi();
       phase = 'submitting';
       clearNavTimer();
       navTimer = setTimeout(() => {
@@ -2159,6 +2712,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       adoptFrameResult(fId, msg.result as UniversalExtractionResult);
       mergeFrameResults();
       rebuildPlan();
+      void restoreAiPage();
       render();
       scheduleAutoFill();
     }
@@ -2167,8 +2721,13 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       msg.sessionId === activeSessionId &&
       sender.tab?.id === activeTabId
     ) {
+      if (allQuestions.length && currentPage) void saveAiLedger(currentPage).catch(() => {});
+      navigationGeneration++;
+      cancelPendingAi();
       attempted.clear();
       activeTabUrl = msg.toUrl || activeTabUrl;
+      if (phase === 'active') phase = 'navigating';
+      void rescanActiveTab();
     }
     if (
       msg?.type === 'applypilot:step-navigation-complete' &&
@@ -2176,57 +2735,94 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       msg.sessionId === activeSessionId &&
       sessionActive
     ) {
+      const targetUrl = String(msg.url || activeTabUrl);
+      const tKey = `${msg.sessionId}:${targetUrl}:${msg.isFinalSubmission ? '1' : '0'}`;
+      if (tKey === lastTransitionKey && Date.now() - lastTransitionAt < 400) return;
+      lastTransitionKey = tKey;
+      lastTransitionAt = Date.now();
       clearNavTimer();
+      cancelPendingAi();
+      const prevKey = currentPage;
+      const hadQuestions = allQuestions.length > 0;
+      const flush = prevKey && hadQuestions ? saveAiLedger(prevKey).catch(() => {}) : Promise.resolve();
       reloadPendingUrl = '';
-      activeTabUrl = msg.url || activeTabUrl;
-      attempted.clear();
-      outcomes.clear();
-      drafts.clear();
-      validationErrors.clear();
-      if (msg.isFinalSubmission) {
-        void startScan({ keepPhase: 'submitting', isStepTransition: true }).then(async () => {
-          const outcome = [...frameResults.values()]
-            .map((r) => r.submissionOutcome)
-            .find((o) => o?.status === 'verified');
-          if (!outcome && phase === 'submitting') {
-            lastSubmissionOutcome = {
-              status: 'unconfirmed',
-              evidence: ['No explicit confirmation or thank-you message was detected on the resulting page.']
-            };
-            phase = 'unconfirmed';
-            render();
-          }
-        });
-      } else {
-        void startScan({ keepPhase: 'active', isStepTransition: true });
-      }
+      activeTabUrl = targetUrl;
+      void flush.then(() => {
+        attempted.clear();
+        outcomes.clear();
+        resumeOverrides.clear();
+        drafts.clear();
+        validationErrors.clear();
+        if (msg.isFinalSubmission) {
+          void startScan({ keepPhase: 'submitting', isStepTransition: true }).then(() => {
+            const outcome = [...frameResults.values()]
+              .map((r) => r.submissionOutcome)
+              .find((o) => o?.status === 'verified' || o?.status === 'failed');
+            if (!outcome && phase === 'submitting') {
+              lastSubmissionOutcome = {
+                status: 'unconfirmed',
+                evidence: ['No explicit confirmation or thank-you message was detected on the resulting page.']
+              };
+              phase = 'unconfirmed';
+              render();
+            }
+          });
+        } else {
+          void startScan({ keepPhase: 'active', isStepTransition: true });
+        }
+      });
     }
   });
 
   chrome.tabs.onUpdated.addListener((id, change, tab) => {
     if (id !== activeTabId || !sessionActive) return;
-    if (change.url && !change.status && urlOrigin(change.url) === urlOrigin(activeTabUrl)) {
-      activeTabUrl = change.url;
-      // pushState and replaceState need not produce a DOM mutation or popstate.
-      void rescanActiveTab();
+    if (change.url) {
+      const sameOrigin = urlOrigin(change.url) === urlOrigin(activeTabUrl);
+      if (sameOrigin && change.url !== activeTabUrl) {
+        if (allQuestions.length && currentPage) void saveAiLedger(currentPage).catch(() => {});
+        navigationGeneration++;
+        cancelPendingAi();
+        activeTabUrl = change.url;
+        attempted.clear();
+        if (!change.status) {
+          // pushState and replaceState need not produce a DOM mutation or popstate.
+          void rescanActiveTab();
+        }
+      }
     }
     if (change.status === 'loading' && phase !== 'navigating' && phase !== 'submitting') {
+      if (allQuestions.length && currentPage) void saveAiLedger(currentPage).catch(() => {});
+      navigationGeneration++;
+      cancelPendingAi();
       reloadPendingUrl = activeTabUrl;
       phase = 'navigating';
-      onStatus('Checking the reloaded page…');
+      onStatus('Checking the next page…');
+      render();
     }
-    if (change.status === 'complete' && reloadPendingUrl) {
-      const prior = reloadPendingUrl;
+    if (
+      change.status === 'complete' &&
+      (reloadPendingUrl ||
+        phase === 'navigating' ||
+        (!!tab.url && tab.url !== activeTabUrl && urlOrigin(tab.url) === urlOrigin(activeTabUrl)))
+    ) {
+      const prior = reloadPendingUrl || activeTabUrl;
       reloadPendingUrl = '';
-      if (tab.url === prior || (tab.url && visitedUrls.has(tab.url) && urlOrigin(tab.url) === urlOrigin(prior)))
-        void startScan({ keepPhase: 'active', isStepTransition: true });
-      else
-        setTimeout(() => {
-          if (phase === 'navigating' && activeTabUrl === prior) {
-            void stopScan(true, 'stopped');
-            onStatus('New page loaded — click Scan again to continue.');
-          }
-        }, 500);
+      const nextUrl = tab.url || '';
+      const sameOrigin = !!nextUrl && urlOrigin(nextUrl) === urlOrigin(prior);
+      if (sameOrigin) {
+        const tKey = `${activeSessionId}:${nextUrl}:${phase === 'submitting' ? '1' : '0'}`;
+        if (tKey === lastTransitionKey && Date.now() - lastTransitionAt < 400) return;
+        lastTransitionKey = tKey;
+        lastTransitionAt = Date.now();
+        activeTabUrl = nextUrl;
+        void startScan({
+          keepPhase: phase === 'submitting' ? 'submitting' : 'active',
+          isStepTransition: true
+        });
+      } else if (nextUrl) {
+        void stopScan(true, 'stopped');
+        onStatus('Navigated to a different site — click the ApplyPilot toolbar icon to continue there.');
+      }
     }
   });
   chrome.tabs.onRemoved.addListener((id) => {
@@ -2242,6 +2838,26 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       if (target?.tabId !== undefined && target.tabId !== activeTabId) {
         ctx.targetTabId = target.tabId;
         void startScan();
+      }
+    }
+    if (area === 'session' && changes.applypilotAiPageLedger && sessionActive && currentPage) {
+      const next = changes.applypilotAiPageLedger.newValue as Record<string, PageReview> | undefined;
+      const entry = next?.[currentPage];
+      if (entry && entry.senderId && entry.senderId !== instanceId) {
+        void restoreAiPage(true);
+      }
+    }
+    if (area === 'session' && changes.applypilotSessionMeta && sessionActive) {
+      const next = changes.applypilotSessionMeta.newValue as SessionMeta | undefined;
+      if (
+        next &&
+        next.senderId &&
+        next.senderId !== instanceId &&
+        next.tabId === activeTabId &&
+        next.stopped
+      ) {
+        clearSessionState('stopped');
+        render();
       }
     }
     if (area === 'session' && changes.applypilotAiSession) {
@@ -2309,7 +2925,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
 
   return {
-    scan: () => startScan(),
+    scan: (tabIdOverride?: number) => {
+      if (tabIdOverride !== undefined) ctx.targetTabId = tabIdOverride;
+      return startScan();
+    },
     stop: () => stopScan(),
     prepareForDataDeletion: async () => {
       await stopScan(true);
@@ -2330,7 +2949,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       origin: originPattern(activeTabUrl)
     }),
     isActive: () => sessionActive,
+    getPhase: () => phase,
     refresh: () => {
+      loadDashboardSummary();
       rebuildPlan();
       render();
     }

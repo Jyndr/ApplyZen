@@ -11,6 +11,7 @@ export type WorkflowPhase =
   | 'submitting'
   | 'submitted'
   | 'unconfirmed'
+  | 'submission-failed'
   | 'stopped';
 
 function pill(text: string, cls: string): HTMLSpanElement {
@@ -60,7 +61,7 @@ export function renderFooter(
   completedCount: number
 ) {
   footer.replaceChildren();
-  if (!sessionActive || phase === 'submitted' || phase === 'unconfirmed') {
+  if (!sessionActive || phase === 'submitted' || phase === 'unconfirmed' || phase === 'submission-failed') {
     footer.hidden = true;
     return;
   }
@@ -161,6 +162,8 @@ function statusBadgeForPhase(phase: WorkflowPhase): { text: string; cls: string 
       return { text: 'Submitted', cls: 'pill-ok' };
     case 'unconfirmed':
       return { text: 'Unconfirmed', cls: 'pill-warn' };
+    case 'submission-failed':
+      return { text: 'Submission failed', cls: 'pill-danger' };
     case 'stopped':
       return { text: 'Stopped', cls: 'pill-muted' };
     default:

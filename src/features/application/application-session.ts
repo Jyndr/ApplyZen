@@ -3,9 +3,16 @@ export type SessionMeta = {
   tabId: number;
   sessionId: string;
   url: string;
+  title?: string;
+  company?: string;
+  questionCount?: number;
+  phase?: string;
   visited?: string[];
   suspended: boolean;
+  stopped?: boolean;
   checkSubmission?: boolean;
+  updatedAt?: number;
+  senderId?: string;
 };
 export interface ApplicationQuestionRecord {
   id: string;

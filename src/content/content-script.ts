@@ -3,7 +3,11 @@ import {
   extractUniversalDocument,
   getUniversalLocators
 } from '../extraction/questions/question-extractor';
-import { clickApplicationAction, detectSubmissionOutcome } from './application-actions';
+import {
+  classifyNavOrSubmitLabel,
+  clickApplicationAction,
+  detectSubmissionOutcome
+} from './application-actions';
 import { applicationContext, applyFill, focusSubmitButton } from './dom-interaction';
 
 const FLAG = '__applypilotUniversalInstalled';
@@ -19,15 +23,19 @@ if (!globalObj[FLAG]) {
   let preferredRegionId: string | undefined;
   let checkSubmissionPending = false;
   let submissionBaseline = '';
+  let initialConfirmationBaseline = '';
+  let hadFormFields = false;
   let observer: MutationObserver | undefined;
   let mutationTimer: ReturnType<typeof setTimeout> | undefined;
   let inputTimer: ReturnType<typeof setTimeout> | undefined;
   let clickTimer: ReturnType<typeof setTimeout> | undefined;
+  let urlPollTimer: ReturnType<typeof setInterval> | undefined;
   let actionTimers: Array<ReturnType<typeof setTimeout>> = [];
+  let settleTimers: Array<ReturnType<typeof setTimeout>> = [];
   let lastUrl = '';
 
   const RELEVANT_NODE_RE =
-    'input, textarea, select, form, fieldset, dialog, h1, h2, [data-job-id], [data-application-id], [role="dialog"], [role="alert"], [aria-live], [aria-invalid], [role="listitem"], [role="radiogroup"], [role="radio"], [role="listbox"], [role="option"], [role="combobox"], [role="checkbox"], [aria-checked], [aria-selected], [contenteditable="true"], lyte-dropdown, rec-form-component';
+    'input, textarea, select, form, fieldset, dialog, main, section, article, h1, h2, h3, [data-job-id], [data-application-id], [role="dialog"], [role="alert"], [role="status"], [aria-live], [aria-invalid], [role="listitem"], [role="radiogroup"], [role="radio"], [role="listbox"], [role="option"], [role="combobox"], [role="checkbox"], [aria-checked], [aria-selected], [contenteditable="true"], [class*="confirm"], [class*="success"], [class*="complete"], [class*="error"], lyte-dropdown, rec-form-component';
 
   function isRelevantMutation(mutation: MutationRecord): boolean {
     const target = mutation.target;
@@ -35,7 +43,9 @@ if (!globalObj[FLAG]) {
     if (mutation.type === 'childList') {
       if (
         target instanceof Element &&
-        target.matches('h1, h2, label, legend, [role="heading"], [data-job-id], [data-application-id]')
+        target.matches(
+          'h1, h2, h3, label, legend, [role="heading"], [role="status"], [role="alert"], [aria-live], [data-job-id], [data-application-id]'
+        )
       ) {
         return true;
       }
@@ -44,7 +54,7 @@ if (!globalObj[FLAG]) {
           if (n.matches(RELEVANT_NODE_RE) || n.querySelector(RELEVANT_NODE_RE) || n.shadowRoot) {
             return true;
           }
-          if (/^H[1-4]$|^LABEL$|^LEGEND$|^P$/.test(n.tagName) && n.textContent?.trim()) return true;
+          if (/^H[1-4]$|^LABEL$|^LEGEND$|^P$|^STRONG$/.test(n.tagName) && n.textContent?.trim()) return true;
         }
       }
       return false;
@@ -58,10 +68,36 @@ if (!globalObj[FLAG]) {
     }
     if (mutation.type === 'characterData' && target.parentElement) {
       return !!target.parentElement.closest(
-        'h1, h2, [data-job-id], [data-application-id], label, legend, [role="heading"], [role="listitem"], form, [role="dialog"], main'
+        'h1, h2, h3, [data-job-id], [data-application-id], label, legend, [role="heading"], [role="listitem"], [role="status"], [role="alert"], [aria-live], form, [role="dialog"], main, section, article'
       );
     }
     return false;
+  }
+
+  function clearSettleTimers() {
+    for (const t of settleTimers) clearTimeout(t);
+    settleTimers = [];
+  }
+
+  function scheduleDelayedRenderChecks() {
+    clearSettleTimers();
+    settleTimers = [280, 800, 1700].map((delay) =>
+      setTimeout(() => {
+        if (!active) return;
+        const result = runExtraction('incremental');
+        if (!result) return;
+        if (
+          result.questions.length > 0 ||
+          result.submissionOutcome?.status === 'verified' ||
+          result.submissionOutcome?.status === 'failed'
+        ) {
+          clearSettleTimers();
+          void chrome.runtime
+            .sendMessage({ type: 'applypilot:extraction-update', sessionId, frameId, result })
+            .catch(() => {});
+        }
+      }, delay)
+    );
   }
 
   function runExtraction(scanMode: 'full' | 'incremental') {
@@ -75,15 +111,34 @@ if (!globalObj[FLAG]) {
       preferredRegionId,
       checkSubmission: checkSubmissionPending
     });
-    if (
-      result.submissionOutcome?.status === 'verified' &&
-      submissionBaseline &&
-      result.submissionOutcome.message === submissionBaseline
-    ) {
-      result.submissionOutcome = {
-        status: 'unconfirmed',
-        evidence: ['Confirmation text was already visible before submission.']
-      };
+    const formDisappeared = hadFormFields && result.questions.length === 0;
+    if (result.questions.length > 0) hadFormFields = true;
+    // Also detect form-replaced confirmation views even if the submit click label was unconventional.
+    if (!checkSubmissionPending && formDisappeared) {
+      const replacementOutcome = detectSubmissionOutcome(document, window, true, { formReplaced: true });
+      const baseline = submissionBaseline || initialConfirmationBaseline;
+      if (
+        replacementOutcome.status === 'verified' &&
+        (!baseline || replacementOutcome.message !== baseline)
+      ) {
+        result.submissionOutcome = replacementOutcome;
+      } else if (replacementOutcome.status === 'failed') {
+        result.submissionOutcome = replacementOutcome;
+      }
+    } else if (result.submissionOutcome?.status === 'verified') {
+      const baseline = submissionBaseline || initialConfirmationBaseline;
+      if (baseline && result.submissionOutcome.message === baseline) {
+        result.submissionOutcome = {
+          status: 'unconfirmed',
+          evidence: ['Confirmation text was already visible before submission.']
+        };
+      } else if (formDisappeared && !result.submissionOutcome.formReplaced) {
+        result.submissionOutcome = {
+          ...result.submissionOutcome,
+          formReplaced: true,
+          evidence: [...result.submissionOutcome.evidence, 'form replaced by confirmation view']
+        };
+      }
     }
     lastUrl = location.href;
     return result;
@@ -125,6 +180,32 @@ if (!globalObj[FLAG]) {
     inputTimer = setTimeout(() => emitUpdate('incremental'), 120);
   };
 
+  function markStepNavIntent() {
+    preferredRegionId = undefined;
+    checkSubmissionPending = false;
+    void chrome.runtime
+      .sendMessage({ type: 'applypilot:website-step-nav', sessionId, frameId, origin: location.origin })
+      .catch(() => {});
+  }
+
+  function markFinalSubmitIntent() {
+    submissionBaseline = detectSubmissionOutcome(document, window, true).message || '';
+    checkSubmissionPending = true;
+    emitUpdate('incremental');
+    void chrome.runtime
+      .sendMessage({ type: 'applypilot:website-submit', sessionId, frameId, origin: location.origin })
+      .catch(() => {});
+  }
+
+  function hasForwardStepButton(scope: Element | null): boolean {
+    if (!scope) return false;
+    for (const el of scope.querySelectorAll('button, input[type="button"], input[type="submit"], [role="button"]')) {
+      const lbl = (el.getAttribute('aria-label') || el.textContent || el.getAttribute('value') || '').trim();
+      if (/^(?:next|continue|save\s*(?:&|and)\s*(?:continue|next)|proceed|review)\b/i.test(lbl)) return true;
+    }
+    return false;
+  }
+
   const onClick = (event: Event) => {
     if (!active) return;
     const t = event.target;
@@ -140,35 +221,58 @@ if (!globalObj[FLAG]) {
       ''
     ).trim();
     const form = button?.closest('form,[role="form"],main') || document.body;
-    const isFinal =
-      !!button &&
-      (/^(?:submit|send)\s+(?:application|my application|your application)$/i.test(label) ||
-        (/^(?:submit|send)$/i.test(label) &&
-          !!form &&
-          form.querySelectorAll(
-            'input:not([type="hidden"]):not([type="submit"]), textarea, select, [role="listitem"]'
-          ).length >= 2));
-    if (isFinal) {
-      submissionBaseline = detectSubmissionOutcome(document, window, true).message || '';
-      checkSubmissionPending = true;
-      emitUpdate('incremental');
-      void chrome.runtime
-        .sendMessage({ type: 'applypilot:website-submit', sessionId, frameId, origin: location.origin })
-        .catch(() => {});
-    } else if (
-      button &&
-      (/^(?:next|continue|proceed|previous|back)(?:\s+(?:step|page|section|application))?$/i.test(
-        label.replace(/[→←›‹»«]/g, '').trim()
-      ) ||
-        button.matches('[rel="next"],[rel="prev"]'))
-    ) {
-      preferredRegionId = undefined;
-      void chrome.runtime
-        .sendMessage({ type: 'applypilot:website-step-nav', sessionId, frameId, origin: location.origin })
-        .catch(() => {});
+    const controlCount = form
+      ? form.querySelectorAll(
+          'input:not([type="hidden"]):not([type="submit"]):not([type="button"]), textarea, select, [role="listitem"]'
+        ).length
+      : 0;
+    const isSubmitType =
+      (button instanceof HTMLButtonElement || button instanceof HTMLInputElement) &&
+      (button.getAttribute('type') || '').toLowerCase() === 'submit';
+    const intent = button
+      ? classifyNavOrSubmitLabel(label, {
+          isSubmitType,
+          hasMultipleControlsInForm: controlCount >= 1,
+          hasForwardSibling:
+            !!button && !/^(?:next|continue|save\s*(?:&|and)\s*(?:continue|next)|proceed|review)\b/i.test(label)
+              ? hasForwardStepButton(form)
+              : false
+        })
+      : 'none';
+    if (intent === 'final') {
+      markFinalSubmitIntent();
+    } else if (intent === 'step' || button?.matches('[rel="next"],[rel="prev"]')) {
+      markStepNavIntent();
     }
     if (clickTimer) clearTimeout(clickTimer);
-    clickTimer = setTimeout(() => emitUpdate('incremental'), 450);
+    clickTimer = setTimeout(() => {
+      if (location.href !== lastUrl) onRouteChange();
+      else emitUpdate('incremental');
+    }, 450);
+  };
+
+  const onSubmit = (event: SubmitEvent) => {
+    if (!active) return;
+    const form = event.target instanceof Element ? event.target : null;
+    const submitter = event.submitter;
+    const label = (
+      submitter?.getAttribute('aria-label') ||
+      submitter?.textContent ||
+      submitter?.getAttribute('value') ||
+      ''
+    ).trim();
+    const forwardSibling = hasForwardStepButton(form);
+    const intent = label
+      ? classifyNavOrSubmitLabel(label, {
+          isSubmitType: true,
+          hasMultipleControlsInForm: true,
+          hasForwardSibling: forwardSibling && !/^(?:next|continue|proceed|save)/i.test(label)
+        })
+      : forwardSibling
+        ? 'step'
+        : 'final';
+    if (intent === 'final') markFinalSubmitIntent();
+    else if (intent === 'step') markStepNavIntent();
   };
 
   const onRouteChange = () => {
@@ -176,6 +280,7 @@ if (!globalObj[FLAG]) {
     if (location.href !== lastUrl) {
       const prevUrl = lastUrl;
       lastUrl = location.href;
+      preferredRegionId = undefined;
       void chrome.runtime
         .sendMessage({
           type: 'applypilot:session-navigated',
@@ -186,6 +291,7 @@ if (!globalObj[FLAG]) {
         })
         .catch(() => {});
       emitUpdate('full');
+      scheduleDelayedRenderChecks();
     }
   };
 
@@ -208,6 +314,7 @@ if (!globalObj[FLAG]) {
     let options: MutationObserverInit;
     observer = new MutationObserver((mutations) => {
       if (!active) return;
+      if (location.href !== lastUrl) onRouteChange();
       for (const mutation of mutations) {
         for (const node of mutation.addedNodes) {
           if (!(node instanceof Element)) continue;
@@ -251,8 +358,14 @@ if (!globalObj[FLAG]) {
     document.addEventListener('change', onInput, true);
     document.addEventListener('reset', onReset, true);
     document.addEventListener('click', onClick, true);
+    document.addEventListener('submit', onSubmit, true);
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('hashchange', onRouteChange);
+    // Catch History API pushState/replaceState transitions that emit no popstate or immediate DOM mutation.
+    // Runs strictly while this explicitly activated session is active; cleared in stopMonitoring().
+    urlPollTimer = setInterval(() => {
+      if (active && location.href !== lastUrl) onRouteChange();
+    }, 500);
   }
 
   function stopMonitoring() {
@@ -262,8 +375,15 @@ if (!globalObj[FLAG]) {
     preferredRegionId = undefined;
     checkSubmissionPending = false;
     submissionBaseline = '';
+    initialConfirmationBaseline = '';
+    hadFormFields = false;
     for (const t of actionTimers) clearTimeout(t);
     actionTimers = [];
+    clearSettleTimers();
+    if (urlPollTimer) {
+      clearInterval(urlPollTimer);
+      urlPollTimer = undefined;
+    }
     if (observer) {
       observer.disconnect();
       observer = undefined;
@@ -285,6 +405,7 @@ if (!globalObj[FLAG]) {
     document.removeEventListener('change', onInput, true);
     document.removeEventListener('reset', onReset, true);
     document.removeEventListener('click', onClick, true);
+    document.removeEventListener('submit', onSubmit, true);
     window.removeEventListener('popstate', onRouteChange);
     window.removeEventListener('hashchange', onRouteChange);
     clearUniversalLocators();
@@ -304,9 +425,15 @@ if (!globalObj[FLAG]) {
       frameId = typeof msg.frameId === 'number' ? msg.frameId : 0;
       incrementalRescans = 0;
       lastUrl = location.href;
+      initialConfirmationBaseline = !checkSubmissionPending
+        ? detectSubmissionOutcome(document, window, true).message || ''
+        : '';
       try {
         const result = runExtraction('full');
         startMonitoring();
+        if (result && result.questions.length === 0 && !checkSubmissionPending) {
+          scheduleDelayedRenderChecks();
+        }
         sendResponse({ ok: true, result });
       } catch (e) {
         stopMonitoring();

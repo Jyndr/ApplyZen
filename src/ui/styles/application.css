@@ -670,9 +670,10 @@ main.is-expanded {
 
 .ui-submitted-card,
 .ui-unconfirmed-card {
-  padding: 18px 14px;
-  border-radius: var(--radius-sm);
+  padding: 20px 16px;
+  border-radius: 14px;
   text-align: center;
+  box-shadow: var(--shadow-sm);
 }
 
 .ui-submitted-card {
@@ -682,12 +683,13 @@ main.is-expanded {
 
 .ui-submitted-card h2 {
   margin: 0 0 6px;
-  font-size: 16px;
+  font-size: 18px;
+  letter-spacing: -0.02em;
   color: var(--text);
 }
 
 .ui-submitted-card p {
-  margin: 0 0 12px;
+  margin: 0 0 8px;
   font-size: 13px;
   color: var(--text-secondary);
 }
@@ -720,11 +722,6 @@ main.is-expanded {
   margin-top: 0;
 }
 
-.ui-submitted-card > button {
-  width: 100%;
-  margin-top: 8px;
-}
-
 .ui-ref-badge {
   display: inline-block;
   padding: 4px 10px;
@@ -735,24 +732,20 @@ main.is-expanded {
 }
 
 .ui-unconfirmed-card {
-  background: var(--warn-bg);
-  border: 1px solid var(--warn-border);
+  background: var(--surface);
+  border: 1px solid #d9cbb2;
 }
 
 .ui-unconfirmed-card h2 {
   margin: 0 0 6px;
-  font-size: 16px;
-  color: var(--warn-text);
+  font-size: 17px;
+  color: var(--text);
 }
 
 .ui-unconfirmed-card p {
-  margin: 0 0 12px;
+  margin: 0 0 10px;
   font-size: 13px;
-  color: var(--warn-text);
-}
-
-main.is-onboarding .header-actions {
-  display: none;
+  color: var(--text-secondary);
 }
 
 /* Smart Save button: light when clean, dark when user made edits */

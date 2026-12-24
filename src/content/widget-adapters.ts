@@ -2,7 +2,10 @@ import type { DiscoveredWidget, WidgetAdapter } from '../core/questions/widget-m
 import { fillLyteWidget, zohoDropdownOptions, zohoDropdownValue, zohoRowLabel } from './lyte-adapter';
 import { clean, cleanQuestionHeading, dispatchClick, norm, wait } from './widget-dom';
 export type { WidgetAdapter } from '../core/questions/widget-model';
-const GENERIC_UPLOAD_LABEL_RE = /^(?:upload\s*file|choose\s*file|browse|select\s*file|attach\s*file|add\s*file)$/i;
+const GENERIC_UPLOAD_LABEL_RE =
+  /^(?:upload|choose|select|attach|add)\s+(?:a\s+|your\s+)?(?:file|resume|cv|document)$|^browse$/i;
+export const UPLOAD_TRIGGER_BUTTON_RE =
+  /\b(?:add|upload|attach|choose|select)\s+(?:a\s+|your\s+|new\s+)?(?:file|resume|cv|document)\b/i;
 
 /** Traverse light DOM and any open shadow roots in document order. */
 export function querySelectorAllDeep(doc: Document, selector: string): Element[] {
@@ -21,11 +24,17 @@ export function querySelectorAllDeep(doc: Document, selector: string): Element[]
 /** Returns true when a hidden native file input sits inside an active visible upload widget. */
 export function hasVisibleUploadWrapper(el: Element, win: Window): boolean {
   if (!(el instanceof HTMLInputElement) || el.type.toLowerCase() !== 'file') return false;
-  const wrapper = el.closest(
-    'lyte-fileupload, rec-file-upload-component, .w-file-upload, [data-automation-id*="file"], [data-dropzone], .dropzone, label'
+  let wrapper = el.closest(
+    'lyte-fileupload, rec-file-upload-component, .w-file-upload, [data-automation-id*="file"], [data-dropzone], .dropzone, [class*="file-upload"], [class*="upload-wrapper"], [class*="uploader"], [class*="upload-box"], [class*="upload-field"], label, [role="listitem"], [data-question-id]'
   );
+  if (!wrapper && el.parentElement && el.parentElement.querySelectorAll('input[type="file"]').length === 1) {
+    const trigger = Array.from(el.parentElement.querySelectorAll('button, [role="button"], label')).find((b) =>
+      UPLOAD_TRIGGER_BUTTON_RE.test(clean(b.textContent || b.getAttribute('aria-label')))
+    );
+    if (trigger) wrapper = el.parentElement;
+  }
   if (!wrapper || wrapper.querySelectorAll('input[type="file"]').length !== 1) return false;
-  if (el.hidden || el.getAttribute('aria-hidden') === 'true') return false;
+  if (el.hidden) return false;
   let cur: Element | null = wrapper;
   while (cur) {
     if (cur instanceof HTMLElement) {
@@ -35,6 +44,7 @@ export function hasVisibleUploadWrapper(el: Element, win: Window): boolean {
     }
     cur = cur.parentElement;
   }
+  // Require a visible upload trigger/area when the native file input itself is hidden (e.g. sr-only).
   const rect = wrapper.getBoundingClientRect();
   return rect.width > 0 || rect.height > 0;
 }
@@ -403,19 +413,26 @@ export function discoverWidgets(
     });
   }
 
-  // 5. Generic manual file-picker question cards ("Add file" / "Upload file" button with no native <input type="file">)
-  for (const card of querySelectorAllDeep(doc, '[role="listitem"], [data-question-id], .question-card')) {
-    if (card.querySelector('input, textarea, select, [role="radiogroup"], [role="checkbox"], [role="listbox"]'))
+  // 5. Generic manual file-picker question cards ("Add file" / "Upload resume" button with no native <input type="file">)
+  for (const card of querySelectorAllDeep(
+    doc,
+    '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group'
+  )) {
+    if (
+      card.querySelector('input, textarea, select, [role="radiogroup"], [role="checkbox"], [role="listbox"]')
+    )
       continue;
     const btn = Array.from(card.querySelectorAll('[role="button"], button')).find(
-      (b) =>
-        isVisibleFn(b, win) &&
-        /\b(?:add|upload|attach)\s+(?:a\s+)?file\b/i.test(clean(b.textContent || b.getAttribute('aria-label')))
+      (b) => isVisibleFn(b, win) && UPLOAD_TRIGGER_BUTTON_RE.test(clean(b.textContent || b.getAttribute('aria-label')))
     );
     if (!btn) continue;
     const form = card.closest('form');
     const formIndex = form ? forms.indexOf(form) : -1;
-    const heading = cleanQuestionHeading(card.querySelector('[role="heading"], label, h3, h4')?.textContent);
+    const heading = cleanQuestionHeading(
+      card.querySelector('[role="heading"], label, h3, h4, strong')?.textContent
+    );
+    const btnText = clean(btn.textContent || btn.getAttribute('aria-label'));
+    const label = heading || btnText || 'File upload';
     claimedElements.add(btn);
     widgets.push({
       element: btn,
@@ -423,13 +440,13 @@ export function discoverWidgets(
       tag: btn.tagName.toLowerCase(),
       type: 'file',
       role: 'button',
-      label: heading || 'File upload',
+      label,
       labelSource: heading ? 'aria-labelledby' : 'attribute',
       name: '',
       id: btn.id || '',
       required:
         !!card.querySelector('[aria-label*="Required"], .vnumgf') ||
-        /\*\s*$/.test(card.querySelector('[role="heading"],label,h3,h4')?.textContent || ''),
+        /\*\s*$/.test(card.querySelector('[role="heading"],label,h3,h4,strong')?.textContent || ''),
       existingValue: false,
       isCustomWidget: true,
       formIndex

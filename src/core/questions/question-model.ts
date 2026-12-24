@@ -79,10 +79,11 @@ export interface ValidationIssue {
 }
 
 export interface SubmissionOutcome {
-  status: 'verified' | 'unconfirmed' | 'none';
+  status: 'verified' | 'unconfirmed' | 'failed' | 'none';
   evidence: string[];
   referenceNumber?: string;
   message?: string;
+  formReplaced?: boolean;
 }
 
 export interface ApplicationHistoryEntry {

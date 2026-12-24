@@ -232,10 +232,10 @@ const CONTINUE_RE =
   /^(?:continue(?:\s+(?:application|to\s+next\s+step|to\s+review))?|proceed(?:\s+to\s+next\s+step)?|continuer|continuar|fortfahren|weitergehen|prossimo\s+passo|prosseguir|avance|avanzar|avanti)$/i;
 
 const NEXT_RE =
-  /^(?:next(?:\s+(?:step|page|section|question))?|step\s+\d+|go\s+to\s+next|suivant|siguiente|weiter|nächster\s+schritt|próximo|avançar|volgende|seguente)$/i;
+  /^(?:next(?:\s+(?:step|page|section|question)(?:\s+\d+)?)?|step\s+\d+|go\s+to\s+next|suivant|siguiente|weiter|nächster\s+schritt|próximo|avançar|volgende|seguente)$/i;
 
 const BACK_RE =
-  /^(?:back|previous(?:\s+(?:step|page|section))?|prev|go\s+back|return|précédent|retour|atrás|anterior|volver|zurück|voltar|indietro|vorige)$/i;
+  /^(?:back|previous(?:\s+(?:step|page|section)(?:\s+\d+)?)?|prev|go\s+back|return|précédent|retour|atrás|anterior|volver|zurück|voltar|indietro|vorige)$/i;
 
 const SAVE_ONLY_RE = /^(?:save(?:\s+(?:draft|progress|for\s+later))?|enregistrer|guardar|speichern|salvar)$/i;
 
@@ -527,31 +527,100 @@ export function detectValidationIssues(
   return issues.slice(0, 20);
 }
 
+export function classifyNavOrSubmitLabel(
+  rawLabel: string,
+  opts?: { isSubmitType?: boolean; hasMultipleControlsInForm?: boolean; hasForwardSibling?: boolean }
+): 'final' | 'step' | 'none' {
+  const trimmed = rawLabel.replace(/[→➔➜›»↗←‹«]+/g, '').trim();
+  if (!trimmed || trimmed.length > 60) return 'none';
+  if (EXCLUDE_ACTION_RE.test(trimmed)) return 'none';
+  if (SAVE_CONTINUE_RE.test(trimmed) || CONTINUE_RE.test(trimmed) || NEXT_RE.test(trimmed) || BACK_RE.test(trimmed) || REVIEW_RE.test(trimmed)) {
+    return 'step';
+  }
+  if (FINAL_SUBMIT_RE.test(trimmed)) {
+    if (
+      /^(?:submit|send)$/i.test(trimmed) &&
+      opts?.hasForwardSibling
+    ) {
+      return 'step';
+    }
+    return 'final';
+  }
+  if (opts?.isSubmitType && !opts?.hasForwardSibling && opts?.hasMultipleControlsInForm) {
+    return 'final';
+  }
+  if (opts?.isSubmitType && opts?.hasForwardSibling) {
+    return 'step';
+  }
+  return 'none';
+}
+
 // --- Conservative, evidence-based submission verification ---
 
 const CONFIRM_RE =
-  /\b(?:application\s+(?:has\s+been\s+|was\s+)?(?:successfully\s+)?submitted|thank\s+you\s+for\s+(?:applying|your\s+application|submitting)|thanks\s+for\s+(?:applying|your\s+application)|we\s+(?:have\s+)?received\s+your\s+application|your\s+application\s+(?:is\s+complete|has\s+been\s+received)|submission\s+(?:confirmed|received|successful)|candidature\s+(?:a\s+été\s+)?(?:envoyée|reçue|enregistrée)|solicitud\s+(?:ha\s+sido\s+)?(?:enviada|recibida)|bewerbung\s+(?:wurde\s+)?(?:erfolgreich\s+)?(?:gesendet|eingegangen|abgeschickt))\b/i;
+  /\b(?:(?:application|form|response|submission|answers?)\s+(?:has\s+been\s+|have\s+been\s+|was\s+|were\s+|is\s+)?(?:successfully\s+)?(?:submitted|recorded|received|completed)|(?:thank\s+you|thanks)\s+for\s+(?:applying|your\s+(?:application|response|submission)|submitting|completing(?:\s+(?:this|the)\s+(?:form|application))?)|we\s+(?:have\s+)?received\s+your\s+(?:application|response|submission|details)|(?:submission|response|application)\s+(?:confirmed|received|recorded|successful|complete)|successfully\s+submitted|candidature\s+(?:a\s+été\s+)?(?:envoyée|reçue|enregistrée)|r[eé]ponse\s+(?:a\s+été\s+)?enregistr[eé]e|solicitud\s+(?:ha\s+sido\s+)?(?:enviada|recibida)|respuesta\s+(?:ha\s+sido\s+)?registrada|bewerbung\s+(?:wurde\s+)?(?:erfolgreich\s+)?(?:gesendet|eingegangen|abgeschickt)|antwort\s+(?:wurde\s+)?(?:erfolgreich\s+)?(?:gespeichert|gesendet|übermittelt)|candidatura\s+(?:enviada|recebida|inviata))\b/i;
+
+const NEGATION_OR_FUTURE_RE =
+  /\b(?:not\s+(?:yet\s+)?(?:been\s+)?(?:submitted|recorded|received|complete)|hasn['’]t\s+been|haven['’]t\s+been|wasn['’]t\s+|weren['’]t\s+|cannot\s+(?:be\s+)?(?:submitted|recorded)|could\s+not\s+(?:be\s+)?(?:submitted|recorded)|unable\s+to\s+(?:submit|record)|failed\s+to\s+(?:submit|record)|before\s+(?:you\s+submit|submitting|your\s+(?:application|response)\s+is)|once\s+(?:submitted|your\s+(?:application|response)\s+is)|after\s+(?:you\s+submit|submitting)|when\s+(?:you\s+submit|your\s+(?:application|response)\s+is)|if\s+(?:your\s+(?:application|response)\s+is|submission\s+fail)|please\s+(?:submit|complete\s+and\s+submit)|click\s+submit|draft\s+saved|progress\s+saved|saved\s+as\s+draft|for\s+later)\b/i;
+
+const SUBMIT_ERROR_RE =
+  /\b(?:submission\s+(?:failed|error|unsuccessful)|failed\s+to\s+submit|could\s+not\s+(?:submit|record\s+your\s+response|send\s+your\s+(?:application|response|form))|unable\s+to\s+(?:submit|record\s+your\s+response|send\s+your\s+(?:application|response|form))|error\s+(?:while\s+)?submitting|something\s+went\s+wrong\s+(?:while\s+)?(?:submitting|sending))\b/i;
 
 const REF_NUM_RE =
   /\b(?:reference|confirmation|application|tracking)\s*(?:number|no\.?|id|#)\s*[:#]?\s*([A-Z0-9][A-Z0-9-]{4,24})/i;
 
-export function detectSubmissionOutcome(doc: Document, win: Window, checkSubmission: boolean): SubmissionOutcome {
+export function detectSubmissionOutcome(
+  doc: Document,
+  win: Window,
+  checkSubmission: boolean,
+  opts?: { formReplaced?: boolean }
+): SubmissionOutcome {
   if (!checkSubmission) return { status: 'none', evidence: [] };
-  const candidates = doc.querySelectorAll(
-    'main, [role="dialog"], [role="status"], [role="alert"], h1, h2, h3, p, section, div'
-  );
+  // Prefer specific status/heading/paragraph nodes before broader container wrappers
+  // so message text does not concatenate adjacent block elements without spaces.
+  const orderedSelectors = [
+    '[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]',
+    'h1, h2, h3, h4, p',
+    '[role="dialog"], main, section, article, div'
+  ];
+  const seen = new Set<Element>();
+  const candidates: Element[] = [];
+  for (const sel of orderedSelectors) {
+    for (const el of doc.querySelectorAll(sel)) {
+      if (!seen.has(el)) {
+        seen.add(el);
+        candidates.push(el);
+      }
+    }
+  }
   const evidence: string[] = [];
+  const failureEvidence: string[] = [];
   let message: string | undefined;
+  let failureMessage: string | undefined;
   let referenceNumber: string | undefined;
 
   for (const el of candidates) {
     if (el.closest('[data-applypilot-indicator], nav, header, footer, script, style')) continue;
+    const isStatusNode = el.matches('[role="status"], [role="alert"], [aria-live]');
+    const isHeadingOrPara = el.matches('h1, h2, h3, h4, p');
     const txt = clean(el.textContent, 400);
-    if (!txt || txt.length > 360 || el.children.length > 6) continue;
+    if (!txt || txt.length > 360) continue;
+    if (!isStatusNode && !isHeadingOrPara && el.children.length > 8) continue;
+    // Skip large wrappers that still contain active inputs.
+    if (!isStatusNode && !isHeadingOrPara && el.querySelector('input:not([type="hidden"]), textarea, select')) continue;
     if (!isVisible(el, win)) continue;
-    if (CONFIRM_RE.test(txt)) {
+
+    if (SUBMIT_ERROR_RE.test(txt)) {
+      if (!failureMessage) failureMessage = txt;
+      const e = `${isStatusNode ? 'accessible error announcement' : 'visible submission error'}: "${txt.slice(0, 120)}"`;
+      if (!failureEvidence.includes(e)) failureEvidence.push(e);
+      continue;
+    }
+
+    if (CONFIRM_RE.test(txt) && !NEGATION_OR_FUTURE_RE.test(txt)) {
       if (!message) message = txt;
-      const e = `visible confirmation text: "${txt.slice(0, 120)}"`;
+      const kind = isStatusNode ? 'accessible status announcement' : 'visible confirmation text';
+      const e = `${kind}: "${txt.slice(0, 120)}"`;
       if (!evidence.includes(e)) evidence.push(e);
     }
     const refMatch = txt.match(REF_NUM_RE);
@@ -559,14 +628,33 @@ export function detectSubmissionOutcome(doc: Document, win: Window, checkSubmiss
       referenceNumber = refMatch[1];
       evidence.push(`reference identifier: ${referenceNumber}`);
     }
-    if (evidence.length >= 3) break;
+    if (evidence.length >= 4) break;
   }
 
-  if (evidence.some((e) => e.startsWith('visible confirmation text:'))) {
-    return { status: 'verified', evidence, referenceNumber, message };
+  if (failureEvidence.length > 0) {
+    return {
+      status: 'failed',
+      evidence: failureEvidence,
+      message: failureMessage,
+      formReplaced: opts?.formReplaced
+    };
+  }
+
+  if (
+    evidence.some(
+      (e) => e.startsWith('visible confirmation text:') || e.startsWith('accessible status announcement:')
+    )
+  ) {
+    if (opts?.formReplaced) evidence.push('form replaced by confirmation view');
+    return { status: 'verified', evidence, referenceNumber, message, formReplaced: opts?.formReplaced };
   }
   return {
     status: 'unconfirmed',
-    evidence: ['No explicit confirmation or thank-you message was detected on the page.']
+    evidence: [
+      opts?.formReplaced
+        ? 'The form disappeared, but no unambiguous confirmation message was detected.'
+        : 'No explicit confirmation or thank-you message was detected on the page.'
+    ],
+    formReplaced: opts?.formReplaced
   };
 }
