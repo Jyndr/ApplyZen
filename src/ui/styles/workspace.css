@@ -1,0 +1,215 @@
+/* The application overview stays in the left column of a full workspace. */
+html,
+body,
+main,
+#scan-results,
+.app-workspace {
+  overflow-x: clip;
+}
+#app {
+  max-width: 920px;
+  padding: 0 14px 24px;
+}
+#app.is-minimized > :not(header),
+#app.is-minimized .header-actions > :not(#collapse-panel-btn),
+#app:not([data-screen='detect']) #open-full-view {
+  display: none;
+}
+#app .compact-header {
+  margin: 0 -4px 14px;
+  padding: 10px 4px;
+}
+.brand-mark {
+  border-radius: 10px;
+}
+.brand-name {
+  letter-spacing: -0.45px;
+  font-size: 16px;
+}
+.header-actions {
+  gap: 4px;
+}
+.icon-btn {
+  width: 34px;
+  height: 34px;
+  color: #403e38;
+}
+.icon-btn svg {
+  width: 18px;
+  height: 18px;
+}
+#workspace-nav {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: #eae5d9;
+  margin-bottom: 12px;
+}
+#workspace-nav button {
+  grid-column: auto;
+  min-height: 31px;
+  background: transparent;
+  border: 0;
+  color: #534e44;
+  box-shadow: none;
+  padding: 3px;
+  font-size: 12px;
+}
+#workspace-nav button:is([aria-current], :hover) {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+  border-radius: 8px;
+}
+#detect-section {
+  padding: 0;
+  background: none;
+  border: none;
+  box-shadow: none;
+}
+#scan-results {
+  display: grid;
+  align-items: start;
+  gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
+}
+#scan-results > *,
+.application-overview > * {
+  margin-block: 0;
+  min-width: 0;
+}
+.application-overview {
+  display: grid;
+  gap: 8px;
+}
+#scan-results .ui-hero {
+  background: var(--surface);
+  padding: 16px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+}
+#scan-results .ui-hero-top {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+.ui-hero .af-title {
+  font-size: 19px;
+  letter-spacing: -0.55px;
+  line-height: 1.25;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  margin: 0;
+}
+.ui-hero .ui-hero-company {
+  font-size: 13px;
+  color: #59564e;
+  white-space: normal;
+}
+.ui-hero .ui-hero-meta {
+  margin-top: 12px;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ui-hero .ux-session-actions {
+  gap: 2px;
+}
+.ui-hero .ux-session-actions button {
+  font-size: 12px;
+  padding: 5px 7px;
+}
+.ui-hero .ui-progress {
+  height: 6px;
+  margin: 13px 0 0;
+  background: #ebe7dd;
+}
+.ui-hero .ui-progress-fill {
+  background: #216c51;
+}
+.completion-percent {
+  font-variant-numeric: tabular-nums;
+  color: #216c51;
+}
+#ai-page-status {
+  border: 0;
+  padding: 3px 4px;
+  font-size: 12px;
+  color: #59564e;
+  background: transparent;
+}
+#completed-section {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+#completed-section > summary {
+  color: #225840;
+}
+#scan-results .ui-q-card {
+  background: var(--surface);
+  border-radius: 10px;
+}
+#scan-results .ui-section {
+  min-width: 0;
+}
+#app .ui-action-footer {
+  margin: 12px 0 0;
+  bottom: 0;
+  background: var(--bg);
+  padding: 10px 0;
+  box-shadow: none;
+  border-top: 1px solid var(--border);
+}
+button:focus-visible,
+summary:focus-visible,
+a:focus-visible {
+  outline: 2px solid #32654d;
+  outline-offset: 2px;
+}
+@media (min-width: 860px) {
+  #app.is-expanded {
+    max-width: 1140px;
+    padding: 0 32px 40px;
+  }
+  #app.is-expanded .compact-header {
+    padding-block: 18px;
+    margin-bottom: 28px;
+  }
+  .is-expanded #scan-results:has(.application-overview) {
+    grid-template-columns: minmax(300px, 0.85fr) minmax(0, 1.45fr);
+    column-gap: 30px;
+  }
+  .is-expanded #scan-results:has(.application-overview) > * {
+    grid-column: 2;
+  }
+  .is-expanded #scan-results .application-overview {
+    grid-column: 1;
+    grid-row: 1;
+    position: sticky;
+    top: 90px;
+    max-height: calc(100vh - 180px);
+    overflow-y: auto;
+  }
+  .is-expanded .ui-hero .af-title {
+    font-size: 23px;
+  }
+  .is-expanded #app-action-footer {
+    margin-left: auto;
+    max-width: 62%;
+  }
+  .application-questions {
+    display: grid;
+    gap: 14px;
+    min-width: 0;
+  }
+  .application-questions > * {
+    margin-block: 0;
+    min-width: 0;
+  }
+  .is-expanded #workspace-nav {
+    max-width: 500px;
+  }
+}

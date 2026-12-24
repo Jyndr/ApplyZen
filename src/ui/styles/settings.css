@@ -1,0 +1,168 @@
+#settings-section {
+  background: none;
+  border: 0;
+  padding: 0;
+  box-shadow: none;
+}
+#settings-section > h2 {
+  font-size: 24px;
+  letter-spacing: -0.6px;
+  margin: 10px 0 14px;
+}
+.settings-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.setting-group {
+  padding: 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  min-width: 0;
+  box-shadow: var(--shadow-sm);
+}
+.setting-group h3,
+.setting-group summary {
+  font-size: 15px;
+  letter-spacing: -0.25px;
+  font-weight: 650;
+  margin: 0;
+}
+.setting-group p,
+.setting-group small {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.48;
+  color: #615f58;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+.setting-group label {
+  margin: 0;
+  gap: 5px;
+  color: #373631;
+  font-size: 13px;
+}
+.setting-group .settings-toggle,
+.permission-row {
+  display: flex;
+  flex-direction: row-reverse;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-weight: 550;
+  line-height: 1.35;
+  cursor: pointer;
+}
+.permission-row {
+  flex-direction: row;
+  font-size: 13px;
+  cursor: default;
+  overflow-wrap: anywhere;
+}
+.permission-row strong {
+  background: var(--surface-tint);
+  border-radius: 8px;
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 4px 8px;
+}
+.setting-group .settings-toggle input[type='checkbox'] {
+  appearance: none;
+  border: 1px solid #928e84;
+  background: #e9e5dc;
+  border-radius: 20px;
+  width: 36px;
+  height: 21px;
+  min-height: 0;
+  flex: none;
+  display: flex;
+  align-items: center;
+  padding: 2px;
+  margin: 0;
+  cursor: pointer;
+}
+.setting-group .settings-toggle input:before {
+  content: '';
+  width: 15px;
+  height: 15px;
+  border-radius: 50%;
+  background: var(--surface);
+  box-shadow: 0 1px 3px #0004;
+}
+.setting-group .settings-toggle input:checked {
+  background: #216c51;
+  border-color: #216c51;
+}
+.setting-group .settings-toggle input:checked:before {
+  transform: translateX(15px);
+}
+.setting-group .settings-toggle:has(:disabled) {
+  color: #747168;
+  cursor: default;
+}
+.setting-group select,
+.setting-group input[type='password'] {
+  padding: 8px 10px;
+  font-size: 13px;
+  background: #fffefa;
+  min-width: 0;
+}
+.setting-group .actions-row {
+  margin: 0;
+  justify-content: flex-start;
+}
+#ai-connection-status,
+#security-status {
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: var(--surface-tint);
+}
+#ai-connection-status[data-state='ready'] {
+  color: #1d553d;
+  background: #e6f0e5;
+}
+#ai-connection-status[data-state='error'],
+#security-status {
+  background: #fae6db;
+  color: #832f23;
+}
+#ai-connection-status[data-state='busy'] {
+  cursor: progress;
+}
+#ai-validate {
+  min-height: 36px;
+}
+#data-tools {
+  margin-top: 12px;
+}
+@media (min-width: 780px) {
+  .settings-body {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    grid-template-areas: 'general provider' 'permissions provider' 'developer security' 'memory security';
+  }
+  .general {
+    grid-area: general;
+  }
+  #ai-configuration {
+    grid-area: provider;
+  }
+  .security {
+    grid-area: security;
+  }
+  .permissions {
+    grid-area: permissions;
+  }
+  .developer {
+    grid-area: developer;
+  }
+  #advanced-memory-wrap {
+    grid-area: memory;
+  }
+}

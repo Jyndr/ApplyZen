@@ -1,5 +1,5 @@
 import data from './specifications.json' with { type: 'json' };
-import {blankKnowledge} from '../../src/knowledge';
+import {blankKnowledge} from '../../src/features/profile/candidate-knowledge';
 import {descriptor} from '../benchmark/corpus';
 export {data};
 export function candidate() {

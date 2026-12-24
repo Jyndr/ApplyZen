@@ -1,0 +1,244 @@
+import { type AiResult } from '../../ai/answer-assistance';
+import { type FillPlanItem } from '../../core/answers/answer-resolver';
+import type { DetectedField } from '../../core/questions/field-classifier';
+import type { UniversalQuestion, ValidationIssue } from '../../core/questions/question-model';
+import { partialReason } from './answer-controls';
+
+import type { WorkflowPhase } from './application-navigation';
+interface GroupInput {
+  allQuestions: UniversalQuestion[];
+  allDetectedFields: DetectedField[];
+  allValidationIssues: ValidationIssue[];
+  allSensitiveMeta: Array<{ label: string; kind: 'password' | 'verification' }>;
+  phase: WorkflowPhase;
+  plan: FillPlanItem[];
+  validationErrors: ReadonlyMap<string, string>;
+  aiSuggestions: ReadonlyMap<string, { result: AiResult }>;
+  aiRejected: ReadonlySet<string>;
+  filling: boolean;
+}
+export function groupQuestions({
+  allQuestions,
+  allDetectedFields,
+  allValidationIssues,
+  allSensitiveMeta,
+  phase,
+  plan,
+  validationErrors,
+  aiSuggestions,
+  aiRejected,
+  filling
+}: GroupInput) {
+  const issueByField = new Map<string, string>();
+  const generalIssues: ValidationIssue[] = [];
+  for (const issue of allValidationIssues) {
+    // Avoid painting empty required fields red before the user tries to advance/submit.
+    if (issue.source === 'native' && phase !== 'validation-failed') continue;
+    if (issue.fieldKey) {
+      if (!issueByField.has(issue.fieldKey)) issueByField.set(issue.fieldKey, issue.message);
+    } else {
+      generalIssues.push(issue);
+    }
+  }
+
+  const completedRows: Array<{ q: UniversalQuestion; item: FillPlanItem }> = [];
+  const requiredNeeds: Array<{
+    q: UniversalQuestion;
+    item: FillPlanItem;
+    field: DetectedField;
+    serverError?: string;
+    partialNote?: string;
+  }> = [];
+  const optionalNeeds: Array<{
+    q: UniversalQuestion;
+    item: FillPlanItem;
+    field: DetectedField;
+    serverError?: string;
+    partialNote?: string;
+  }> = [];
+  let suggested = 0,
+    requiredSuggestions = 0;
+  const manualWebsiteRows: Array<{
+    label: string;
+    note: string;
+    required?: boolean;
+    fileDocId?: string;
+    fileName?: string;
+    fileKey?: string;
+    fileFrameId?: number;
+    copyVal?: string;
+  }> = [];
+
+  const seenQuestionIds = new Set<string>();
+  for (const q of allQuestions) {
+    if (seenQuestionIds.has(q.id)) continue;
+    seenQuestionIds.add(q.id);
+    const item = q.controlKey ? plan.find((p) => p.key === q.controlKey) : undefined;
+    const field = q.controlKey ? allDetectedFields.find((f) => f.key === q.controlKey) : undefined;
+    const serverErr = q.controlKey ? issueByField.get(q.controlKey) : undefined;
+    const partialNote = partialReason(q);
+
+    // Existing file uploads are completed even when no autofill item was needed.
+    if (
+      q.questionType === 'file' &&
+      q.answerState === 'has-value' &&
+      !serverErr &&
+      item &&
+      item.status !== 'failed'
+    ) {
+      completedRows.push({
+        q,
+        item: { ...item, status: 'existing', displayValue: q.currentValue || item.displayValue }
+      });
+      continue;
+    }
+
+    if (item && !serverErr && !partialNote && (item.status === 'filled' || item.status === 'existing')) {
+      completedRows.push({ q, item });
+      continue;
+    }
+
+    if (
+      item &&
+      item.status !== 'failed' &&
+      aiSuggestions.has(item.key) &&
+      !aiRejected.has(item.key) &&
+      aiSuggestions.get(item.key)?.result.proposedAnswer
+    ) {
+      suggested++;
+      if (q.required === 'required') requiredSuggestions++;
+      continue;
+    }
+
+    if (q.isConsent || field?.canonical === 'consent') {
+      manualWebsiteRows.push({
+        label: q.originalText,
+        note: serverErr || 'Review and accept on the website',
+        required: q.required === 'required'
+      });
+      continue;
+    }
+
+    if (q.questionType === 'file' || field?.type === 'file') {
+      if (item?.status === 'ready' && field?.type === 'file' && q.autofillStatus === 'supported') {
+        manualWebsiteRows.push({
+          label: q.originalText,
+          note: filling ? 'Attaching saved resume…' : 'Ready to attach ' + item.fileName,
+          required: q.required === 'required',
+          fileDocId: item.fileDocId,
+          fileName: item.fileName,
+          fileKey: filling ? undefined : q.controlKey,
+          fileFrameId: q.frameId
+        });
+      } else {
+        manualWebsiteRows.push({
+          label: q.originalText,
+          note:
+            serverErr ||
+            (item?.status === 'failed' || item?.note?.startsWith('No compatible')
+              ? item.note
+              : item?.fileDocId
+                ? 'Upload using the page file dialog · Download the saved resume and choose it on the website if the picker is protected.'
+                : 'Upload directly on the website') ||
+            'Choose a file on the website',
+          required: q.required === 'required' && q.answerState !== 'has-value',
+          fileDocId: item?.fileDocId,
+          fileName: item?.fileName,
+          fileKey:
+            q.autofillStatus === 'file-manual' && !item?.note?.startsWith('No compatible')
+              ? q.controlKey
+              : undefined,
+          fileFrameId: q.frameId
+        });
+      }
+      continue;
+    }
+
+    if (
+      (q.questionType === 'matrix' || q.questionType === 'composite-date') &&
+      q.answerState === 'has-value' &&
+      !serverErr
+    ) {
+      completedRows.push({
+        q,
+        item: {
+          key: q.controlKey || q.id,
+          label: q.originalText,
+          type: q.questionType,
+          status: 'existing',
+          value: q.currentValue || '',
+          displayValue: q.currentValue || '',
+          selected: false,
+          autoFillEligible: false,
+          decision: 'abstain'
+        }
+      });
+      continue;
+    }
+
+    if (q.questionType === 'matrix' || q.questionType === 'composite-date' || !field || !item) {
+      manualWebsiteRows.push({
+        label: q.originalText,
+        note: serverErr || partialNote || 'Complete directly on the website',
+        required: q.required === 'required' && q.answerState !== 'has-value',
+        copyVal: item?.value || undefined
+      });
+      continue;
+    }
+
+    if (field.status === 'unsupported' && !item.value && q.autofillStatus !== 'widget-adapter') {
+      manualWebsiteRows.push({
+        label: q.originalText,
+        note: serverErr || partialNote || 'Select directly on the website',
+        required: q.required === 'required' && q.answerState !== 'has-value'
+      });
+      continue;
+    }
+
+    if (
+      q.required === 'required' ||
+      serverErr ||
+      partialNote ||
+      item.status === 'failed' ||
+      validationErrors.has(item.key)
+    ) {
+      requiredNeeds.push({ q, item, field, serverError: serverErr, partialNote });
+    } else {
+      optionalNeeds.push({ q, item, field, serverError: serverErr, partialNote });
+    }
+  }
+
+  // Prioritize invalid and partially answered fields to the top of Needs your input.
+  requiredNeeds.sort(
+    (a, b) =>
+      Number(!!b.serverError) - Number(!!a.serverError) || Number(!!b.partialNote) - Number(!!a.partialNote)
+  );
+
+  for (const sm of allSensitiveMeta) {
+    manualWebsiteRows.push({
+      label: sm.label,
+      note: sm.kind === 'password' ? 'Enter directly on the website' : 'Complete verification on the website'
+    });
+  }
+
+  const requiredManual = manualWebsiteRows.filter((r) => r.required).length;
+  const partialCount =
+    requiredNeeds.filter((r) => !!r.partialNote).length + optionalNeeds.filter((r) => !!r.partialNote).length;
+  const invalidCount = requiredNeeds.filter((r) => !!r.serverError || validationErrors.has(r.item.key)).length;
+  const totalTrackable =
+    suggested + completedRows.length + requiredNeeds.length + optionalNeeds.length + manualWebsiteRows.length;
+
+  return {
+    generalIssues,
+    completedRows,
+    requiredNeeds,
+    optionalNeeds,
+    suggested,
+    requiredSuggestions,
+    manualWebsiteRows,
+    requiredManual,
+    partialCount,
+    invalidCount,
+    totalTrackable
+  };
+}

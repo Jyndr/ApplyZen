@@ -1,0 +1,272 @@
+body:not(.developer-mode) .extraction-debug {
+  display: none;
+}
+#profile-section {
+  padding: 0;
+  background: none;
+  box-shadow: none;
+  border: 0;
+}
+#profile-section .section-head {
+  margin: 14px 0;
+}
+#profile-section .section-head h2 {
+  font-size: 22px;
+  letter-spacing: -0.55px;
+}
+#profile-section .section-head p {
+  line-height: 1.45;
+  color: #625e56;
+  font-size: 13px;
+}
+#profile-subnav {
+  margin: 0 0 8px;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+#profile-subnav button {
+  padding: 5px 10px;
+}
+#profile {
+  gap: 7px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: start;
+}
+#profile > details {
+  margin: 0;
+  background: var(--surface);
+  border-radius: 11px;
+  min-width: 0;
+  overflow: visible;
+}
+#profile > details > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: 11px;
+  font-size: 13px;
+  padding: 10px 12px;
+}
+#profile > details > summary:after {
+  margin-left: auto;
+}
+#profile summary small {
+  font-size: 11px;
+  font-weight: 550;
+  background: #f7e9c6;
+  padding: 1px 7px;
+  color: #754711;
+  border-radius: 8px;
+}
+#profile .section-body {
+  padding: 12px;
+  gap: 10px;
+}
+#profile .field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 147px), 1fr));
+  gap: 9px;
+}
+#profile [data-section='personal'] label:nth-child(-n + 3),
+#profile .entry-move {
+  grid-column: 1/-1;
+}
+#profile label {
+  gap: 3px;
+  line-height: 1.35;
+  font-size: 12px;
+}
+#profile :is(input, select, textarea) {
+  font-size: 13px;
+  padding: 7px 9px;
+  min-height: 34px;
+  min-width: 0;
+}
+#profile .entry-card {
+  padding: 9px;
+  background: var(--bg);
+  min-width: 0;
+}
+#profile .entry-card-head {
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  margin: 0;
+  flex-wrap: wrap;
+}
+#profile .entry-card-title {
+  flex: 1 1 140px;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 650;
+  text-transform: none;
+  letter-spacing: 0;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.entry-card-title small {
+  display: block;
+  font-weight: 400;
+  color: #56534d;
+  font-size: 12px;
+}
+#profile .entry-card-controls {
+  display: flex;
+  gap: 0;
+  align-items: center;
+}
+.entry-card .field-grid {
+  margin-top: 10px;
+}
+#profile .link-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px;
+  align-items: center;
+  padding: 4px 0;
+}
+#profile .link-summary {
+  text-align: left;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+  display: block;
+  font-size: 13px;
+  padding: 4px;
+}
+.link-fields {
+  grid-column: 1/-1;
+  display: grid;
+  gap: 8px;
+}
+#profile .link-row-actions {
+  padding: 0;
+  gap: 1px;
+  align-items: center;
+}
+#profile .link-open {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+}
+#profile .link-open[hidden] {
+  display: none;
+}
+.chip-category {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  width: 100%;
+}
+.chip-category small {
+  color: #625e56;
+  font-size: 11px;
+  font-weight: 600;
+  margin-right: 4px;
+}
+#profile .chip {
+  font-size: 12px;
+  padding: 3px 8px;
+  overflow-wrap: anywhere;
+}
+#profile .chip-group legend {
+  display: none;
+}
+#profile .extraction-summary {
+  gap: 4px;
+  margin: 0;
+}
+#profile .pending-notice {
+  padding: 9px 12px;
+  background: #f8eacb;
+  color: #71451e;
+  border-radius: 9px;
+  font-size: 12px;
+  margin: 0;
+}
+#profile .sticky-save-row {
+  grid-column: 1/-1;
+  margin: 0;
+  position: static;
+  padding: 10px 0;
+  background: var(--bg);
+  gap: 6px;
+}
+#profile .sticky-save-row:has(#learn-profile) {
+  justify-content: flex-start;
+}
+#profile #learn-profile {
+  flex: auto;
+}
+#profile .sticky-save-row:has(#learn-profile) #save-profile-btn {
+  font-size: 12px;
+  margin: 0 auto;
+}
+dialog.import-review {
+  max-width: min(580px, 94vw);
+  width: 100%;
+  padding: 20px;
+  color: var(--text);
+  background: var(--surface);
+  border-radius: 16px;
+  max-height: 88vh;
+}
+dialog.import-review::backdrop {
+  background: #17171770;
+  backdrop-filter: blur(2px);
+}
+.import-review :is(h2, h3) {
+  letter-spacing: -0.35px;
+  margin: 0;
+}
+.import-review h3 {
+  font-size: 15px;
+  margin-top: 16px;
+}
+.import-review .fact-row {
+  border-bottom: 1px solid var(--border);
+  padding: 10px 0;
+}
+.import-review .fact-row p {
+  white-space: pre-wrap;
+}
+.import-review .fact-row small {
+  display: block;
+  color: #625e56;
+  white-space: pre-wrap;
+}
+.import-review .fact-row label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  color: #754711;
+  gap: 6px;
+}
+.import-review input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+}
+.import-review .actions-row {
+  margin-top: 16px;
+  flex-wrap: wrap;
+}
+@media (min-width: 760px) {
+  #profile {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 10px;
+  }
+  #profile > :is(p, .extraction-summary, details[open]) {
+    grid-column: 1/-1;
+  }
+  #profile .field-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #profile [data-section='personal'] label:is(:nth-child(2), :nth-child(3)) {
+    grid-column: auto;
+  }
+  #profile [data-section='personal'] label:first-child {
+    grid-column: 1/-1;
+  }
+}

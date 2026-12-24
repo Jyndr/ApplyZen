@@ -4,4 +4,4 @@ Location suggestions are generated from `@countrystatecity/countries` 3.0.2, sou
 
 The derived country/state/city index is distributed as machine-readable `public/locations.json` and `dist/locations.json`, under ODbL 1.0. The reproducible transformation is `scripts/locations.mjs`; the dependency lock records the input package version. Upstream license and additional source notices are copied without modification into `public/location-notices/` and the distribution. Preserve these notices when distributing the database.
 
-The skill catalog is maintained directly in `src/catalog.ts`; it is a small curated vocabulary, not a comprehensive occupational taxonomy. Add aliases with regression tests. Custom values remain supported.
+The skill catalog is maintained directly in `src/features/profile/skill-catalog.ts`; it is a small curated vocabulary, not a comprehensive occupational taxonomy. Add aliases with regression tests. Custom values remain supported.

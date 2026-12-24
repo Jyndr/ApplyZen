@@ -1,4 +1,4 @@
-import type { Knowledge } from '../../src/knowledge';
+import type { Knowledge } from '../../src/features/profile/candidate-knowledge';
 export type FailureCategory = 'Incorrect question extraction' | 'Incorrect classification' | 'Missing deterministic logic' | 'Missing candidate information' | 'Incorrect knowledge retrieval' | 'Unsupported website controls' | 'Website security restrictions' | 'Genuine need for AI reasoning or generation';
 export type Expectation = {kind:'answer'; value:string} | {kind:'abstain'; reason:string};
 export interface AnswerCase {id:string;question:string;canonical:string|null; expected:Expectation}

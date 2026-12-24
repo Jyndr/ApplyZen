@@ -1,0 +1,229 @@
+import { findAnswers, type ApplicationContext } from '../../core/answers/answer-memory';
+import { buildFillPlan, type FillPlanItem, type PostFillVerification } from '../../core/answers/answer-resolver';
+import type { DetectedField } from '../../core/questions/field-classifier';
+import type { UniversalExtractionResult, UniversalQuestion } from '../../core/questions/question-model';
+import type { Knowledge } from '../../features/profile/candidate-knowledge';
+import type { Source } from '../../features/profile/candidate-model';
+import { compatibleResumes } from '../../features/resume/resume-selection';
+import { approvedAnswers } from '../../storage/answer-repository';
+import { load } from '../../storage/candidate-repository';
+
+export type FillOutcome = {
+  missingOriginal?: boolean;
+  value: string;
+  ok: boolean;
+  reason?: string;
+  byApplyPilot: boolean;
+  verification?: PostFillVerification;
+};
+interface PagePlanInput {
+  savedState?: Awaited<ReturnType<typeof load>>;
+  answers: Awaited<ReturnType<typeof approvedAnswers>>;
+  context: ApplicationContext;
+  primary?: UniversalExtractionResult;
+  frameCount: number;
+  fieldFrameMap: ReadonlyMap<string, number>;
+  allQuestions: UniversalQuestion[];
+  allDetectedFields: DetectedField[];
+  latestDocument?: Source;
+  knowledgeDraft: Knowledge;
+  drafts: Map<string, string>;
+  outcomes: Map<string, FillOutcome>;
+}
+export function buildPagePlan({
+  savedState,
+  answers,
+  context,
+  primary,
+  frameCount,
+  fieldFrameMap,
+  allQuestions,
+  allDetectedFields,
+  latestDocument,
+  knowledgeDraft,
+  drafts,
+  outcomes
+}: PagePlanInput): FillPlanItem[] {
+  const doc = savedState?.documents.at(-1) || latestDocument;
+
+  const primaryFrameId = primary?.diagnostics.frameId;
+  const scopeFields =
+    frameCount > 1 && primaryFrameId !== undefined
+      ? allDetectedFields.filter((f) => fieldFrameMap.get(f.key) === primaryFrameId)
+      : allDetectedFields;
+  const hasCountryCodeField = scopeFields.some(
+    (f) => f.status !== 'ignored' && f.canonical === 'phoneCountryCode'
+  );
+
+  const knowledge = savedState?.knowledge || knowledgeDraft;
+  const fresh = buildFillPlan(allDetectedFields, knowledge, {
+    resumeDocId: doc?.id,
+    resumeName: doc?.name,
+    jobTitle: primary?.optionalContext?.jobTitle,
+    hasCountryCodeField
+  });
+
+  return fresh.map((item) => {
+    const field = allDetectedFields.find((f) => f.key === item.key)!;
+    const question = allQuestions.find((q) => q.controlKey === item.key);
+    if (
+      field.canonical === 'resume' &&
+      field.type === 'file' &&
+      !field.existingValue &&
+      savedState?.documents.length
+    ) {
+      const [selected] = compatibleResumes(savedState.documents, {
+        ...field,
+        instructions: field.label + ' ' + (question?.instructions || '')
+      });
+      if (selected) {
+        item.fileDocId = selected.id;
+        item.fileName = item.value = item.displayValue = selected.name;
+      } else {
+        item.status = 'manual';
+        item.autoFillEligible = false;
+        item.decision = 'abstain';
+        item.selected = false;
+        item.note = 'No compatible saved resume. Choose an accepted file on the website.';
+      }
+    }
+    if (question?.certainty === 'unresolved') {
+      item.status = 'manual';
+      item.selected = false;
+      item.autoFillEligible = false;
+      item.decision = 'abstain';
+      item.decisionReason = 'Question text is unclear — review on the website';
+      item.note = 'Question text is unclear — review on the website';
+      return item;
+    }
+    const itemFrameId = fieldFrameMap.get(item.key);
+    const isOtherFrame = frameCount > 1 && primaryFrameId !== undefined && itemFrameId !== primaryFrameId;
+
+    if (isOtherFrame) {
+      item.selected = false;
+      item.autoFillEligible = false;
+    }
+
+    const candidates = savedState ? findAnswers(field.label, context, answers, savedState) : [];
+    const remembered = candidates.find((a) => !a.stale)?.answer;
+    const outdated = candidates.find((a) => a.stale);
+
+    if (!remembered && outdated && !field.existingValue && !item.autoFillEligible && !item.isFile) {
+      item.status = 'manual';
+      item.selected = false;
+      item.autoFillEligible = false;
+      item.decision = 'suggest';
+      item.decisionReason = 'Saved answer is outdated or needs review';
+      item.evidence = [...(item.evidence || []), 'answer-memory:stale'];
+      item.value = outdated.answer.value;
+      item.displayValue = outdated.answer.value;
+      item.note = 'Review saved answer before filling';
+    }
+
+    if (
+      remembered &&
+      !item.autoFillEligible &&
+      field.type !== 'file' &&
+      !field.existingValue &&
+      field.status !== 'ignored' &&
+      field.canonical !== 'consent'
+    ) {
+      item.value = remembered.value;
+      item.displayValue = remembered.value;
+      item.status =
+        field.status === 'unsupported'
+          ? 'manual'
+          : field.options?.length && !field.multiple && !field.options.includes(item.value)
+            ? 'manual'
+            : 'ready';
+      item.selected = item.status === 'ready' && !isOtherFrame;
+      item.autoFillEligible = item.status === 'ready' && !isOtherFrame;
+      item.decision = item.autoFillEligible ? 'autofill' : 'suggest';
+      item.decisionReason = item.autoFillEligible
+        ? `Approved saved answer (${remembered.scope || 'application'})`
+        : 'Saved answer requires manual selection';
+      item.evidence = [...(item.evidence || []), `answer-memory:${remembered.scope || 'approved'}`];
+      if (field.options?.includes(item.value)) item.matchedOption = item.value;
+    }
+
+    const outcome = outcomes.get(item.key);
+    if (field.type === 'file' && outcome && !outcome.ok && field.existingValue) {
+      item.fileDocId = doc?.id;
+      item.fileName = doc?.name;
+    }
+    if (outcome) {
+      if (outcome.missingOriginal) item.fileDocId = undefined;
+      // Website is the single source of truth:
+      // If user cleared the field on the website, remove stale outcome so it returns to unresolved.
+      if (outcome.ok && !field.existingValue) {
+        outcomes.delete(item.key);
+        return item;
+      }
+      // If user changed the field on the website to a different value, drop stale ApplyPilot attribution.
+      if (
+        outcome.ok &&
+        field.existingValue &&
+        field.currentValue !== undefined &&
+        field.currentValue.trim() !== outcome.value.trim()
+      ) {
+        outcomes.delete(item.key);
+        return item;
+      }
+      const v = outcome.verification;
+      const verifiedOk =
+        !v ||
+        (v.targetMatched && v.valueApplied && v.constraintsSatisfied && v.acceptedByPage && v.unrelatedUnchanged);
+      if (
+        outcome.ok &&
+        verifiedOk &&
+        (field.currentValue === outcome.value ||
+          (field.existingValue && !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))
+      ) {
+        drafts.delete(item.key);
+        return {
+          ...item,
+          value: outcome.value,
+          displayValue: field.currentValue || outcome.value,
+          status: 'filled',
+          decision: 'autofill',
+          decisionReason: 'Post-fill verification passed',
+          selected: false,
+          autoFillEligible: false
+        };
+      }
+      if ((!outcome.ok || !verifiedOk) && (!field.existingValue || field.type === 'file')) {
+        const failReason =
+          item.isFile && outcome.reason
+            ? outcome.reason
+            : !verifiedOk && v
+              ? `Verification failed (${[
+                  !v.targetMatched && 'target',
+                  !v.valueApplied && 'value',
+                  !v.constraintsSatisfied && 'constraints',
+                  !v.acceptedByPage && 'rejected by page',
+                  !v.unrelatedUnchanged && 'unrelated field changed'
+                ]
+                  .filter(Boolean)
+                  .join(', ')})`
+              : outcome.reason;
+        return {
+          ...item,
+          value: outcome.value,
+          displayValue: outcome.value,
+          status: 'failed',
+          decision: 'abstain',
+          decisionReason: failReason || 'Fill failed',
+          note: failReason,
+          selected: false,
+          autoFillEligible: false
+        };
+      }
+    }
+
+    const draft = drafts.get(item.key);
+    if (draft !== undefined && (draft === field.currentValue || draft === item.value)) {
+      drafts.delete(item.key);
+    }
+    return item;
+  });
+}

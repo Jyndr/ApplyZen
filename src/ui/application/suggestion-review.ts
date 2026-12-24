@@ -1,0 +1,155 @@
+import type { AiRequest, AiResult } from '../../ai/answer-assistance';
+import type { FillPlanItem } from '../../core/answers/answer-resolver';
+import type { DetectedField } from '../../core/questions/field-classifier';
+import type { UniversalQuestion } from '../../core/questions/question-model';
+import { makeInputControl } from './answer-controls';
+
+interface ReviewEntry {
+  q: UniversalQuestion;
+  item: FillPlanItem;
+}
+interface SuggestionReview {
+  batchPending: boolean;
+  aiFailure: string;
+  reviewEntries: ReviewEntry[];
+  aiSuggestions: ReadonlyMap<string, { request: AiRequest; result: AiResult }>;
+  aiReviewDrafts: Map<string, string>;
+  omitted: Set<string>;
+  drafts: ReadonlyMap<string, string>;
+  validationErrors: ReadonlyMap<string, string>;
+  allDetectedFields: DetectedField[];
+  retry: () => void;
+  onEdit: () => void;
+  reject: (key: string) => void;
+  approve: (
+    entry: ReviewEntry,
+    field: DetectedField,
+    value: string,
+    input: ReturnType<typeof makeInputControl>['input']
+  ) => Promise<void>;
+}
+export function suggestionReview({
+  batchPending,
+  aiFailure,
+  reviewEntries,
+  aiSuggestions,
+  aiReviewDrafts,
+  omitted,
+  drafts,
+  validationErrors,
+  allDetectedFields,
+  retry: onRetry,
+  onEdit,
+  reject: onReject,
+  approve: onApprove
+}: SuggestionReview) {
+  const section = document.createElement('section');
+  section.className = 'card ai-review-section';
+  section.id = 'ai-review-section';
+  const heading = document.createElement('h2');
+  heading.textContent = 'AI suggestions — review before filling';
+  section.append(heading);
+  if (batchPending) {
+    const loading = document.createElement('p');
+    loading.textContent = 'Preparing one set of suggestions for this page…';
+    section.append(loading);
+  }
+  if (aiFailure) {
+    const error = document.createElement('p');
+    error.setAttribute('role', 'alert');
+    error.textContent = aiFailure;
+    section.append(error);
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'btn-secondary btn-sm';
+    retry.textContent = 'Retry AI for this page';
+    retry.onclick = onRetry;
+    section.append(retry);
+  }
+  const approvals: Array<() => Promise<void>> = [];
+  for (const entry of reviewEntries) {
+    const suggestion = aiSuggestions.get(entry.item.key)!;
+    const card = document.createElement('div');
+    card.className = 'ui-q-card ai-review-item';
+    const key = entry.item.key;
+    card.dataset.fieldKey = key;
+    const label = document.createElement('label');
+    label.className = 'settings-toggle';
+    const include = document.createElement('input');
+    include.type = 'checkbox';
+    include.checked = !omitted.has(key);
+    include.onchange = () => {
+      if (include.checked) omitted.delete(key);
+      else omitted.add(key);
+    };
+    label.append(include, entry.q.originalText);
+    card.append(label);
+    const field = allDetectedFields.find((f) => f.key === key)!;
+    const value = aiReviewDrafts.get(key) ?? suggestion.result.proposedAnswer;
+    const { input } = makeInputControl(entry.q, { ...entry.item, value }, field, drafts);
+    const read = () =>
+      input instanceof HTMLSelectElement && input.multiple
+        ? [...input.selectedOptions].map((o) => o.value).join(', ')
+        : input.value;
+    input.oninput = () => {
+      aiReviewDrafts.set(key, read());
+      onEdit();
+    };
+    card.append(input);
+    const evidence = document.createElement('p');
+    evidence.className = 'helper-text';
+    evidence.textContent = suggestion.request.question.general
+      ? 'General recommendation · Verify the title before using it.'
+      : 'Evidence · ' +
+        suggestion.result.supportingEvidenceIds
+          .map((id) => suggestion.request.evidence.find((e) => e.id === id)?.text)
+          .map((text) => {
+            if (!text?.startsWith('{')) return text;
+            try {
+              return Object.values(JSON.parse(text)).filter(Boolean).join(' · ');
+            } catch {
+              return text;
+            }
+          })
+          .join(' · ');
+    card.append(evidence);
+    if (validationErrors.has(key)) {
+      const error = document.createElement('p');
+      error.className = 'af-error-text';
+      error.textContent = validationErrors.get(key)!;
+      card.append(error);
+    }
+    const controls = document.createElement('div');
+    controls.className = 'actions-row';
+    const approve = document.createElement('button');
+    approve.type = 'button';
+    approve.className = 'btn-secondary btn-sm';
+    approve.textContent = 'Approve & fill';
+    const apply = () => onApprove(entry, field, read(), input);
+    approve.onclick = () => void apply();
+    approvals.push(async () => {
+      if (!omitted.has(key)) await apply();
+    });
+    const reject = document.createElement('button');
+    reject.type = 'button';
+    reject.className = 'btn-ghost btn-sm';
+    reject.textContent = 'Reject';
+    reject.onclick = () => onReject(key);
+    controls.append(approve, reject);
+    card.append(controls);
+    section.append(card);
+  }
+  if (approvals.length > 1) {
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'btn-secondary btn-sm';
+    all.textContent = 'Approve selected & fill';
+    all.onclick = () => {
+      void (async () => {
+        for (const apply of approvals) await apply();
+      })();
+    };
+    section.append(all);
+  }
+  return section;
+}

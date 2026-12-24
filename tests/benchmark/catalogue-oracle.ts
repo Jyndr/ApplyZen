@@ -1,4 +1,4 @@
-import type {Knowledge} from '../../src/knowledge';
+import type {Knowledge} from '../../src/features/profile/candidate-knowledge';
 import type {Expectation} from './oracle';
 // Intent IDs belong solely to the authored corpus. Production never imports this file.
 export function expectedCatalogueAnswer(id:string,k:Knowledge):Expectation {

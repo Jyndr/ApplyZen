@@ -1,0 +1,679 @@
+import { aiRemove, aiStatus } from '../ai/client';
+import {
+  mergeResumeSuggestions,
+  needsAiResumeInterpretation,
+  requestResumeInterpretation
+} from '../ai/resume-interpretation';
+import { extract } from '../extraction/resume/document-reader';
+import { recognize } from '../extraction/resume/resume-parser';
+import { blankKnowledge, knowledgeSchema, mergeKnowledge } from '../features/profile/candidate-knowledge';
+import { emptyState, projectPrompt, reportSchema, type Source } from '../features/profile/candidate-model';
+import { clear, load, save, storageBytes } from '../storage/candidate-repository';
+import { clearOriginals, deleteOriginal, download, getOriginal, saveOriginal } from '../storage/original-files';
+import { loadSettings } from '../storage/settings-repository';
+import { mountAccessSettings } from './access-settings';
+import { mountScanner } from './application/application-controller';
+import { $ } from './elements';
+import { renderHistory } from './history';
+import { editor } from './profile/profile-editor';
+import { pendingClaims, reviewProfile } from './profile/profile-review';
+import { initSettings } from './settings';
+import './styles/application.css';
+import './styles/base.css';
+import './styles/forms.css';
+import './styles/profile.css';
+import './styles/settings.css';
+import './styles/workspace.css';
+import { ICON_COLLAPSE, ICON_MAXIMIZE, ICON_MINIMIZE, workspaceMarkup } from './workspace-markup';
+
+const urlParams = new URLSearchParams(location.search);
+const isExpandedView = urlParams.get('view') === 'full';
+const paramTabIdRaw = urlParams.get('tabId');
+const paramTabId = paramTabIdRaw && /^\d+$/.test(paramTabIdRaw) ? Number(paramTabIdRaw) : undefined;
+const initialViewParam = urlParams.get('panel');
+
+const app = $('app');
+app.innerHTML = workspaceMarkup;
+if (isExpandedView) app.classList.add('is-expanded');
+
+let state = await load();
+if (!state.onboardingStarted && (state.documents.length || state.knowledge?.name || state.knowledge?.email))
+  state.onboardingStarted = true;
+let pending: Source | undefined;
+let pendingFile: File | undefined;
+let processing = false;
+let saving = false;
+let readProfile: ReturnType<typeof editor>;
+let currentStep = 'detect';
+const value = (id: string) => $<HTMLInputElement>(id).value;
+const status = (s: string) => {
+  $('status').textContent = s;
+};
+function action(id: string, fn: () => Promise<void> | void) {
+  $(id).addEventListener('click', () => {
+    Promise.resolve()
+      .then(() => {
+        if (processing) throw Error('Wait for extraction to finish.');
+        if (saving) throw Error('Wait for saving to finish.');
+        return fn();
+      })
+      .catch((e) => status(e.message || String(e)));
+  });
+}
+
+function show(step: string) {
+  if (step !== currentStep) {
+    $('status').textContent = '';
+    window.scrollTo(0, 0);
+  }
+  currentStep = step;
+  app.dataset.screen = step;
+  $('workspace-nav').hidden = step === 'detect' || !state.onboardingStarted;
+  if (step !== 'settings') {
+    $<HTMLInputElement>('ai-api-key').value = '';
+    $<HTMLInputElement>('ai-unlock-secret').value = '';
+  }
+  $('nav-settings').setAttribute('aria-pressed', String(step === 'settings'));
+
+  for (const id of ['upload', 'profile', 'preferences', 'knowledge', 'detect', 'settings', 'history']) {
+    $(id + '-section').hidden = id !== step;
+  }
+  const profileBtn = $('open-profile-btn');
+  if (['profile', 'preferences', 'knowledge'].includes(step)) profileBtn.setAttribute('aria-pressed', 'true');
+  else profileBtn.setAttribute('aria-pressed', 'false');
+  const subMap: Record<string, string> = {
+    profile: 'profile-details-step',
+    preferences: 'preferences-step',
+    upload: 'upload-step',
+    knowledge: 'knowledge-step'
+  };
+  for (const [s, btnId] of Object.entries(subMap)) {
+    const b = $(btnId);
+    if (s === step) b.setAttribute('aria-current', 'page');
+    else b.removeAttribute('aria-current');
+  }
+
+  $('profile-subnav').hidden = !['profile', 'preferences', 'knowledge'].includes(step) || !state.onboardingStarted;
+  $('upload-step').hidden = true;
+  $('data-tools').hidden = !state.onboardingStarted || step !== 'settings';
+  for (const [nav, active] of Object.entries({
+    'nav-profile': ['profile', 'preferences', 'knowledge'].includes(step),
+    'nav-resumes': step === 'upload',
+    'nav-settings': step === 'settings',
+    'nav-history': step === 'history'
+  })) {
+    if (active) $(nav).setAttribute('aria-current', 'page');
+    else $(nav).removeAttribute('aria-current');
+  }
+  app.classList.toggle('is-onboarding', !state.onboardingStarted && (step === 'upload' || step === 'profile'));
+}
+
+function render(draft = state.knowledge || blankKnowledge()) {
+  const form = $<HTMLFormElement>('profile');
+  const quick = !!pending || !state.onboardingStarted;
+  form.oninput = form.onchange = form.onclick = null;
+  readProfile = editor(form, draft, quick);
+  const heading = $('profile-section').querySelector('h2')!;
+  const desc = $('profile-section').querySelector('p')!;
+  heading.textContent = quick ? (pending ? 'Review imported details' : 'Create your profile') : 'Your profile';
+  desc.textContent = quick
+    ? 'Edit your details, then review the full profile before approving it.'
+    : 'Open a section to review or edit your details.';
+  const uploadHeading = $('upload-section').querySelector('h1')!;
+  uploadHeading.textContent = state.onboardingStarted ? 'Resumes & sources' : 'Start with your resume';
+  $('skip-resume').parentElement!.hidden = !!state.onboardingStarted;
+  $('upload-section').classList.toggle('upload-card', true);
+  const prefs = form.querySelector<HTMLDetailsElement>('[data-preferences]')!;
+  prefs.open = false;
+  $('preferences').replaceChildren();
+  if (!quick) {
+    prefs.open = true;
+    $('preferences').append(prefs);
+  }
+  const prefActions = document.createElement('div');
+  prefActions.className = 'actions-row actions-row-start';
+  const savePrefs = document.createElement('button');
+  savePrefs.textContent = 'Save preferences';
+  prefActions.append(savePrefs);
+  $('preferences').append(prefActions);
+  const pendingCount = pendingClaims(draft).length;
+  $('review-imports').hidden = !pendingCount;
+  const submitRow = document.createElement('div');
+  submitRow.className = 'actions-row sticky-save-row';
+  const button = document.createElement('button');
+  button.id = 'save-profile-btn';
+  button.className = quick ? 'btn-save-dirty' : 'btn-save-clean';
+  button.textContent = pendingCount ? 'Save without confirming imports' : quick ? 'Save & finish' : 'Save profile';
+  if (pendingCount || pending) {
+    const notice = document.createElement('p');
+    notice.className = 'pending-notice';
+    notice.textContent = pendingCount
+      ? pendingCount + ' imported details need review. Check each source before approval.'
+      : 'Review your changes before saving.';
+    form.prepend(notice);
+    const learn = document.createElement('button');
+    learn.type = 'button';
+    learn.id = 'learn-profile';
+    learn.textContent = 'Learn this profile';
+    learn.onclick = () => {
+      if (form.reportValidity()) reviewProfile(readProfile, (paths) => persistProfile(true, paths));
+    };
+    button.classList.add('btn-ghost', 'btn-sm');
+    submitRow.append(learn);
+  }
+  submitRow.append(button);
+  form.append(submitRow);
+  const markDirty = () => {
+    button.classList.remove('btn-save-clean');
+    button.classList.add('btn-save-dirty');
+  };
+  form.oninput = markDirty;
+  form.onchange = markDirty;
+  form.onclick = (event) => {
+    if (event.target instanceof Element && event.target.closest('button[type=button]:not(#learn-profile)'))
+      markDirty();
+  };
+  $('documents').replaceChildren();
+  for (const doc of state.documents) {
+    const details = document.createElement('details');
+    details.className = 'doc-item';
+    const summary = document.createElement('summary');
+    summary.textContent = doc.name;
+    const body = document.createElement('div');
+    body.className = 'doc-item-body';
+    const pre = document.createElement('pre');
+    pre.className = 'extraction-debug';
+    pre.textContent =
+      doc.text + '\n\nLinks:\n' + doc.links.join('\n') + '\n\nWarnings:\n' + doc.warnings.join('\n');
+    const row = document.createElement('div');
+    row.className = 'actions-row actions-row-start';
+    const original = document.createElement('button');
+    original.type = 'button';
+    original.className = 'btn-secondary btn-sm';
+    original.textContent = 'Download original resume';
+    original.onclick = async () => {
+      try {
+        const file = await getOriginal(doc.id);
+        if (!file) {
+          status('Original file unavailable for this older import. Import the same resume again to preserve it.');
+          return;
+        }
+        download(file, doc.name);
+      } catch (e) {
+        status(String(e));
+      }
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger btn-sm';
+    del.textContent = 'Delete source';
+    del.onclick = async () => {
+      try {
+        if (
+          Object.values(state.evidence).includes(doc.id) ||
+          Object.values(state.knowledge?.provenance || {}).some((e) => e.sourceId === doc.id)
+        ) {
+          status('Remove or edit profile facts referencing this source first.');
+          return;
+        }
+        const currentDraft = readProfile();
+        const next = { ...state, documents: state.documents.filter((d) => d.id !== doc.id) };
+        await save(next);
+        state = next;
+        await deleteOriginal(doc.id);
+        render(currentDraft);
+      } catch (e) {
+        status(String(e));
+      }
+    };
+    row.append(original, del);
+    body.append(row, pre);
+    details.append(summary, body);
+    $('documents').append(details);
+  }
+  $('repository-suggestions').replaceChildren();
+  const repositories = [
+    ...new Set(
+      [
+        ...draft.links.filter((l) => l.type === 'Repository').map((l) => l.url),
+        ...draft.projects.map((p) => p.repository)
+      ].filter(Boolean)
+    )
+  ];
+  for (const url of repositories) {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = 'btn-secondary btn-sm';
+    b.textContent = url;
+    b.onclick = () => {
+      $<HTMLInputElement>('repository').value = url;
+    };
+    $('repository-suggestions').append(b);
+  }
+  if (!value('repository') && repositories.length) $<HTMLInputElement>('repository').value = repositories[0];
+  $<HTMLTextAreaElement>('additional-notes').value = state.additionalNotes || '';
+  $('projects').replaceChildren();
+  for (const project of state.projects) {
+    const item = document.createElement('div');
+    item.className = 'project-item';
+    const title = document.createElement('p');
+    title.textContent = project.report.title;
+    const row = document.createElement('div');
+    row.className = 'actions-row';
+    row.style.marginTop = '0';
+    const edit = document.createElement('button');
+    edit.type = 'button';
+    edit.className = 'btn-secondary btn-sm';
+    edit.textContent = 'Edit copy';
+    edit.onclick = () => {
+      $<HTMLTextAreaElement>('report').value = JSON.stringify(project.report, null, 2);
+    };
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'danger btn-sm';
+    del.textContent = 'Delete project';
+    del.onclick = async () => {
+      try {
+        const currentDraft = readProfile();
+        const next = { ...state, projects: state.projects.filter((p) => p.id !== project.id) };
+        await save(next);
+        state = next;
+        render(currentDraft);
+      } catch (e) {
+        status(String(e));
+      }
+    };
+    row.append(edit, del);
+    item.append(title, row);
+    $('projects').append(item);
+  }
+  void storageBytes().then((bytes) => {
+    if (bytes !== null) $('storage-info').textContent = `Local storage used: ${(bytes / 1024).toFixed(1)} KB`;
+  });
+}
+
+async function persistProfile(advance: boolean, confirmed: string[] = []) {
+  if (processing) throw Error('Wait for extraction to finish.');
+  if (saving) throw Error('Wait for saving to finish.');
+  saving = true;
+  try {
+    const knowledge = knowledgeSchema.parse(readProfile());
+    for (const path of confirmed) {
+      const evidence = knowledge.provenance[path];
+      if (evidence?.origin === 'resume-extracted') evidence.origin = 'user-reviewed';
+      else if (evidence?.origin === 'ai-generated') evidence.origin = 'ai-generated-and-user-approved';
+    }
+    const next = {
+      ...state,
+      knowledge,
+      onboardingStarted: true,
+      profile: { ...state.profile, name: knowledge.name, email: knowledge.email, phone: knowledge.phone },
+      documents: pending ? [...state.documents, pending] : state.documents
+    };
+    if (pending && pendingFile) await saveOriginal(pending.id, pendingFile);
+    try {
+      await save(next);
+    } catch (e) {
+      if (pending) await deleteOriginal(pending.id);
+      throw e;
+    }
+    state = next;
+    pending = undefined;
+    pendingFile = undefined;
+    $('review').replaceChildren();
+    render();
+    if (advance) show(confirmed.length && scanner.isActive() ? 'detect' : 'profile');
+    status('Profile saved locally. You can edit it at any time.');
+  } finally {
+    saving = false;
+  }
+}
+
+$('profile').addEventListener('submit', (e) => {
+  e.preventDefault();
+  void persistProfile(true).catch((e) => status(String(e)));
+});
+$('preferences').addEventListener('submit', (e) => {
+  e.preventDefault();
+  void persistProfile(false)
+    .then(() => {
+      show('knowledge');
+      status('Preferences saved locally.');
+    })
+    .catch((e) => status(String(e)));
+});
+for (const step of ['upload', 'preferences', 'knowledge'])
+  action(step + '-step', () => {
+    if (processing) return;
+    if (pending && step !== 'upload') {
+      show('profile');
+      status('Approve and save the reviewed profile before continuing.');
+      return;
+    }
+    show(step);
+  });
+action('profile-details-step', () => {
+  if (processing) return;
+  show('profile');
+});
+action('skip-resume', () => {
+  if (!processing) show('profile');
+});
+action('skip-preferences', () => show('knowledge'));
+action('save-notes', async () => {
+  const next = { ...state, additionalNotes: value('additional-notes') };
+  await save(next);
+  state = next;
+  status('Additional notes saved locally.');
+});
+const dropzone = $('dropzone');
+for (const evt of ['dragenter', 'dragover'])
+  dropzone.addEventListener(evt, (e) => {
+    e.preventDefault();
+    dropzone.classList.add('is-dragging');
+  });
+for (const evt of ['dragleave', 'drop'])
+  dropzone.addEventListener(evt, () => {
+    dropzone.classList.remove('is-dragging');
+  });
+
+async function importFile(file: File) {
+  const input = $<HTMLInputElement>('document');
+  if (processing || saving) {
+    status('Wait for the current operation to finish before importing another resume.');
+    input.value = '';
+    return;
+  }
+  if (pending) {
+    status('Save the current reviewed profile before importing another resume.');
+    input.value = '';
+    show('profile');
+    return;
+  }
+  processing = true;
+  input.disabled = true;
+  $('processing').hidden = false;
+  status('Extracting locally…');
+  try {
+    const source = await extract(file);
+    const existing = state.documents.find((d) => d.hash === source.hash);
+    if (existing) {
+      await saveOriginal(existing.id, file);
+      show('profile');
+      status('Duplicate document. Original file preserved and saved profile unchanged.');
+      return;
+    }
+    const parsed = recognize(source.normalizedText || source.text, source.links, source.id);
+    const merged = mergeKnowledge(readProfile(), parsed.knowledge);
+    pending = source;
+    pendingFile = file;
+    render(merged.knowledge);
+    $('review').replaceChildren();
+    const warnings = document.createElement('p');
+    warnings.className = 'review-warning';
+    warnings.textContent = [
+      ...source.warnings,
+      ...parsed.warnings,
+      'Conflicting saved values preserved: ' + (merged.conflicts.join(', ') || 'none')
+    ].join(' ');
+    const debug = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Extracted text and source details';
+    const original = document.createElement('pre');
+    original.textContent =
+      (source.originalText || source.text) + '\n\nEmbedded links:\n' + source.links.join('\n');
+    const area = document.createElement('textarea');
+    area.id = 'extracted';
+    area.setAttribute('aria-label', 'Normalized extracted text');
+    area.readOnly = true;
+    area.value = source.normalizedText || source.text;
+    debug.className = 'extraction-debug';
+    debug.append(summary, warnings, original, area);
+    if (merged.conflicts.length) {
+      const conflict = document.createElement('p');
+      conflict.className = 'review-warning';
+      conflict.textContent = 'Conflicting saved values preserved: ' + merged.conflicts.join(', ');
+      $('review').append(conflict);
+    }
+    if (!source.text.trim()) {
+      const message = document.createElement('p');
+      message.className = 'review-warning';
+      message.textContent = 'No readable text. Enter your details or import a searchable copy after OCR.';
+      $('review').append(message);
+    }
+    $('review').append(debug);
+    const { aiEnabled } = await loadSettings();
+    if (aiEnabled && needsAiResumeInterpretation(source, parsed.knowledge)) {
+      const help = document.createElement('p');
+      help.className = 'helper-text';
+      help.textContent =
+        'Optional: send this resume text to the configured AI provider to interpret unclear details. Returned facts stay unreviewed and cite exact resume excerpts.';
+      const assist = document.createElement('button');
+      assist.type = 'button';
+      assist.className = 'btn-secondary btn-sm';
+      assist.textContent = 'Ask AI to interpret this resume';
+      assist.onclick = async () => {
+        assist.disabled = true;
+        status('Interpreting resume with AI…');
+        try {
+          const { result, usage, cacheHit } = await requestResumeInterpretation(source);
+          const metricKey = `resume:${source.hash}`;
+          const all =
+            ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
+              string,
+              Record<string, number | string>
+            >) || {};
+          const metric = all[metricKey] || {};
+          const config = await aiStatus();
+          if (config.configured) {
+            metric.provider = config.provider || '';
+            metric.model = config.model || '';
+          }
+          if (cacheHit) metric.cacheHits = (Number(metric.cacheHits) || 0) + 1;
+          else {
+            metric.calls = (Number(metric.calls) || 0) + 1;
+            metric.inputTokens = (Number(metric.inputTokens) || 0) + usage.inputTokens;
+            metric.outputTokens = (Number(metric.outputTokens) || 0) + usage.outputTokens;
+            metric.latencyMs = (Number(metric.latencyMs) || 0) + usage.latencyMs;
+          }
+          all[metricKey] = metric;
+          await chrome.storage.local.set({ applypilotAiMetrics: all });
+          if (pending?.id !== source.id) {
+            status('Resume context changed. AI suggestions were discarded.');
+            return;
+          }
+          render(mergeResumeSuggestions(readProfile(), result, source));
+          status(
+            `AI suggested ${result.facts.length} unreviewed facts. Review each claim and source excerpt before use.${result.warnings.length ? ' ' + result.warnings.join(' ') : ''}`
+          );
+        } catch (e) {
+          status(
+            e instanceof Error ? e.message : 'AI resume interpretation is unavailable. Continue reviewing locally.'
+          );
+        } finally {
+          assist.disabled = false;
+        }
+      };
+      $('review').append(help, assist);
+    }
+    show('profile');
+  } catch (e) {
+    status('Import failed: ' + String(e));
+  } finally {
+    processing = false;
+    input.disabled = false;
+    input.value = '';
+    $('processing').hidden = true;
+  }
+}
+
+$('document').addEventListener('change', () => {
+  const file = $<HTMLInputElement>('document').files?.[0];
+  if (file) void importFile(file);
+});
+action('prompt', () => {
+  $<HTMLTextAreaElement>('prompt-output').value = projectPrompt(value('repository'), value('context'));
+});
+action('copy', async () => {
+  await navigator.clipboard.writeText(value('prompt-output'));
+  status('Prompt copied.');
+});
+action('approve-project', async () => {
+  const report = reportSchema.parse(JSON.parse(value('report')));
+  const existing = state.projects.find((p) => p.report.repository === report.repository);
+  const project = {
+    id: existing?.id || crypto.randomUUID(),
+    report,
+    origin: value('report-origin') as 'user-provided' | 'ai-generated-and-user-approved',
+    approvedAt: new Date().toISOString()
+  };
+  const currentDraft = readProfile();
+  const next = { ...state, projects: [...state.projects.filter((p) => p.id !== project.id), project] };
+  await save(next);
+  state = next;
+  render(currentDraft);
+  status('Reviewed project saved.');
+});
+action('export', async () => {
+  const approvedAnswers = await (await import('../storage/answer-repository')).approvedAnswers();
+  const stored = await chrome.storage.local.get(['applypilotApplicationSessions', 'applypilotHistory']);
+  const blob = new Blob(
+    [
+      JSON.stringify(
+        {
+          ...state,
+          approvedAnswers,
+          applicationSessions: stored.applypilotApplicationSessions || [],
+          applicationHistory: stored.applypilotHistory || []
+        },
+        null,
+        2
+      )
+    ],
+    { type: 'application/json' }
+  );
+  download(blob, 'applypilot-data.json');
+});
+action('delete', async () => {
+  if (!confirm('Permanently delete all ApplyPilot data in this browser?')) return;
+  await scanner.prepareForDataDeletion();
+  await aiRemove();
+  await clearOriginals();
+  await clear();
+  state = emptyState();
+  pending = undefined;
+  pendingFile = undefined;
+  $('review').replaceChildren();
+  for (const id of ['report', 'context', 'repository', 'prompt-output']) $<HTMLInputElement>(id).value = '';
+  render();
+  show('upload');
+  status('All local candidate data deleted. Exported files are unaffected.');
+});
+$<HTMLTextAreaElement>('report').value = JSON.stringify(
+  {
+    title: '',
+    repository: 'https://github.com/',
+    overview: '',
+    functionality: [],
+    technologies: [],
+    architecture: '',
+    implementation: '',
+    decisions: [],
+    challenges: [],
+    security: '',
+    performance: '',
+    testing: '',
+    limitations: [],
+    personalContributions: [],
+    sources: [{ path: 'README.md', claim: '' }]
+  },
+  null,
+  2
+);
+
+const shouldAutoActivate = state.onboardingStarted && initialViewParam !== 'profile';
+const scanner = mountScanner(
+  $('scanner-root'),
+  {
+    getKnowledge: () => (readProfile ? readProfile() : state.knowledge || blankKnowledge()),
+    getLatestDocument: () => state.documents.at(-1),
+    targetTabId: paramTabId,
+    autoActivate: shouldAutoActivate,
+    onSiteAccessChanged: () => void refreshAccess(),
+    isExpandedView
+  },
+  (message) => {
+    if (currentStep === 'detect' && !/^(Found |Auto-filled )/.test(message)) status(message);
+  }
+);
+
+action('open-profile-btn', () => {
+  if (processing) return;
+  show('profile');
+});
+action('back-to-app-btn', () => {
+  if (processing) return;
+  if (pending) {
+    show('profile');
+    status('Save the reviewed profile before returning to the application.');
+    return;
+  }
+  show('detect');
+});
+
+action('review-imports', () => show('profile'));
+action('nav-profile', () => show('profile'));
+action('nav-resumes', () => show('upload'));
+action('nav-settings', async () => {
+  show('settings');
+  await settingsReady;
+  await Promise.all([renderHistory(), refreshAccess()]);
+});
+action('nav-history', () => {
+  show('history');
+  void renderHistory();
+});
+const refreshAccess = mountAccessSettings(scanner);
+const settingsReady = initSettings(refreshAccess).catch(() =>
+  status('Unable to load settings. Reopen ApplyPilot.')
+);
+
+const expand = $<HTMLButtonElement>('open-full-view');
+const collapse = $('collapse-panel-btn');
+if (isExpandedView) {
+  expand.title = 'Return to side panel';
+  expand.setAttribute('aria-label', expand.title);
+  expand.innerHTML = ICON_COLLAPSE;
+}
+action('collapse-panel-btn', () => {
+  const minimized = app.classList.toggle('is-minimized');
+  collapse.setAttribute('aria-expanded', String(!minimized));
+  collapse.title = minimized ? 'Restore workspace' : 'Collapse workspace';
+  collapse.setAttribute('aria-label', collapse.title);
+  collapse.innerHTML = minimized ? ICON_MAXIMIZE : ICON_MINIMIZE;
+});
+action('open-full-view', async () => {
+  const tabId = scanner.getTargetTabId();
+  if (tabId === undefined || !scanner.isActive()) {
+    status('Start a scan on an application tab first.');
+    return;
+  }
+  expand.disabled = true;
+  try {
+    if (isExpandedView) {
+      const opening = chrome.sidePanel.open({ tabId });
+      await Promise.all([opening, chrome.tabs.update(tabId, { active: true }), scanner.suspendForCollapse()]);
+    } else {
+      await scanner.suspendForCollapse();
+      const url = chrome.runtime.getURL('index.html?view=full&tabId=' + tabId);
+      await chrome.tabs.create({ url, active: true });
+    }
+    window.close();
+  } finally {
+    expand.disabled = false;
+  }
+});
+
+render();
+const initialDefault = !state.onboardingStarted ? 'upload' : initialViewParam === 'profile' ? 'profile' : 'detect';
+show(initialDefault);

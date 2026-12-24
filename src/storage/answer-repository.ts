@@ -1,0 +1,153 @@
+import {
+  createMemory,
+  questionMeaning,
+  type ApplicationContext,
+  type StoredAnswer
+} from '../core/answers/answer-memory';
+import type { ReuseScope } from '../core/answers/retrieval';
+import type { DetectedField } from '../core/questions/field-classifier';
+import { load, save } from './candidate-repository';
+export type Answer = StoredAnswer;
+export function answerKey(question: string, url: string) {
+  const u = new URL(url);
+  return JSON.stringify([u.origin + u.pathname + u.search, question.trim().replace(/\s+/g, ' ')]);
+}
+export async function approvedAnswers(): Promise<Record<string, Answer>> {
+  return ((await chrome.storage.local.get('approvedAnswers')).approvedAnswers as Record<string, Answer>) || {};
+}
+export async function remember(
+  field: DetectedField,
+  value: string,
+  url: string,
+  replace = false,
+  reuse?: {
+    app: ApplicationContext;
+    scope: ReuseScope;
+    project?: string;
+    expiresAt?: string;
+    origin?: 'learned-approved';
+  }
+): Promise<boolean> {
+  if (field.status === 'ignored' || field.type === 'file') throw Error('This field cannot be remembered.');
+  if (value.length > 50000) throw Error('Answer is too long.');
+  if (questionMeaning(field.label) === 'resume-url') {
+    try {
+      const parsed = new URL(value);
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw Error();
+    } catch {
+      throw Error('Enter a valid public HTTP or HTTPS resume link.');
+    }
+  }
+  const state = await load();
+  const k = state.knowledge!;
+  const scalar: Record<string, string> = { fullName: 'name', email: 'email', phone: 'phone' };
+  const location: Record<string, string> = {
+    city: 'city',
+    state: 'state',
+    country: 'country',
+    postalCode: 'postalCode',
+    street: 'street'
+  };
+  const pref: Record<string, string> = {
+    relocation: 'relocation',
+    availability: 'startDate',
+    noticePeriod: 'noticePeriod',
+    expectedCompensation: 'compensation',
+    workAuthorization: 'workAuthorization'
+  };
+  const linkTypes: Record<string, string> = {
+    linkedin: 'LinkedIn',
+    github: 'GitHub',
+    portfolio: 'Portfolio / other',
+    codingProfile: 'Coding profile'
+  };
+  const canonical = field.canonical || '';
+  let old = '',
+    set: (() => void) | undefined;
+  if (scalar[canonical]) {
+    const key = scalar[canonical] as 'name' | 'email' | 'phone';
+    if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw Error('Enter a valid email.');
+    old = k[key];
+    set = () => {
+      k[key] = value;
+      k.provenance[key] = { origin: 'user-provided' };
+    };
+  } else if (linkTypes[canonical]) {
+    const wantType = linkTypes[canonical];
+    const idx = k.links.findIndex(
+      (l) =>
+        (l.type || '').toLowerCase() === wantType.toLowerCase() ||
+        (canonical === 'portfolio' && (l.type || '').toLowerCase().startsWith('portfolio'))
+    );
+    old = idx >= 0 ? k.links[idx].url || '' : '';
+    set = () => {
+      if (idx >= 0) {
+        const same = k.links[idx].url === value;
+        k.links[idx] = { type: k.links[idx].type || wantType, url: value };
+        k.provenance[`links.${idx}`] = {
+          ...k.provenance[`links.${idx}`],
+          origin: same && k.provenance[`links.${idx}`]?.sourceId ? 'user-reviewed' : 'user-provided'
+        };
+      } else {
+        k.links.push({ type: wantType, url: value });
+        k.provenance[`links.${k.links.length - 1}`] = { origin: 'user-provided' };
+      }
+    };
+  } else if (location[canonical]) {
+    const key = location[canonical] as keyof typeof k.location;
+    old = k.location[key];
+    set = () => {
+      k.location[key] = value;
+      k.provenance.location = { origin: 'user-provided' };
+    };
+  } else if (canonical === 'location' && !field.options?.length) {
+    old = k.legacy.location || [k.location.city, k.location.state, k.location.country].filter(Boolean).join(', ');
+    set = () => {
+      k.legacy.location = value;
+      k.provenance.location = { origin: 'user-provided' };
+    };
+  } else if (
+    pref[canonical] &&
+    canonical !== 'workAuthorization' &&
+    canonical !== 'expectedCompensation' &&
+    (canonical !== 'availability' || field.type === 'date')
+  ) {
+    const key = pref[canonical];
+    const v = canonical === 'relocation' ? (value === 'true' ? 'Yes' : value === 'false' ? 'No' : value) : value;
+    old = String(k.preferences[key] || '');
+    if (old === v) return true;
+    set = () => {
+      k.preferences[key] = v;
+      k.provenance.preferences = { origin: 'user-provided' };
+    };
+  }
+  if (set && (!reuse || reuse.scope === 'application')) {
+    if (old && old !== value && !replace) return false;
+    set();
+    await save({ ...state, knowledge: k });
+    return true;
+  }
+  const answers = await approvedAnswers();
+  const memory = reuse
+    ? createMemory(field.label, state, reuse.app, reuse.scope, reuse.project, reuse.expiresAt)
+    : undefined;
+  if (memory && reuse?.origin) memory.origin = reuse.origin;
+  const key = memory
+    ? JSON.stringify([field.label, memory.reuseScope, memory.context])
+    : answerKey(field.label, url);
+  const equivalent = memory
+    ? Object.entries(answers).find(
+        ([, a]) =>
+          a.memory?.reuseScope === memory.reuseScope &&
+          a.memory.context === memory.context &&
+          questionMeaning(a.question) === questionMeaning(field.label)
+      )
+    : undefined;
+  const target = equivalent?.[0] || key;
+  old = answers[target]?.value || '';
+  if (old && old !== value && !replace) return false;
+  if (target !== key && replace) delete answers[target];
+  answers[key] = { question: field.label, scope: key, value, memory, savedAt: new Date().toISOString() };
+  await chrome.storage.local.set({ approvedAnswers: answers });
+  return true;
+}

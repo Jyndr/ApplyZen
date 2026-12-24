@@ -1,5 +1,5 @@
-import { blankKnowledge } from '../../src/knowledge';
-import type { CanonicalField, RawFieldDescriptor } from '../../src/fields';
+import { blankKnowledge } from '../../src/features/profile/candidate-knowledge';
+import type { CanonicalField, RawFieldDescriptor } from '../../src/core/questions/field-classifier';
 export const descriptor: RawFieldDescriptor = { key:'case', tag:'input', type:'text', label:'', labelSource:'label-for', name:'', id:'', autocomplete:'', placeholder:'', required:false, existingValue:false, isCustomWidget:false, formIndex:0 };
 // Labels and expected semantics are authored independently of production aliases.
 export const development: [string, CanonicalField | null][] = [
