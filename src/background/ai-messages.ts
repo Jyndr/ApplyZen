@@ -7,6 +7,7 @@ import {
   saveAiConfig,
   unlockAi
 } from '../ai/provider-manager';
+import { redactSecrets } from '../ai/security';
 import type { ProviderId } from '../ai/types';
 
 // Credentials and provider traffic stay in the trusted background worker. Content
@@ -53,7 +54,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         ok: false,
         error:
           error instanceof Error && ['Error', 'ProviderError'].includes(error.name)
-            ? error.message
+            ? redactSecrets(error.message, typeof msg.key === 'string' ? [msg.key] : [])
             : 'AI validation failed. Review the page and try again.'
       })
     );

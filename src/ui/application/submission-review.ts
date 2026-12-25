@@ -144,6 +144,22 @@ export function submissionReview({
       const label = document.createElement('label');
       label.textContent = a.question;
       label.prepend(toggle);
+      if (a.provenance) {
+        const originBadge = document.createElement('span');
+        originBadge.className =
+          a.provenance === 'user-edited-ai-answer'
+            ? 'pill-info ai-prov-badge'
+            : a.provenance === 'ai-generated-and-user-approved'
+              ? 'pill-ok ai-prov-badge'
+              : 'pill-muted ai-prov-badge';
+        originBadge.textContent =
+          a.provenance === 'user-edited-ai-answer'
+            ? 'Edited AI answer'
+            : a.provenance === 'ai-generated-and-user-approved'
+              ? 'AI answer (approved)'
+              : 'Manual entry';
+        label.append(' ', originBadge);
+      }
       const answer = document.createElement('input');
       answer.type = 'text';
       answer.value = reviewValues.get(a.key) || a.value;
@@ -163,6 +179,12 @@ export function submissionReview({
         render();
       };
       row.append(label, answer, select);
+      if (a.generatedAnswer && a.userEdited) {
+        const orig = document.createElement('p');
+        orig.className = 'helper-text';
+        orig.textContent = `Original AI draft preserved separately (${a.generatedAnswer.slice(0, 100)}${a.generatedAnswer.length > 100 ? '…' : ''})`;
+        row.append(orig);
+      }
       if (select.value === 'preference') {
         const date = document.createElement('input');
         date.type = 'date';

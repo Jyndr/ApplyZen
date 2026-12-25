@@ -798,6 +798,7 @@ test.describe('Select2 and international contact fields', () => {
       // Turning on Developer mode in Profile → Settings reveals Developer diagnostics.
       await panel.locator('#open-profile-btn').click();
       await panel.locator('#nav-settings').click();
+      await panel.locator('#advanced-diagnostics-wrap > summary').click();
       await panel.locator('#setting-devmode').check();
       await panel.locator('#back-to-app-btn').click();
       await expect(panel.locator('#diagnostics-panel')).toBeVisible();

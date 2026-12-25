@@ -58,14 +58,63 @@ export const aiResultSchema = z
     clarificationRequired: z.boolean()
   })
   .strict();
+export type AiValidationStatus =
+  | 'valid'
+  | 'missing-evidence'
+  | 'insufficient-evidence'
+  | 'uncertain-inference'
+  | 'invalid-structure'
+  | 'option-mismatch'
+  | 'limit-violation'
+  | 'website-rejected'
+  | 'unsupported-control';
+export type AiAnswerType =
+  | 'direct-fact'
+  | 'contextual-narrative'
+  | 'option-mapping'
+  | 'reasonable-inference'
+  | 'general-knowledge'
+  | 'unresolved';
+export type AiProvenance =
+  | 'evidence-backed'
+  | 'reasonable-inference'
+  | 'approved-history'
+  | 'general-knowledge'
+  | 'unresolved';
+export type AiMetaFields = {
+  answerType?: AiAnswerType;
+  provenance?: AiProvenance;
+  confidence?: 'high' | 'medium' | 'low';
+  inferenceExplanation?: string;
+  unresolvedReason?: string;
+  validationStatus?: AiValidationStatus;
+  diagnosticMessage?: string;
+  qcRepaired?: boolean;
+  qcNotes?: string[];
+};
 const validationFailure = z
   .object({
     questionId: z.string(),
     proposedAnswer: z.literal(''),
-    validationError: z.string().min(1).max(200)
+    validationError: z.string().min(1).max(200),
+    validationStatus: z
+      .enum([
+        'valid',
+        'missing-evidence',
+        'insufficient-evidence',
+        'uncertain-inference',
+        'invalid-structure',
+        'option-mismatch',
+        'limit-violation',
+        'website-rejected',
+        'unsupported-control'
+      ])
+      .optional()
   })
   .strict();
-export type AiResult = z.infer<typeof aiResultSchema> | z.infer<typeof validationFailure>;
+export type AiResult =
+  | (z.infer<typeof aiResultSchema> & AiMetaFields)
+  | z.infer<typeof validationFailure>;
 export type AiEvidence = { id: string; text: string };
 export type AiRequest = {
   fieldScope?: string;
@@ -931,7 +980,12 @@ export async function requestAiBatch(
   requests: AiRequest[],
   onStage?: (stage: string) => void,
   retry = false,
-  resume?: ResumeBootstrapPayload
+  resume?: ResumeBootstrapPayload,
+  options?: {
+    aiFirst?: boolean;
+    appRole?: string;
+    budget?: { maxQuestions?: number; maxChars?: number };
+  }
 ): Promise<BatchAiResponse> {
   if (
     requests.length < 1 ||
@@ -947,11 +1001,15 @@ export async function requestAiBatch(
   )
     throw Error('AI page requires 1–180 distinct questions from one application session.');
   const version = await configuredVersion();
-  return runPageBatches(requests, async (chunk) => {
-    if ((await configuredVersion()) !== version)
-      throw Error('AI provider changed during this request. Ask again.');
-    return sendChunk(chunk, version, onStage, retry, resume);
-  });
+  return runPageBatches(
+    requests,
+    async (chunk) => {
+      if ((await configuredVersion()) !== version)
+        throw Error('AI provider changed during this request. Ask again.');
+      return sendChunk(chunk, version, onStage, retry, resume, options);
+    },
+    options?.budget
+  );
 }
 
 async function sendChunk(
@@ -959,10 +1017,14 @@ async function sendChunk(
   version: string,
   onStage: ((stage: string) => void) | undefined,
   retry: boolean,
-  resume?: ResumeBootstrapPayload
+  resume?: ResumeBootstrapPayload,
+  options?: { aiFirst?: boolean; appRole?: string }
 ): Promise<BatchAiResponse> {
-  const keyFor = (r: AiRequest) => version + ':' + (resume?.hash || '') + ':' + aiCacheKey(r);
-  const batchKey = version + ':' + (resume?.hash || '') + ':' + JSON.stringify(requests.map(aiCacheKey));
+  const aiFirst = options?.aiFirst === true;
+  const keyFor = (r: AiRequest) =>
+    version + ':' + (aiFirst ? 'v2:' : 'v1:') + (resume?.hash || '') + ':' + aiCacheKey(r);
+  const batchKey =
+    version + ':' + (aiFirst ? 'v2:' : 'v1:') + (resume?.hash || '') + ':' + JSON.stringify(requests.map(aiCacheKey));
   const inFlight = pendingBatches.get(batchKey);
   if (inFlight) return inFlight;
   const run = async (): Promise<BatchAiResponse> => {
@@ -984,7 +1046,7 @@ async function sendChunk(
       };
     }
     {
-      onStage?.('Sending AI request');
+      onStage?.('Generating answers…');
       const raw = await aiMessage<{
         result?: { results?: unknown[] };
         supplementalEvidence?: Record<string, AiEvidence[]>;
@@ -997,14 +1059,19 @@ async function sendChunk(
           applicationIdentity: requests[0].applicationIdentity,
           applicationSession: requests[0].applicationSession,
           requests: missing,
-          ...(resume ? { resume } : {})
+          ...(resume ? { resume } : {}),
+          ...(aiFirst ? { aiFirst: true } : {}),
+          ...(options?.appRole ? { appRole: options.appRole } : {})
         }
       });
       if ((await configuredVersion()) !== version || (raw.revision && raw.revision !== version))
         throw Error('AI provider changed during this request. Ask again.');
-      onStage?.('Validating AI response');
+      onStage?.('Finalizing answers…');
       if (!Array.isArray(raw.result?.results) || raw.result.results.length !== missing.length)
         throw Error('AI batch response has the wrong number of questions.');
+      const { repairAndValidateAiFirstResult } = aiFirst
+        ? await import('./ai-first')
+        : { repairAndValidateAiFirstResult: undefined };
       const byId = new Map(missing.map((r) => [r.question.id, r]));
       const seen = new Set<string>();
       const extraMap = raw.supplementalEvidence || {};
@@ -1016,10 +1083,40 @@ async function sendChunk(
         if (typeof id !== 'string' || seen.has(id) || !byId.has(id))
           throw Error('AI batch response has an unknown or duplicate question.');
         seen.add(id);
+        const req = byId.get(id)!;
         const extra = Array.isArray(extraMap[id]) ? extraMap[id] : [];
         const failure = validationFailure.safeParse(value);
-        const result = failure.success ? failure.data : validateAiResult(value, byId.get(id)!, extra);
-        return { request: byId.get(id)!, result, extra };
+        if (failure.success) return { request: req, result: failure.data as AiResult, extra };
+        if (aiFirst && repairAndValidateAiFirstResult) {
+          const qc = repairAndValidateAiFirstResult(value, req, extra, undefined, options?.appRole);
+          if (qc.ok) return { request: req, result: qc.value as AiResult, extra };
+          return {
+            request: req,
+            result: {
+              questionId: id,
+              interpretation: {
+                intent: req.question.text.slice(0, 200),
+                requiredInformation: [],
+                jobDependent: false,
+                expectedFormat: req.question.options.length ? 'option' : 'paragraph',
+                constraints: []
+              },
+              proposedAnswer: '',
+              answerType: 'unresolved',
+              supportingEvidenceIds: [],
+              provenance: 'unresolved',
+              confidence: 'low',
+              unresolvedReason: 'Please enter your answer directly.',
+              unsupportedClaims: [],
+              uncertainClaims: [],
+              clarificationRequired: true,
+              validationStatus: qc.validationStatus,
+              diagnosticMessage: qc.diagnosticMessage
+            } as AiResult,
+            extra
+          };
+        }
+        return { request: req, result: validateAiResult(value, req, extra), extra };
       });
       const usage = z
         .object({

@@ -29,7 +29,22 @@ const storedAnswer = z.object({
       snapshot: z.string(),
       expiresAt: z.string().optional(),
       resumeHash: z.string().min(1).optional(),
-      origin: z.enum(['user-provided', 'learned-approved']).optional()
+      origin: z.enum(['user-provided', 'learned-approved']).optional(),
+      generatedAnswer: z.string().optional(),
+      userEdited: z.boolean().optional(),
+      evidenceIds: z.array(z.string()).optional(),
+      applicationContext: z
+        .object({
+          company: z.string().optional(),
+          role: z.string().optional(),
+          url: z.string().optional(),
+          submittedAt: z.string().optional(),
+          sessionId: z.string().optional()
+        })
+        .optional(),
+      learnedProvenance: z
+        .enum(['user-provided', 'ai-generated-and-user-approved', 'user-edited-ai-answer'])
+        .optional()
     })
     .optional()
 });
@@ -51,6 +66,11 @@ export async function remember(
     project?: string;
     expiresAt?: string;
     origin?: 'learned-approved';
+    generatedAnswer?: string;
+    userEdited?: boolean;
+    evidenceIds?: string[];
+    learnedProvenance?: 'user-provided' | 'ai-generated-and-user-approved' | 'user-edited-ai-answer';
+    submittedAt?: string;
   }
 ): Promise<boolean> {
   if (field.status === 'ignored' || field.type === 'file') throw Error('This field cannot be remembered.');
@@ -160,6 +180,19 @@ export async function remember(
     ? createMemory(field.label, state, reuse.app, reuse.scope, reuse.project, reuse.expiresAt)
     : undefined;
   if (memory && reuse?.origin) memory.origin = reuse.origin;
+  if (memory && reuse) {
+    if (reuse.generatedAnswer !== undefined) memory.generatedAnswer = reuse.generatedAnswer;
+    if (reuse.userEdited !== undefined) memory.userEdited = reuse.userEdited;
+    if (reuse.evidenceIds?.length) memory.evidenceIds = [...reuse.evidenceIds];
+    if (reuse.learnedProvenance) memory.learnedProvenance = reuse.learnedProvenance;
+    memory.applicationContext = {
+      ...(reuse.app.company ? { company: reuse.app.company } : {}),
+      ...(reuse.app.role ? { role: reuse.app.role } : {}),
+      ...(url ? { url } : {}),
+      ...(reuse.submittedAt ? { submittedAt: reuse.submittedAt } : {}),
+      ...(reuse.app.session ? { sessionId: reuse.app.session } : {})
+    };
+  }
   const key = memory
     ? JSON.stringify([
         field.label,

@@ -138,6 +138,34 @@
 #ai-validate {
   min-height: 36px;
 }
+.ai-masked-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-tint);
+  border-radius: 8px;
+}
+.setting-group .ai-consent-inline {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  background: var(--surface-tint);
+  border-radius: 8px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.setting-group .ai-consent-inline input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  margin: 2px 0 0;
+  flex: none;
+}
 #data-tools {
   margin-top: 12px;
 }

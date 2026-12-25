@@ -1,10 +1,12 @@
+import { redactSecrets } from './security';
+
 export class ProviderError extends Error {
   constructor(
     public readonly code: 'credentials' | 'rate-limit' | 'network' | 'provider' | 'response' | 'model',
     message: string,
     public readonly status?: number
   ) {
-    super(message);
+    super(redactSecrets(message));
     this.name = 'ProviderError';
   }
 }

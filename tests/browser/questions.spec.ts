@@ -265,6 +265,7 @@ test.describe('universal', () => {
       // Enable Developer mode in Profile → Settings to inspect diagnostics and text-first fallback.
       await panel.locator('#open-profile-btn').click();
       await panel.locator('#nav-settings').click();
+      await panel.locator('#advanced-diagnostics-wrap > summary').click();
       await panel.locator('#setting-devmode').check();
       await panel.locator('#back-to-app-btn').click();
 

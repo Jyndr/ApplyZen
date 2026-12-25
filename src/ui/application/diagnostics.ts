@@ -1,5 +1,6 @@
-import { type AiRequest } from '../../ai/answer-assistance';
+import { type AiRequest, type AiResult } from '../../ai/answer-assistance';
 import { type AiStatus } from '../../ai/client';
+import { redactSecrets } from '../../ai/security';
 import { type FillPlanItem } from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type {
@@ -14,7 +15,7 @@ import { type PageReview } from '../../storage/page-review';
 import { type FillOutcome } from './page-plan';
 
 function sanitized(text: string) {
-  return text
+  return redactSecrets(text)
     .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, '[email]')
     .replace(/\+?\d[\d\s().-]{7,}\d/g, '[phone]')
     .replace(/\b\d+\s+[\w .-]{1,60}\b(?:street|road|lane|drive|avenue|st|rd|ave|ln)\b/gi, '[address]');
@@ -38,6 +39,15 @@ interface DiagnosticsInput {
   plan: FillPlanItem[];
   allDetectedFields: DetectedField[];
   allTextCandidates: UniversalQuestion[];
+  ragSummary?: {
+    structuredHits: number;
+    keywordHits: number;
+    semanticHits: number;
+    dedupedCount: number;
+    cacheHits: number;
+    excludedForeignOrStale: number;
+  };
+  aiSuggestions?: ReadonlyMap<string, { request: AiRequest; result: AiResult }>;
 }
 export function renderDiagnostics({
   frameResults,
@@ -56,7 +66,9 @@ export function renderDiagnostics({
   allQuestions,
   plan,
   allDetectedFields,
-  allTextCandidates
+  allTextCandidates,
+  ragSummary,
+  aiSuggestions
 }: DiagnosticsInput) {
   const details = document.createElement('details');
   details.id = 'diagnostics-panel';
@@ -97,6 +109,19 @@ export function renderDiagnostics({
         p.status === 'filled' ||
         (p.status === 'existing' && !!outcomes.get(p.key)?.ok))
   ).length;
+  const qcNotes: string[] = [];
+  let qcRepairedCount = 0;
+  if (aiSuggestions) {
+    for (const s of aiSuggestions.values()) {
+      if ('validationError' in s.result) {
+        qcNotes.push(s.result.validationError);
+      } else {
+        if (s.result.qcRepaired) qcRepairedCount++;
+        if (s.result.qcNotes?.length) qcNotes.push(...s.result.qcNotes);
+        if (s.result.diagnosticMessage && !s.result.proposedAnswer) qcNotes.push(s.result.diagnosticMessage);
+      }
+    }
+  }
   for (const [k, v] of [
     ['Session', activeSessionId],
     ['Page', pageId],
@@ -104,6 +129,18 @@ export function renderDiagnostics({
     ['Deterministically resolved', String(resolved)],
     ['Unresolved', String(allQuestions.filter((q) => q.answerState !== 'has-value').length)],
     ['AI eligible', String(candidates.filter((c) => c.request).length)],
+    [
+      'Hybrid RAG',
+      ragSummary
+        ? `structured=${ragSummary.structuredHits} keyword=${ragSummary.keywordHits} semantic=${ragSummary.semanticHits} deduped=${ragSummary.dedupedCount} cacheHits=${ragSummary.cacheHits} filtered=${ragSummary.excludedForeignOrStale}`
+        : 'Not run'
+    ],
+    [
+      'Internal QC',
+      qcRepairedCount || qcNotes.length
+        ? `repaired=${qcRepairedCount}${qcNotes.length ? ' · ' + qcNotes.slice(0, 6).join(' | ') : ''}`
+        : 'Clean'
+    ],
     ['Generation attempts', String(attempts)],
     ['Provider / model', config?.configured ? config.provider + ' / ' + config.model : 'None'],
     ['Latency', usage ? usage.latencyMs + ' ms' : 'Unavailable'],

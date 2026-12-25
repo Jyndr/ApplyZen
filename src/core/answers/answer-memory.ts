@@ -17,6 +17,22 @@ export type Memory = {
   sources: Record<string, string>;
   snapshot: string;
   origin?: 'user-provided' | 'learned-approved';
+  /** Original AI-generated draft before user review/editing (kept distinct from final approved value). */
+  generatedAnswer?: string;
+  /** True when the candidate edited the AI-generated answer before approving/submitting. */
+  userEdited?: boolean;
+  /** Evidence IDs used when the original answer was generated. */
+  evidenceIds?: string[];
+  /** Application context where this answer was confirmed and approved. */
+  applicationContext?: {
+    company?: string;
+    role?: string;
+    url?: string;
+    submittedAt?: string;
+    sessionId?: string;
+  };
+  /** Distinction between directly entered, AI-generated approved, and user-edited AI answers. */
+  learnedProvenance?: 'user-provided' | 'ai-generated-and-user-approved' | 'user-edited-ai-answer';
 };
 export type StoredAnswer = {
   question: string;

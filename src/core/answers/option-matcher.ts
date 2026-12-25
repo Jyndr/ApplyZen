@@ -1,3 +1,5 @@
+import { cosineSimilarity, embedText } from '../rag/local-embeddings';
+
 export function matchCallingCodeOption(
   options: string[] | undefined,
   callingCode: string,
@@ -141,5 +143,154 @@ export function matchOptionWithOther(
   if (others.length === 1) {
     return { option: others[0], otherText: primary };
   }
+  return undefined;
+}
+
+// Role-family synonyms for semantic mapping of application-intent dropdowns
+// (e.g. "Software Engineering Intern" / "Full Stack Developer" -> "Software Developer").
+const ROLE_FAMILY_GROUPS: RegExp[] = [
+  /\b(?:software\s+(?:developer|engineer|engineering)|sde|swe|full[- ]?stack|back[- ]?end|front[- ]?end|web\s+developer|programmer|(?<!mobile\s+)application\s+developer|coding|systems?\s+engineer)\b/i,
+  /\b(?:mobile\s+(?:application\s+)?developer|android|ios|flutter|react\s+native|swift|kotlin\s+developer)\b/i,
+  /\b(?:cyber\s*security|infosec|information\s+security|security\s+engineer|penetration|soc\s+analyst|appsec)\b/i,
+  /\b(?:it\s+support|it\s+operations|technical\s+support|sysadmin|system\s+administrator|devops|sre|infrastructure|helpdesk|network\s+engineer|operations)\b/i,
+  /\b(?:design|user\s+experience|ux|ui\/ux|product\s+designer|ui\s+designer|graphic\s+designer|interaction\s+designer)\b/i,
+  /\b(?:ai\s+engineer|ml\s+engineer|machine\s+learning|artificial\s+intelligence|deep\s+learning|data\s+scien(?:ce|tist)|llm|nlp|computer\s+vision)\b/i
+];
+
+export function sameRoleFamily(a: string, b: string): boolean {
+  return ROLE_FAMILY_GROUPS.some((re) => re.test(a) && re.test(b));
+}
+
+export interface SemanticOptionMatch {
+  option: string;
+  exact: boolean;
+  inferred: boolean;
+  explanation?: string;
+}
+
+/**
+ * Multi-stage semantic option resolver for AI-first autofill.
+ * Never invents an option: always returns an exact verbatim entry from `options`.
+ * Stages:
+ *   1. Exact string match
+ *   2. Normalized exact match
+ *   3. Equivalent-format/synonym match (`matchChoice`)
+ *   4. Unambiguous token-boundary inclusion (e.g. "Immediate" -> "Immediately (0-15 days)")
+ *   5. Unambiguous role-family or local semantic embedding similarity (never grabbing "Other")
+ */
+export function resolveSemanticOption(
+  options: string[],
+  candidate: string
+): SemanticOptionMatch | undefined {
+  const cleaned = candidate.trim();
+  if (!cleaned || !options.length) return undefined;
+
+  // Stage 1: Exact verbatim match
+  const exactHits = options.filter((o) => o === cleaned);
+  if (exactHits.length === 1) return { option: exactHits[0], exact: true, inferred: false };
+
+  // Stage 2: Whitespace/case normalized match
+  const normClean = cleaned.toLowerCase().replace(/\s+/g, ' ');
+  const normHits = options.filter((o) => o.trim().toLowerCase().replace(/\s+/g, ' ') === normClean);
+  if (normHits.length === 1) return { option: normHits[0], exact: false, inferred: false };
+
+  // Stage 3: Existing strict synonym/equivalent group matcher
+  const choiceHit = matchChoice(options, cleaned);
+  if (choiceHit) {
+    return {
+      option: choiceHit,
+      exact: choiceHit === cleaned,
+      inferred: choiceHit.toLowerCase().trim() !== normClean,
+      explanation: `Matched "${cleaned}" to equivalent option "${choiceHit}".`
+    };
+  }
+
+  // Never auto-select generic "Other" options during semantic fallback.
+  const nonOther = options.filter((o) => !OTHER_OPTION_RE.test(o.trim()) && o.trim().length > 0);
+  if (!nonOther.length) return undefined;
+
+  // Stage 4: Unambiguous word-boundary / parenthetical match (protecting Java != JavaScript, C != C++).
+  const NEGATION_RE = /\b(?:no|not|never|without|except|unavailable|none)\b/i;
+  const cNorm = normalizeOption(cleaned);
+  const candidateVariants = Array.from(
+    new Set([cleaned, ...(equivalentGroup(cNorm) || [])].map((v) => v.trim()).filter((v) => normalizeOption(v).length >= 4))
+  );
+  const inclusionHits = nonOther.filter((o) => {
+    const oNorm = normalizeOption(o);
+    if (!oNorm || !cNorm) return false;
+    if (NEGATION_RE.test(cleaned) !== NEGATION_RE.test(o)) return false;
+    for (const variant of candidateVariants) {
+      const escaped = variant.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const boundaryRe = new RegExp(`(?:^|[^\\p{L}\\p{N}+#])${escaped}(?![\\p{L}\\p{N}+#])`, 'iu');
+      if (boundaryRe.test(o)) return true;
+    }
+    const oEsc = o.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const oBoundary = new RegExp(`(?:^|[^\\p{L}\\p{N}+#])${oEsc}(?![\\p{L}\\p{N}+#])`, 'iu');
+    return oNorm.length >= 4 && oBoundary.test(cleaned);
+  });
+  if (inclusionHits.length === 1) {
+    return {
+      option: inclusionHits[0],
+      exact: false,
+      inferred: true,
+      explanation: `Matched "${cleaned}" to option "${inclusionHits[0]}".`
+    };
+  }
+
+  // Stage 5: Role-family equivalence (only if unambiguous).
+  const roleHits = nonOther.filter((o) => sameRoleFamily(cleaned, o));
+  if (roleHits.length === 1) {
+    return {
+      option: roleHits[0],
+      exact: false,
+      inferred: true,
+      explanation: `Mapped "${cleaned}" to closest role option "${roleHits[0]}".`
+    };
+  }
+
+  // Stage 6: Local dense semantic embedding similarity (must clear high floor + margin over runner-up).
+  const GENERIC_ROLE_WORDS = new Set([
+    'engineer',
+    'engineering',
+    'developer',
+    'development',
+    'intern',
+    'internship',
+    'specialist',
+    'associate',
+    'lead',
+    'manager',
+    'analyst',
+    'coordinator',
+    'assistant',
+    'consultant',
+    'representative'
+  ]);
+  const contentTokens = (s: string) =>
+    normalizeOption(s)
+      .split(' ')
+      .filter((t) => t.length >= 2);
+  const qTokens = contentTokens(cleaned);
+  const qVec = embedText(cleaned);
+  const scored = nonOther
+    .map((option) => ({ option, score: cosineSimilarity(qVec, embedText(option)) }))
+    .sort((a, b) => b.score - a.score);
+  const best = scored[0];
+  const runnerUp = scored[1]?.score ?? 0;
+  if (best) {
+    const oTokens = new Set(contentTokens(best.option));
+    const shared = qTokens.filter((t) => oTokens.has(t));
+    const onlyGenericOverlap = shared.length > 0 && shared.every((t) => GENERIC_ROLE_WORDS.has(t));
+    const floor = onlyGenericOverlap ? 0.72 : 0.56;
+    if (best.score >= floor && best.score - runnerUp >= 0.12) {
+      return {
+        option: best.option,
+        exact: false,
+        inferred: true,
+        explanation: `Mapped "${cleaned}" semantically to "${best.option}".`
+      };
+    }
+  }
+
   return undefined;
 }

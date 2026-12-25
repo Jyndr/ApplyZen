@@ -147,3 +147,174 @@ export function renderCompletedRow(
   details.append(summary, info);
   return details;
 }
+
+export interface EditableCompletedMeta {
+  byBot: boolean;
+  stageLabel?: string;
+  provenance?: string;
+  confidence?: string;
+  inferenceExplanation?: string;
+  supportingExcerpts?: string[];
+  validationError?: string;
+}
+
+/**
+ * Consolidated editable review card for filled answers (fill first, review & edit afterwards).
+ * Edits live-sync directly back to the webpage while preserving original AI drafts for learning.
+ */
+export function renderEditableCompletedRow(
+  q: UniversalQuestion,
+  item: FillPlanItem,
+  field: DetectedField | undefined,
+  meta: EditableCompletedMeta,
+  actions: {
+    drafts: Map<string, string>;
+    copyText: (text: string, button: HTMLButtonElement) => Promise<void>;
+    onUpdateValue: (val: string, input?: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement) => void;
+    onClearValue?: () => void;
+  }
+): HTMLElement {
+  const row = document.createElement('div');
+  row.className = 'ui-q-card ui-filled-edit-card';
+  row.dataset.fieldKey = item.key;
+
+  const head = document.createElement('div');
+  head.className = 'ui-q-head';
+  const label = document.createElement('span');
+  label.className = 'ui-q-label';
+  label.textContent = q.originalText;
+  head.append(label);
+
+  const badge = document.createElement('span');
+  if (meta.provenance === 'reasonable-inference') {
+    badge.className = 'pill-info ai-prov-badge badge-inference';
+    badge.textContent = 'Reasonable inference';
+  } else if (meta.provenance === 'approved-history') {
+    badge.className = 'pill-ok ai-prov-badge badge-history';
+    badge.textContent = 'Approved history';
+  } else if (meta.provenance === 'general-knowledge') {
+    badge.className = 'pill-muted ai-prov-badge badge-general';
+    badge.textContent = 'General knowledge';
+  } else if (meta.provenance === 'evidence-backed') {
+    badge.className = 'pill-ok ai-prov-badge badge-evidence';
+    badge.textContent = 'Evidence-backed';
+  } else {
+    badge.className = meta.byBot ? 'pill-ok ai-prov-badge' : 'pill-muted ai-prov-badge';
+    badge.textContent = meta.byBot ? 'Saved profile' : 'On website';
+  }
+  head.append(badge);
+  row.append(head);
+
+  if (meta.inferenceExplanation) {
+    const inf = document.createElement('p');
+    inf.className = 'helper-text ai-inference-note';
+    inf.textContent = `Inference basis: ${meta.inferenceExplanation}`;
+    row.append(inf);
+  }
+
+  const formatted = displayAnswer(item.displayValue || q.currentValue, q.questionType);
+  const canEdit =
+    !!field &&
+    item.type !== 'file' &&
+    q.questionType !== 'file' &&
+    q.questionType !== 'matrix' &&
+    q.questionType !== 'composite-date' &&
+    field.status !== 'unsupported';
+
+  if (canEdit && field) {
+    if (q.questionType === 'checkbox' && !q.options.length) {
+      const wrap = document.createElement('label');
+      wrap.className = 'ui-single-check';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = (q.currentValue || item.value) === 'true';
+      cb.setAttribute('aria-label', q.originalText);
+      cb.onchange = () => actions.onUpdateValue(cb.checked ? 'true' : 'false');
+      const txt = document.createElement('span');
+      txt.textContent = cb.checked ? 'Checked' : 'Unchecked';
+      wrap.append(cb, txt);
+      row.append(wrap);
+    } else if ((q.questionType === 'radio' || q.questionType === 'rating-scale') && q.options.length > 0) {
+      const sel = document.createElement('select');
+      sel.setAttribute('aria-label', item.label);
+      for (const optVal of ['', ...q.options]) {
+        const o = document.createElement('option');
+        o.value = optVal;
+        o.textContent = optVal || 'Choose an option';
+        sel.append(o);
+      }
+      sel.value = q.currentValue || item.value || '';
+      sel.onchange = () => {
+        if (sel.value) actions.onUpdateValue(sel.value, sel);
+      };
+      row.append(sel);
+    } else {
+      const { input } = makeInputControl(q, { ...item, value: item.displayValue || q.currentValue || item.value }, field, actions.drafts);
+      let syncTimer: ReturnType<typeof setTimeout> | undefined;
+      const readVal = () =>
+        input instanceof HTMLSelectElement && input.multiple
+          ? Array.from(input.selectedOptions)
+              .map((o) => o.value)
+              .join(', ')
+          : input.value;
+      input.oninput = () => {
+        const next = readVal();
+        actions.drafts.set(item.key, next);
+        if (syncTimer) clearTimeout(syncTimer);
+        if (!(input instanceof HTMLSelectElement) && next.trim()) {
+          syncTimer = setTimeout(() => actions.onUpdateValue(next, input), 500);
+        }
+      };
+      if (input instanceof HTMLSelectElement) {
+        input.onchange = () => actions.onUpdateValue(readVal(), input);
+      }
+      row.append(input);
+    }
+  } else {
+    const val = document.createElement('p');
+    val.className = 'ui-q-desc';
+    val.textContent = formatted || 'Answered';
+    row.append(val);
+  }
+
+  if (meta.validationError) {
+    const err = document.createElement('p');
+    err.className = 'af-error-text ui-q-note';
+    err.textContent = meta.validationError;
+    row.append(err);
+  }
+
+  const footer = document.createElement('div');
+  footer.className = 'actions-row ui-filled-actions';
+  if (meta.supportingExcerpts?.length) {
+    const det = document.createElement('details');
+    const sum = document.createElement('summary');
+    sum.textContent = `Supporting evidence (${meta.supportingExcerpts.length})`;
+    det.append(sum);
+    for (const excerpt of meta.supportingExcerpts) {
+      const p = document.createElement('p');
+      p.className = 'helper-text';
+      p.textContent = excerpt;
+      det.append(p);
+    }
+    row.append(det);
+  }
+  if (formatted && item.type !== 'file') {
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn-ghost btn-sm';
+    copy.textContent = 'Copy';
+    copy.onclick = () => void actions.copyText(formatted, copy);
+    footer.append(copy);
+  }
+  if (canEdit && actions.onClearValue && meta.byBot) {
+    const clearBtn = document.createElement('button');
+    clearBtn.type = 'button';
+    clearBtn.className = 'btn-ghost btn-sm';
+    clearBtn.textContent = 'Clear';
+    clearBtn.onclick = actions.onClearValue;
+    footer.append(clearBtn);
+  }
+  if (footer.children.length) row.append(footer);
+  return row;
+}

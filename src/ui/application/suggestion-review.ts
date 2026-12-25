@@ -86,6 +86,39 @@ export function suggestionReview({
     };
     label.append(include, entry.q.originalText);
     card.append(label);
+    const metaRow = document.createElement('div');
+    metaRow.className = 'ai-meta-row';
+    const badge = document.createElement('span');
+    const prov = suggestion.request.question.general
+      ? 'general-knowledge'
+      : suggestion.result.provenance || 'evidence-backed';
+    if (prov === 'reasonable-inference') {
+      badge.className = 'pill-info ai-prov-badge badge-inference';
+      badge.textContent = 'Reasonable inference';
+    } else if (prov === 'approved-history') {
+      badge.className = 'pill-ok ai-prov-badge badge-history';
+      badge.textContent = 'Approved history';
+    } else if (prov === 'general-knowledge') {
+      badge.className = 'pill-muted ai-prov-badge badge-general';
+      badge.textContent = 'General knowledge';
+    } else {
+      badge.className = 'pill-ok ai-prov-badge badge-evidence';
+      badge.textContent = 'Evidence-backed';
+    }
+    metaRow.append(badge);
+    if (suggestion.result.confidence) {
+      const conf = document.createElement('span');
+      conf.className = 'ai-conf-label';
+      conf.textContent = `${suggestion.result.confidence} confidence`;
+      metaRow.append(conf);
+    }
+    card.append(metaRow);
+    if (suggestion.result.inferenceExplanation) {
+      const infNote = document.createElement('p');
+      infNote.className = 'helper-text ai-inference-note';
+      infNote.textContent = `Inference basis: ${suggestion.result.inferenceExplanation}`;
+      card.append(infNote);
+    }
     const field = allDetectedFields.find((f) => f.key === key)!;
     const value = aiReviewDrafts.get(key) ?? suggestion.result.proposedAnswer;
     const { input } = makeInputControl(entry.q, { ...entry.item, value }, field, drafts);
@@ -115,7 +148,11 @@ export function suggestionReview({
         const evidence = document.createElement('p');
         evidence.className = 'helper-text';
         const excerpt = evidenceValues(source.text);
-        const label = id.startsWith('resume-') ? 'Resume · Review' : id.split(/[.:]/)[0];
+        const label = id.startsWith('resume-')
+          ? 'Resume · AI-inferred'
+          : id.startsWith('approved-answer:')
+            ? 'Approved answer'
+            : id.split(/[.:]/)[0];
         evidence.textContent = label + ' · ' + (excerpt.length > 220 ? excerpt.slice(0, 217) + '…' : excerpt);
         details.append(evidence);
       }

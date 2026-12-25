@@ -1,113 +1,89 @@
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 
-const label = (path: string) =>
-  path
-    .replace(/\.(\d+)/g, (_, i) => ' ' + (Number(i) + 1))
-    .replaceAll('.', ' · ')
-    .replace(/([a-z])([A-Z])/g, '$1 $2')
-    .replace(/^./, (s) => s.toUpperCase());
-function describe(value: unknown): string {
-  if (!value) return '';
-  if (typeof value !== 'object') return String(value);
-  return Object.entries(value)
-    .map(([key, part]) => {
-      const text = describe(part);
-      return text && (/^\d+$/.test(key) ? text : label(key) + ' — ' + text);
-    })
-    .filter(Boolean)
-    .join(' · ');
-}
 export function pendingClaims(profile: Knowledge) {
   return Object.entries(profile.provenance).filter(
     ([, e]) => e.origin === 'resume-extracted' || e.origin === 'ai-generated'
   );
 }
 
-// Build from the current editable draft, including fields in closed sections.
+/**
+ * Compact profile confirmation dialog replacing the verbose per-item approval list.
+ * General confirmation marks only `resume-extracted` facts as user-reviewed —
+ * AI-inferred interpretations remain marked as inferred until individually reviewed
+ * in profile management, where full source excerpts remain accessible.
+ */
 export function reviewProfile(read: () => Knowledge, save: (paths: string[]) => Promise<void>) {
   const profile = structuredClone(read());
   const dialog = document.createElement('dialog');
   dialog.className = 'import-review';
   dialog.setAttribute('aria-labelledby', 'review-title');
+
   const title = document.createElement('h2');
   title.id = 'review-title';
-  title.textContent = 'Confirm your profile';
+  title.textContent = 'Review your extracted profile';
+
   const instructions = document.createElement('p');
   instructions.textContent =
-    'Check each section. Confirm only accurate facts, including your personal contributions. Unchecked imports stay unverified.';
+    "We've extracted information from your resume, including education, experience, skills, projects and professional links. Please make sure the information looks correct before continuing.";
+
+  const summary = document.createElement('div');
+  summary.className = 'review-summary-grid';
+
+  const personalCount = [
+    profile.name || (profile.firstName || profile.lastName ? `${profile.firstName} ${profile.lastName}` : ''),
+    profile.email,
+    profile.phone,
+    profile.location.city || profile.location.country
+  ].filter(Boolean).length;
+
+  const categories: Array<[string, number]> = [
+    ['Personal details', personalCount],
+    ['Education', profile.education.length],
+    ['Experience', profile.experience.length],
+    ['Skills', profile.skills.length],
+    ['Projects', profile.projects.length],
+    ['Achievements', profile.achievements.length],
+    ['Professional links', profile.links.length],
+    ['Preferences', Object.values(profile.preferences).filter((v) => (Array.isArray(v) ? v.length > 0 : !!v)).length]
+  ];
+  for (const [name, count] of categories) {
+    if (!count) continue;
+    const chip = document.createElement('div');
+    chip.className = 'review-summary-chip';
+    const label = document.createElement('span');
+    label.textContent = name;
+    const num = document.createElement('strong');
+    num.textContent = String(count);
+    chip.append(label, num);
+    summary.append(chip);
+  }
+
   dialog.append(title, instructions);
-  const choices = new Map<string, HTMLInputElement>();
-  const claims = new Map(pendingClaims(profile));
-  const seen = new Set<string>();
-  function fact(container: HTMLElement, path: string, value: unknown) {
-    const text = describe(value);
-    if (!text) return;
-    const evidence = claims.get(path);
-    const row = document.createElement('div');
-    row.className = 'fact-row';
-    const heading = document.createElement('strong');
-    heading.textContent = label(path);
-    const content = document.createElement('p');
-    content.textContent = text;
-    row.append(heading, content);
-    if (evidence) {
-      seen.add(path);
-      const choice = document.createElement('label');
-      const check = document.createElement('input');
-      check.type = 'checkbox';
-      check.checked = evidence.origin === 'resume-extracted';
-      choice.append(check, check.checked ? 'Approve resume detail' : 'Approve AI suggestion');
-      choices.set(path, check);
-      row.append(choice);
-      if (evidence.excerpt) {
-        const source = document.createElement('small');
-        source.textContent = 'Source excerpt — ' + evidence.excerpt;
-        row.append(source);
-      }
-    }
-    container.append(row);
-  }
-  const sections = [
-    ['Personal details', 'name', 'firstName', 'lastName', 'email', 'phone', 'location'],
-    ['Education', 'education'],
-    ['Experience', 'experience'],
-    ['Skills', 'skills'],
-    ['Projects', 'projects'],
-    ['Achievements', 'achievements'],
-    ['Professional links', 'links'],
-    ['Preferences', 'preferences'],
-    ['Previous notes', 'legacy']
-  ] as const;
-  for (const [heading, ...keys] of sections) {
-    const group = document.createElement('section');
-    const h = document.createElement('h3');
-    h.textContent = heading;
-    group.append(h);
-    for (const key of keys) {
-      const value = profile[key];
-      if (Array.isArray(value) && !claims.has(key)) value.forEach((v, i) => fact(group, key + '.' + i, v));
-      else fact(group, key, value);
-      for (const path of claims.keys()) {
-        if (!path.startsWith(key + '.') || seen.has(path)) continue;
-        const part = path
-          .split('.')
-          .reduce<unknown>(
-            (v, k) => (typeof v === 'object' && v && Object.hasOwn(v, k) ? Reflect.get(v, k) : undefined),
-            profile
-          );
-        fact(group, path, part);
-      }
-    }
-    if (group.childElementCount > 1) dialog.append(group);
-  }
+  if (summary.childElementCount) dialog.append(summary);
+
+  const claims = pendingClaims(profile);
+  const resumeExtractedPaths = claims
+    .filter(([, e]) => e.origin === 'resume-extracted')
+    .map(([path]) => path);
+  const aiInferredCount = claims.filter(([, e]) => e.origin === 'ai-generated').length;
+
+  const note = document.createElement('p');
+  note.className = 'helper-text';
+  note.textContent = aiInferredCount
+    ? `Detailed excerpts stay available in your profile anytime. ${aiInferredCount} AI-inferred suggestion${aiInferredCount === 1 ? '' : 's'} remain marked as inferred until individually verified.`
+    : 'Detailed source excerpts and individual provenance stay available in your profile anytime.';
+  dialog.append(note);
+
   const row = document.createElement('div');
   row.className = 'actions-row';
   const edit = document.createElement('button');
+  edit.type = 'button';
   edit.className = 'btn-secondary';
-  edit.textContent = 'Back to edit';
+  edit.textContent = 'Go back and edit';
   edit.onclick = () => dialog.close();
   const confirm = document.createElement('button');
-  confirm.textContent = 'Confirm displayed facts and save';
+  confirm.type = 'button';
+  confirm.textContent = 'Confirm and continue';
   const error = document.createElement('p');
   error.setAttribute('role', 'alert');
   confirm.onclick = async () => {
@@ -118,7 +94,8 @@ export function reviewProfile(read: () => Knowledge, save: (paths: string[]) => 
     }
     confirm.disabled = edit.disabled = true;
     try {
-      await save([...choices].filter(([, box]) => box.checked).map(([path]) => path));
+      // Only confirm resume-extracted facts; never silently promote AI inferences to verified facts.
+      await save(resumeExtractedPaths);
       dialog.close();
     } catch {
       error.textContent = 'Could not save. Check the profile details and available storage.';

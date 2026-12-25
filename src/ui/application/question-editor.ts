@@ -85,16 +85,24 @@ export function questionEditor({
 
     const clarification = aiSuggestions.get(item.key)?.result;
     if (clarification && 'validationError' in clarification) {
+      // Keep internal technical validation messages strictly in Developer diagnostics.
       const hint = document.createElement('p');
-      hint.className = 'af-error-text ui-q-note';
-      hint.textContent = 'Validation failed · ' + clarification.validationError;
+      hint.className = 'helper-text';
+      hint.textContent = 'Needs your input · Please enter your answer directly.';
       card.append(hint);
     } else if (clarification?.clarificationRequired) {
       const hint = document.createElement('p');
       hint.className = 'helper-text';
       hint.textContent =
-        'Needs clarification · ' +
-        (clarification.interpretation.requiredInformation.join(', ') || 'Add your own answer.');
+        'Needs your input · ' +
+        (clarification.unresolvedReason ||
+          clarification.interpretation.requiredInformation.join(', ') ||
+          'Please enter your answer directly.');
+      card.append(hint);
+    } else if (item.decisionReason && /postal code|legal declarations|no relevant verified/i.test(item.decisionReason)) {
+      const hint = document.createElement('p');
+      hint.className = 'helper-text';
+      hint.textContent = `Needs your input · ${item.decisionReason}`;
       card.append(hint);
     }
     const errText = validationErrors.get(item.key) || serverError;
@@ -106,7 +114,12 @@ export function questionEditor({
     ) {
       const note = document.createElement('p');
       note.className = errText ? 'af-error-text ui-q-note' : 'ui-q-note';
-      note.textContent = errText || partialNote || item.note || '';
+      note.textContent =
+        errText ||
+        partialNote ||
+        (item.status === 'failed'
+          ? `Website rejected value · ${item.note || 'Review on the webpage.'}`
+          : item.note || '');
       card.append(note);
     }
 

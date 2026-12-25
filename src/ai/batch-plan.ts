@@ -4,8 +4,11 @@ import type { AiRequest, BatchAiResponse, AiResult } from './answer-assistance';
 // fully equivalent inputs can share generation, never just matching labels.
 export async function runPageBatches(
   requests: AiRequest[],
-  send: (chunk: AiRequest[]) => Promise<BatchAiResponse>
+  send: (chunk: AiRequest[]) => Promise<BatchAiResponse>,
+  budget?: { maxQuestions?: number; maxChars?: number }
 ) {
+  const maxQuestions = Math.max(1, Math.min(30, budget?.maxQuestions ?? 30));
+  const maxChars = Math.max(4000, Math.min(120000, budget?.maxChars ?? 120000));
   const representatives = new Map<string, AiRequest>();
   const ids = requests.map((r) => {
     const signature = JSON.stringify({ ...r, question: { ...r.question, id: undefined } });
@@ -16,7 +19,7 @@ export async function runPageBatches(
   let size = 2;
   for (const request of representatives.values()) {
     const bytes = JSON.stringify(request).length + 1;
-    if (!chunks.length || chunks.at(-1)!.length >= 30 || size + bytes > 120000) {
+    if (!chunks.length || chunks.at(-1)!.length >= maxQuestions || size + bytes > maxChars) {
       chunks.push([]);
       size = 2;
     }

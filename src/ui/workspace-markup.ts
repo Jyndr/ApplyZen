@@ -124,17 +124,40 @@ export const workspaceMarkup = `
   <div id="scanner-root"></div>
 </section>
 <section id="settings-section" class="card" hidden>
-  <h2>Settings</h2>
+  <h2>AI Intelligence &amp; Settings</h2>
   <div class="settings-body">
     <div class="settings-column">
-    <section class="setting-group general">
-      <h3>General</h3>
-      <label class="settings-toggle"><input id="setting-autofill" type="checkbox"><span>Auto-fill verified fields</span></label>
-      <p>Only empty, supported fields are filled after activation. Review any attachments on the page.</p>
-      <label class="settings-toggle"><input id="setting-ai" type="checkbox"><span>AI suggestions</span></label>
-      <label class="settings-toggle"><input id="setting-page-ai" type="checkbox"><span>Automatic page assistance</span></label>
-      <p>Allow unresolved questions, choices, job context and relevant approved facts to go to your provider. Charges may apply. On the first eligible request for a resume version, extracted resume text is included once to save reusable structured intelligence.</p>
-      <label>Max AI requests per application<input id="setting-ai-max-requests" type="number" min="1" max="20" step="1" value="4"></label>
+    <section id="ai-configuration" class="setting-group">
+      <h3>AI Intelligence</h3>
+      <p class="helper-text">ApplyZen uses your own API key (BYOK only — no built-in free AI service). Add a key, test the connection, choose a model, and save to enable intelligent autofill.</p>
+      <p id="ai-connection-status" role="status">Checking saved configuration…</p>
+      <label>1. Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
+      <div id="ai-masked-row" class="ai-masked-row" hidden>
+        <span id="ai-masked-key" class="helper-text"></span>
+        <button id="ai-replace-key-btn" type="button" class="btn-ghost btn-sm">Change / replace API key</button>
+      </div>
+      <label id="ai-key-field">Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
+      <button id="ai-validate" type="button" class="btn-secondary btn-sm">2. Test connection &amp; load models</button>
+      <label>3. Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
+      <label>Key storage<select id="ai-storage"><option value="session">This browser session</option><option value="encrypted">Future sessions, encrypted</option></select></label>
+      <p id="storage-hint"></p>
+      <p class="helper-text">Profile data in local browser storage is not encrypted. Saved API keys are held only in trusted session memory or encrypted separately with PBKDF2 + AES-GCM using your unlock secret.</p>
+      <label id="secret-field" hidden>Unlock secret<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="At least 12 characters"><small>Choose a local secret separate from the provider API key. If lost, replace the encrypted key.</small></label>
+      <p id="ai-provider-disclosure" class="helper-text"></p>
+      <label id="ai-consent-wrap" class="ai-consent-inline">
+        <input id="ai-consent-confirm" type="checkbox">
+        <span id="ai-consent-label">I understand detected questions, options, job context, and relevant candidate evidence will be sent to the selected provider.</span>
+      </label>
+      <p id="ai-consent-status" class="helper-text" hidden></p>
+      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock saved key</button><button id="ai-save" type="button">Save configuration</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
+      <p class="helper-text">Saving validates the selected model with a tiny structured-output check (standard provider billing may apply). Credentials stay isolated from webpages and diagnostics.</p>
+      <p id="security-status" aria-live="polite" hidden></p>
+    </section>
+    </div>
+    <div class="settings-column">
+    <section class="setting-group">
+      <h3>Knowledge indexing status</h3>
+      <p id="knowledge-index-status">Checking local candidate knowledge…</p>
     </section>
     <section class="setting-group permissions">
       <h3>Browser permissions</h3>
@@ -144,35 +167,17 @@ export const workspaceMarkup = `
       <div class="permission-row" id="provider-row" hidden><span>Provider network</span><strong id="provider-access"></strong></div>
       <p id="access-hint"></p>
     </section>
-    <section class="setting-group developer">
-      <h3>Developer options</h3>
+    <details id="advanced-diagnostics-wrap" class="setting-group developer">
+      <summary>Advanced diagnostics</summary>
       <label class="settings-toggle"><input id="setting-devmode" type="checkbox"><span>Developer mode</span></label>
-      <p>Show extraction details, request counts and sanitized errors in the assistant and resume review.</p>
+      <p>Show sanitized diagnostic metadata, request counts, and internal quality-control notes inside the assistant.</p>
+      <label>Max AI batches per application<input id="setting-ai-max-requests" type="number" min="1" max="100" step="1" value="10"></label>
       <p id="request-count" hidden></p>
-    </section>
+    </details>
     <details id="advanced-memory-wrap" class="setting-group">
       <summary>Saved answer memory</summary>
       <div id="advanced-memory-list"></div>
     </details>
-    </div>
-    <div class="settings-column">
-    <section id="ai-configuration" class="setting-group">
-      <h3>AI provider</h3>
-      <p id="ai-connection-status" role="status">Checking saved configuration…</p>
-      <label>Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
-      <label>Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
-      <button id="ai-validate" type="button" class="btn-secondary btn-sm">Test connection &amp; load models</button>
-      <label>Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
-    </section>
-    <section class="setting-group security">
-      <h3>Security</h3>
-      <label>Key storage<select id="ai-storage"><option value="session">This browser session</option><option value="encrypted">Future sessions, encrypted</option></select></label>
-      <p id="storage-hint"></p>
-      <label id="secret-field" hidden>Unlock secret<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="At least 12 characters"><small>Choose a local secret separate from the provider API key. If lost, replace the encrypted key.</small></label>
-      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock saved key</button><button id="ai-save" type="button">Save configuration</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
-      <p>Saving runs a small model test that may incur a charge.</p>
-      <p id="security-status" aria-live="polite" hidden></p>
-    </section>
     </div>
   </div>
 </section>

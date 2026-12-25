@@ -76,29 +76,26 @@ test.describe('extension', () => {
       await page.screenshot({ path: '/tmp/applyzen-import.png', fullPage: true });
       await page.locator('#learn-profile').click();
       const review = page.getByRole('dialog');
-      await expect(review).toContainText('Cloud storage');
-      await expect(review).toContainText('Python');
-      await expect(review).toContainText('github.com/example/storage');
+      await expect(review).toContainText('Review your extracted profile');
+      await expect(review).toContainText('Personal details');
+      await expect(review).toContainText('Skills');
+      await expect(review).toContainText('Projects');
+      await expect(review).toContainText('Professional links');
+      await expect(review.locator('input[type="checkbox"]')).toHaveCount(0);
       expect(
         await worker.evaluate(async () => (await chrome.storage.local.get('candidate')).candidate)
       ).toBeUndefined();
-      await review.getByText('Back to edit').click();
+      await review.getByRole('button', { name: 'Go back and edit' }).click();
       await page.getByLabel('Full name', { exact: true }).fill('Alex Lee');
       await page.locator('#learn-profile').click();
-      await expect(review).toContainText('Alex Lee');
-      await review
-        .locator('.fact-row')
-        .filter({ hasText: 'alex@example.test' })
-        .first()
-        .getByRole('checkbox')
-        .uncheck();
-      await review.getByText('Confirm displayed facts and save').click();
+      await expect(review).toContainText('Review your extracted profile');
+      await review.getByRole('button', { name: 'Confirm and continue' }).click();
       await expect(page.locator('#status')).toContainText('saved locally');
       const profile = await worker.evaluate(
         async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
       );
       expect(profile.name).toBe('Alex Lee');
-      expect(profile.provenance.email.origin).toBe('resume-extracted');
+      expect(profile.provenance.email.origin).toBe('user-reviewed');
       expect(profile.provenance['projects.0'].origin).toBe('user-reviewed');
       expect(profile.provenance['projects.0'].sourceId).toBeTruthy();
     } finally {
@@ -1009,10 +1006,10 @@ test.describe('extension', () => {
       await expect(panel.locator('#action-primary-btn')).toBeVisible();
       await expect(panel.locator('#action-primary-btn')).toContainText('Preview completion');
       await expect(site.locator('#result')).toHaveText('');
-      await panel.locator('#open-profile-btn').click();
-      await panel.locator('#nav-settings').click();
-      await panel.locator('#setting-autofill').uncheck();
-      await panel.locator('#back-to-app-btn').click();
+      await worker.evaluate(async () => {
+        const cur = ((await chrome.storage.local.get('applypilotSettings')).applypilotSettings || {}) as Record<string, unknown>;
+        await chrome.storage.local.set({ applypilotSettings: { ...cur, autoFillEnabled: false } });
+      });
       await site.evaluate(() => {
         const l = document.createElement('label');
         l.textContent = 'City';

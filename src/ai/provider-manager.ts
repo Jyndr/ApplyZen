@@ -1,6 +1,7 @@
 import { validationSchema } from './contract';
 import { openKey, sealKey, type StoredAiConfig } from './credential-manager';
 import { providerFor } from './provider-registry';
+import { redactSecrets } from './security';
 import { assertModelId, type AiModel, type Generated, type Generation, type ProviderId } from './types';
 
 const storageKey = 'applypilotAiVault';
@@ -42,7 +43,12 @@ export async function discoverModels(provider: ProviderId, key?: string): Promis
   const { unlocked } = await current();
   const credential = key || (unlocked?.provider === provider ? unlocked.key : undefined);
   if (!credential) throw Error('Enter an API key or unlock the saved configuration.');
-  return providerFor(provider).listModels(credential);
+  try {
+    return await providerFor(provider).listModels(credential);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Unable to connect to the provider.';
+    throw Error(redactSecrets(msg, [credential]));
+  }
 }
 async function validateModel(provider: ProviderId, model: string, key: string) {
   const adapter = providerFor(provider);
@@ -68,7 +74,12 @@ export async function saveAiConfig(
   sessionOnly = false
 ) {
   const encryptedKey = sessionOnly ? undefined : await sealKey(key, secret);
-  await validateModel(provider, model, key);
+  try {
+    await validateModel(provider, model, key);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Provider validation failed.';
+    throw Error(redactSecrets(msg, [key, secret]));
+  }
   const config = { provider, model, revision: crypto.randomUUID() };
   if (encryptedKey) await chrome.storage.local.set({ [storageKey]: { ...config, encryptedKey } });
   return activate(config, key, sessionOnly);
@@ -76,7 +87,12 @@ export async function saveAiConfig(
 export async function changeAiModel(model: string) {
   const { vault, unlocked } = await current();
   if (!unlocked) throw Error('Unlock AI settings first.');
-  await validateModel(unlocked.provider, model, unlocked.key);
+  try {
+    await validateModel(unlocked.provider, model, unlocked.key);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Model validation failed.';
+    throw Error(redactSecrets(msg, [unlocked.key]));
+  }
   const next = { provider: unlocked.provider, model, revision: crypto.randomUUID() };
   if (!unlocked.sessionOnly && vault) await chrome.storage.local.set({ [storageKey]: { ...vault, ...next } });
   return activate(next, unlocked.key, unlocked.sessionOnly);
@@ -92,7 +108,7 @@ export async function removeAiConfig() {
   await chrome.storage.local.remove(storageKey);
   return aiStatus();
 }
-async function takeQuota(scope: string, cost: number) {
+async function takeQuota(scope: string, cost: number, configuredAppMax?: number) {
   let allowed = false;
   const work = quotaQueue.then(async () => {
     const now = Date.now(),
@@ -108,8 +124,15 @@ async function takeQuota(scope: string, cost: number) {
         return parts[0] === 'm' ? Number(parts[1]) >= minute - 1 : Number(parts[1]) >= hour - 1;
       })
     );
+    // Keep runaway-loop protection while honoring higher user-configured BYOK limits.
+    const scopeLimit =
+      typeof configuredAppMax === 'number' && configuredAppMax > 6
+        ? Math.min(100, Math.floor(configuredAppMax))
+        : 6;
+    const perMinute = Math.max(6, Math.min(30, scopeLimit));
+    const perHour = Math.max(30, scopeLimit * 3);
     const keys = [`m:${minute}`, `h:${hour}`, `s:${hour}:${scope}`],
-      limits = [6, 30, 6];
+      limits = [perMinute, perHour, scopeLimit];
     if (keys.some((k, i) => (next[k] || 0) + cost > limits[i])) return;
     keys.forEach((k) => (next[k] = (next[k] || 0) + cost));
     await chrome.storage.local.set({ applypilotAiQuota: next });
@@ -125,18 +148,23 @@ export async function generateAi(
   cost = 1
 ): Promise<Generated & { provider: ProviderId; model: string; revision: string }> {
   const { config, unlocked } = await current();
-  const enabled = (
-    (await chrome.storage.local.get('applypilotSettings')).applypilotSettings as
-      | { aiEnabled?: boolean }
-      | undefined
-  )?.aiEnabled;
+  const settings = (await chrome.storage.local.get('applypilotSettings')).applypilotSettings as
+    | { aiEnabled?: boolean; maxAiRequestsPerApplication?: number }
+    | undefined;
+  const enabled = settings?.aiEnabled;
   if (!enabled) throw Error('AI is disabled in settings.');
-  if (!config) throw Error('Configure an AI provider in Settings first.');
+  if (!config) throw Error('Configure your own API key in Settings first (BYOK required).');
   if (!unlocked || unlocked.revision !== config.revision)
     throw Error('Unlock AI settings before requesting a suggestion.');
   if (!Number.isInteger(cost) || cost < 1 || cost > 4 || !scope || scope.length > 1000)
     throw Error('Invalid AI request.');
-  if (!(await takeQuota(scope, cost))) throw Error('AI request quota reached for this application.');
-  const output = await providerFor(config.provider).generate(unlocked.key, config.model, request);
-  return { ...output, provider: config.provider, model: config.model, revision: config.revision };
+  if (!(await takeQuota(scope, cost, settings?.maxAiRequestsPerApplication)))
+    throw Error('AI request quota reached for this application.');
+  try {
+    const output = await providerFor(config.provider).generate(unlocked.key, config.model, request);
+    return { ...output, provider: config.provider, model: config.model, revision: config.revision };
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'AI provider request failed.';
+    throw Error(redactSecrets(msg, [unlocked.key]));
+  }
 }

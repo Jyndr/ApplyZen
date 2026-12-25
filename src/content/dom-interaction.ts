@@ -343,6 +343,22 @@ export async function applyFill(
           results.push({ key: item.key, ok: false, reason: 'Already filled' });
           continue;
         }
+        if (item.allowOverwrite && !item.value.trim() && !item.matchedOption) {
+          let changed = false;
+          for (const r of radios) {
+            if (r.checked) {
+              r.checked = false;
+              r.dispatchEvent(new Event('change', { bubbles: true }));
+              changed = true;
+            }
+          }
+          if (changed) {
+            radios[0]?.dispatchEvent(new Event('input', { bubbles: true }));
+          }
+          const cleared = radios.every((r) => !r.checked);
+          results.push({ key: item.key, ok: cleared, reason: cleared ? undefined : 'Selection was rejected' });
+          continue;
+        }
         const targetText = (item.matchedOption || item.value).toLowerCase().trim();
         const radio = radios.find((el) => {
           const lbl = labelFromElement(el, doc).label.toLowerCase().trim();
@@ -589,12 +605,16 @@ export async function applyFill(
         }
       } else if (el.type === 'radio') {
         const t = (item.matchedOption || item.value).toLowerCase().trim();
-        valueApplied = !!els?.some(
-          (r) =>
-            r instanceof HTMLInputElement &&
-            r.checked &&
-            (labelFromElement(r, doc).label.toLowerCase().trim() === t || r.value.toLowerCase().trim() === t)
-        );
+        valueApplied =
+          item.allowOverwrite && !t
+            ? !!els?.every((r) => !(r instanceof HTMLInputElement) || !r.checked)
+            : !!els?.some(
+                (r) =>
+                  r instanceof HTMLInputElement &&
+                  r.checked &&
+                  (labelFromElement(r, doc).label.toLowerCase().trim() === t ||
+                    r.value.toLowerCase().trim() === t)
+              );
         accepted &&= valueApplied;
       } else if (el.type === 'file') {
         valueApplied = el.files?.[0]?.name === item.file?.name;

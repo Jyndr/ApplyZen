@@ -6,6 +6,10 @@ import type { Source } from '../features/profile/candidate-model';
 import { DEFAULT_MAX_AI_REQUESTS_PER_APP, normalizeMaxAiRequests } from '../storage/settings-repository';
 import { validateAiResult, type AiEvidence, type AiRequest } from './answer-assistance';
 import {
+  aiFirstBatchSchema,
+  aiFirstBatchWithResumeSchema,
+  aiFirstBatchWithResumeInstructions,
+  aiFirstInstructions,
   answerInstructions,
   answerSchema,
   batchCompactedInstructions,
@@ -15,6 +19,8 @@ import {
   resumeInstructions,
   resumeSchema
 } from './contract';
+import { repairAndValidateAiFirstResult, type ValidationStatus } from './ai-first';
+import { DIRECT_PII_RE, HARD_SENSITIVE_RE, LEGACY_SENSITIVE_RE, redactSecrets } from './security';
 import { generateAi } from './provider-manager';
 import {
   getResumeIntelligence,
@@ -70,16 +76,17 @@ const batchResumeSchema = z
     text: text(200000)
   })
   .strict();
-const sensitive =
-  /\b(password|passcode|otp|verification code|captcha|social security|ssn|passport|credit card|cvv|bank account|routing number|date of birth|birthdate|gender|disability|race|ethnicity|veteran|medical|health|consent|agree to terms|signature|email|phone|mobile|address|postal code|zip code|first name|last name|full name|legal name|nationality|citizenship|salary|compensation|visa|sponsorship)\b/i;
-
-function checkedRequest(raw: unknown): AiRequest {
+function checkedRequest(raw: unknown, aiFirst = false): AiRequest {
   const request = requestSchema.parse(raw);
+  const fullQuestion = [request.question.text, request.question.description, ...request.question.options].join(
+    ' '
+  );
+  const blocked = aiFirst
+    ? HARD_SENSITIVE_RE.test(fullQuestion) || DIRECT_PII_RE.test(request.question.text)
+    : LEGACY_SENSITIVE_RE.test(fullQuestion);
   if (
     JSON.stringify(request).length > 15000 ||
-    sensitive.test(
-      [request.question.text, request.question.description, ...request.question.options].join(' ')
-    ) ||
+    blocked ||
     new Set(request.evidence.map((e) => e.id)).size !== request.evidence.length
   )
     throw Error('AI request is invalid or sensitive.');
@@ -235,12 +242,15 @@ async function runAssistBatch(raw: unknown) {
       applicationIdentity: text(1000),
       applicationSession: z.string().max(1000),
       requests: z.array(z.unknown()).min(1).max(30),
-      resume: batchResumeSchema.optional()
+      resume: batchResumeSchema.optional(),
+      aiFirst: z.boolean().optional(),
+      appRole: z.string().max(300).optional()
     })
     .strict()
     .parse(raw);
+  const aiFirst = parsed.aiFirst === true;
   if (JSON.stringify(parsed.requests).length > 150000) throw Error('AI batch is too large.');
-  const requests = parsed.requests.map(checkedRequest);
+  const requests = parsed.requests.map((r) => checkedRequest(r, aiFirst));
   if (
     requests.some(
       (r) =>
@@ -279,14 +289,26 @@ async function runAssistBatch(raw: unknown) {
 
   const generated = await generateAi(
     {
-      instructions: resumeBootstrap ? batchWithResumeInstructions : batchCompactedInstructions,
+      instructions: aiFirst
+        ? resumeBootstrap
+          ? aiFirstBatchWithResumeInstructions
+          : aiFirstInstructions
+        : resumeBootstrap
+          ? batchWithResumeInstructions
+          : batchCompactedInstructions,
       input: compactBatchInput(
         requests,
         parsed.applicationIdentity,
         parsed.applicationSession,
         resumeBootstrap?.minimizedText
       ),
-      schema: resumeBootstrap ? batchWithResumeSchema : batchSchema,
+      schema: aiFirst
+        ? resumeBootstrap
+          ? aiFirstBatchWithResumeSchema
+          : aiFirstBatchSchema
+        : resumeBootstrap
+          ? batchWithResumeSchema
+          : batchSchema,
       schemaName: 'applyzen_batch',
       maxOutputTokens: resumeBootstrap
         ? Math.min(12000, Math.max(3200, requests.length * 700 + 1800))
@@ -358,27 +380,46 @@ async function runAssistBatch(raw: unknown) {
     if (typeof id === 'string') byId.set(id, byId.has(id) ? undefined : value);
   }
   const supplementalEvidence: Record<string, AiEvidence[]> = {};
-  const results = requests.map((req) => {
+  const qcFailures = new Map<
+    string,
+    { req: AiRequest; retryHint: string; diagnosticMessage: string; validationStatus: ValidationStatus }
+  >();
+  const resolvedResults = new Map<string, unknown>();
+
+  const evalItem = (req: AiRequest, rawVal: unknown) => {
     const id = req.question.id;
-    const value = byId.get(id);
-    if (!value)
+    const scope = evidenceScope(req.question.text);
+    const supplemental = needsResumeContext(req)
+      ? freshIntelEvidence
+          .filter((e) => scope !== 'projects' || e.id.startsWith('resume-intel:projects.'))
+          .map((e) => ({
+            id: e.id,
+            text: focusedText(e, [req.question.text, req.question.description].join(' '))
+          }))
+          .filter((e) => e.text)
+      : [];
+    if (aiFirst) {
+      const qc = repairAndValidateAiFirstResult(rawVal, req, supplemental, aliases, parsed.appRole);
+      if (qc.ok) {
+        if (supplemental.length && qc.value.supportingEvidenceIds.length) {
+          const existingIds = new Set(req.evidence.map((e) => e.id));
+          const citedFresh = supplemental.filter(
+            (e) => qc.value.supportingEvidenceIds.includes(e.id) && !existingIds.has(e.id)
+          );
+          if (citedFresh.length) supplementalEvidence[id] = citedFresh;
+        }
+        return { ok: true as const, value: qc.value };
+      }
+      return { ok: false as const, qc };
+    }
+    if (!rawVal) {
       return {
-        questionId: id,
-        proposedAnswer: '' as const,
-        validationError: 'Missing or duplicate answer for this question.'
+        ok: false as const,
+        legacyError: 'Missing or duplicate answer for this question.'
       };
+    }
     try {
-      const scope = evidenceScope(req.question.text);
-      const supplemental = needsResumeContext(req)
-        ? freshIntelEvidence
-            .filter((e) => scope !== 'projects' || e.id.startsWith('resume-intel:projects.'))
-            .map((e) => ({
-              id: e.id,
-              text: focusedText(e, [req.question.text, req.question.description].join(' '))
-            }))
-            .filter((e) => e.text)
-        : [];
-      const validated = validateAiResult(value, req, supplemental, aliases);
+      const validated = validateAiResult(rawVal, req, supplemental, aliases);
       if (supplemental.length && validated.supportingEvidenceIds.length) {
         const existingIds = new Set(req.evidence.map((e) => e.id));
         const citedFresh = supplemental.filter(
@@ -386,21 +427,164 @@ async function runAssistBatch(raw: unknown) {
         );
         if (citedFresh.length) supplementalEvidence[id] = citedFresh;
       }
-      return validated;
+      return { ok: true as const, value: validated };
     } catch (err) {
       const reason =
         err instanceof Error && err.name === 'Error' && err.message
-          ? err.message
+          ? redactSecrets(err.message)
           : 'AI returned an invalid answer format.';
-      return { questionId: id, proposedAnswer: '' as const, validationError: reason };
+      return { ok: false as const, legacyError: reason };
     }
-  });
+  };
+
+  for (const req of requests) {
+    const id = req.question.id;
+    const rawVal = byId.get(id);
+    const out = evalItem(req, rawVal);
+    if (out.ok) {
+      resolvedResults.set(id, out.value);
+    } else if (aiFirst && 'qc' in out && out.qc) {
+      const qc = out.qc;
+      if (qc.needsRetry) {
+        qcFailures.set(id, {
+          req,
+          retryHint: qc.retryHint,
+          diagnosticMessage: qc.diagnosticMessage,
+          validationStatus: qc.validationStatus
+        });
+      } else {
+        resolvedResults.set(id, {
+          questionId: id,
+          interpretation: {
+            intent: req.question.text.slice(0, 200),
+            requiredInformation: [],
+            jobDependent: false,
+            expectedFormat: req.question.options.length ? 'option' : 'paragraph',
+            constraints: []
+          },
+          proposedAnswer: '',
+          answerType: 'unresolved',
+          supportingEvidenceIds: [],
+          provenance: 'unresolved',
+          confidence: 'low',
+          unresolvedReason: 'Please add your answer directly.',
+          unsupportedClaims: [],
+          uncertainClaims: [],
+          clarificationRequired: true,
+          validationStatus: qc.validationStatus,
+          diagnosticMessage: redactSecrets(qc.diagnosticMessage)
+        });
+      }
+    } else {
+      resolvedResults.set(id, {
+        questionId: id,
+        proposedAnswer: '' as const,
+        validationError: out.legacyError || 'Missing or duplicate answer for this question.'
+      });
+    }
+  }
+
+  let totalUsage = { ...generated.usage };
+  // At most one compact targeted internal correction retry for questions that failed QC.
+  if (aiFirst && qcFailures.size > 0 && (await checkAppQuota(parsed.applicationIdentity, maxPerApp))) {
+    try {
+      const retryEntries = [...qcFailures.values()];
+      const retryInput = compactBatchInput(
+        retryEntries.map((e) => e.req),
+        parsed.applicationIdentity,
+        parsed.applicationSession
+      );
+      const retryInstructions =
+        aiFirstInstructions +
+        ' INTERNAL CORRECTION PASS: Fix each failed question according to its correctionHint. Return valid JSON with exact questionId and grounded paste-ready answers only.';
+      const retryInputWithHints = {
+        ...retryInput,
+        questions: retryInput.questions.map((qEntry, idx) => ({
+          ...qEntry,
+          correctionHint: retryEntries[idx].retryHint
+        }))
+      };
+      const retried = await generateAi(
+        {
+          instructions: retryInstructions,
+          input: retryInputWithHints,
+          schema: aiFirstBatchSchema,
+          schemaName: 'applyzen_batch_retry',
+          maxOutputTokens: Math.min(8000, Math.max(1200, retryEntries.length * 600))
+        },
+        parsed.applicationIdentity
+      );
+      await recordAppQuotaUse(parsed.applicationIdentity);
+      totalUsage = {
+        inputTokens: totalUsage.inputTokens + retried.usage.inputTokens,
+        outputTokens: totalUsage.outputTokens + retried.usage.outputTokens,
+        latencyMs: totalUsage.latencyMs + retried.usage.latencyMs
+      };
+      const retryObj =
+        retried.value && typeof retried.value === 'object' && !Array.isArray(retried.value)
+          ? (retried.value as Record<string, unknown>)
+          : undefined;
+      const retryValues = retryObj && Array.isArray(retryObj.results) ? retryObj.results : [];
+      const retryById = new Map<string, unknown>();
+      for (const rv of retryValues) {
+        const rid = rv && typeof rv === 'object' && 'questionId' in rv ? (rv as { questionId?: unknown }).questionId : undefined;
+        if (typeof rid === 'string') retryById.set(rid, retryById.has(rid) ? undefined : rv);
+      }
+      for (const entry of retryEntries) {
+        const rid = entry.req.question.id;
+        const retriedRaw = retryById.get(rid);
+        if (!retriedRaw) continue;
+        const recheck = evalItem(entry.req, retriedRaw);
+        if (recheck.ok) {
+          resolvedResults.set(rid, {
+            ...(recheck.value as Record<string, unknown>),
+            qcRepaired: true,
+            qcNotes: [
+              ...((recheck.value as { qcNotes?: string[] }).qcNotes || []),
+              'Corrected automatically via internal quality retry.'
+            ].slice(0, 8)
+          });
+          qcFailures.delete(rid);
+        }
+      }
+    } catch {
+      // Never fail the valid answers in the batch if the internal repair retry fails.
+    }
+  }
+
+  // Any item still unresolved after internal repair + retry becomes a calm user-input item;
+  // technical QC reasons remain strictly in diagnosticMessage for Developer diagnostics.
+  for (const [id, fail] of qcFailures) {
+    resolvedResults.set(id, {
+      questionId: id,
+      interpretation: {
+        intent: fail.req.question.text.slice(0, 200),
+        requiredInformation: [],
+        jobDependent: false,
+        expectedFormat: fail.req.question.options.length ? 'option' : 'paragraph',
+        constraints: []
+      },
+      proposedAnswer: '',
+      answerType: 'unresolved',
+      supportingEvidenceIds: [],
+      provenance: 'unresolved',
+      confidence: 'low',
+      unresolvedReason: 'Please enter your answer directly.',
+      unsupportedClaims: [],
+      uncertainClaims: [],
+      clarificationRequired: true,
+      validationStatus: fail.validationStatus,
+      diagnosticMessage: redactSecrets(fail.diagnosticMessage).slice(0, 400)
+    });
+  }
+
+  const results = requests.map((req) => resolvedResults.get(req.question.id)!);
   return {
     result: { results },
     ...(Object.keys(supplementalEvidence).length ? { supplementalEvidence } : {}),
     ...(resumeIntelligenceSaved ? { resumeIntelligenceSaved: true } : {}),
     ...(resumeIntelligenceWarning ? { resumeIntelligenceWarning } : {}),
-    usage: generated.usage,
+    usage: totalUsage,
     provider: generated.provider,
     model: generated.model,
     revision: generated.revision

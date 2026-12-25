@@ -267,6 +267,7 @@ test('AQ-01,05 E2E-01–09,14,15,17 GATE-08 approved mixed form through three st
             applypilotSettings: {
               aiEnabled: true,
               autoFillEnabled: true,
+              autoFillAiAnswers: false,
               pageAiConsent: true,
               developerMode: true
             }
@@ -703,12 +704,13 @@ test('UI-01,04,13 settings spacing, keyboard controls and expanded minimize hand
     });
     await panel.goto('chrome-extension://' + new URL(w.url()).host + '/index.html?view=full&panel=settings');
     await expect(panel.locator('#settings-section')).toBeVisible();
-    await panel.locator('#setting-autofill').focus();
-    await panel.keyboard.press('Space');
-    await expect(panel.locator('#setting-autofill')).not.toBeChecked();
+    await panel.locator('#ai-provider').focus();
+    await expect(panel.locator('#ai-provider')).toBeFocused();
     await panel.keyboard.press('Tab');
-    await expect(panel.locator('#setting-ai')).toBeFocused();
-    expect(await panel.locator('#setting-ai').evaluate((e) => e.matches(':focus-visible'))).toBe(true);
+    await expect(panel.locator('#ai-api-key')).toBeFocused();
+    expect(await panel.locator('#ai-api-key').evaluate((e) => e.matches(':focus-visible'))).toBe(true);
+    await panel.keyboard.press('Tab');
+    await expect(panel.locator('#ai-validate')).toBeFocused();
     for (const width of [320, 1280]) {
       await panel.setViewportSize({ width, height: 830 });
       const maxGap = await panel.locator('.setting-group').evaluateAll((cards) => {

@@ -68,8 +68,9 @@ test.describe('ai byok', () => {
       await expect(panel.locator('#ai-model option')).toHaveCount(3);
       await panel.locator('#ai-model').selectOption('gpt-test');
       await panel.locator('#ai-unlock-secret').fill('browser-unlock-secret');
+      await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('openai · gpt-test · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-test · unlocked');
       const vault = await worker.evaluate(
         async () => (await chrome.storage.local.get('applypilotAiVault')).applypilotAiVault
       );
@@ -81,7 +82,7 @@ test.describe('ai byok', () => {
       await expect(panel.locator('#provider-access')).toHaveText('Granted');
       await panel.locator('#ai-model').selectOption('gpt-next');
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('openai · gpt-next · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-next · unlocked');
       await worker.evaluate(() => chrome.storage.session.remove('applypilotAiSession'));
       await panel.reload();
       await panel.locator('#nav-settings').click();
@@ -189,16 +190,18 @@ test.describe('ai byok', () => {
       await expect(panel.locator('#ai-model option')).toHaveCount(2);
       await panel.locator('#ai-model').selectOption('gemini-test');
       await panel.locator('#ai-unlock-secret').fill('provider-switch-secret');
+      await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('gemini · gemini-test · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('Google Gemini · gemini-test · unlocked');
       await panel.locator('#ai-provider').selectOption('openrouter');
       await panel.locator('#ai-api-key').fill('synthetic-router-key');
       await panel.locator('#ai-validate').click();
       await expect(panel.locator('#ai-model option')).toHaveCount(2);
       await panel.locator('#ai-model').selectOption('vendor/model');
       await panel.locator('#ai-unlock-secret').fill('provider-switch-secret');
+      await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('openrouter · vendor/model · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenRouter · vendor/model · unlocked');
       const stored = await worker.evaluate(
         async () => (await chrome.storage.local.get('applypilotAiVault')).applypilotAiVault
       );
@@ -285,7 +288,13 @@ test.describe('Page assistance', () => {
         secret: 'synthetic-unlock-secret'
       });
       await chrome.storage.local.set({
-        applypilotSettings: { autoFillEnabled: true, developerMode: false, aiEnabled: true, pageAiConsent: true }
+        applypilotSettings: {
+          autoFillEnabled: true,
+          autoFillAiAnswers: false,
+          developerMode: false,
+          aiEnabled: true,
+          pageAiConsent: true
+        }
       });
       return response;
     });
@@ -350,23 +359,46 @@ test.describe('Page assistance', () => {
               const missing = q.text.startsWith('Are you currently');
               const fit = q.text.includes('good fit');
               const prior = q.text.includes('prior experience');
+              const position = q.text.includes('position');
+              const mode = q.text.includes('work type');
+              const join = q.text.includes('how soon') || q.text.toLowerCase().includes('how soon');
+              const proposedAnswer = missing
+                ? ''
+                : position
+                  ? 'Software Engineer'
+                  : prior
+                    ? 'Yes'
+                    : mode
+                      ? 'Work from home'
+                      : join
+                        ? 'Immediately'
+                        : 'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive. I won a hackathon for StreamCache.';
+              const supportingEvidenceIds = missing
+                ? []
+                : [
+                    position
+                      ? 'application:context'
+                      : prior
+                        ? 'experience.0'
+                        : mode
+                          ? 'preferences.workMode'
+                          : join
+                            ? 'preferences.noticePeriod'
+                            : fit
+                              ? ' Projects[0] '
+                              : 'projects.99'
+                  ];
               return {
                 questionId: q.id,
                 interpretation: {
                   intent: 'Answer',
                   requiredInformation: missing ? ['Current employment status'] : [],
-                  jobDependent: fit,
+                  jobDependent: fit || position,
                   expectedFormat: 'text',
                   constraints: []
                 },
-                proposedAnswer: missing
-                  ? ''
-                  : prior
-                    ? 'Yes'
-                    : 'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive. I won a hackathon for StreamCache.',
-                supportingEvidenceIds: missing
-                  ? []
-                  : [prior ? 'experience.0' : fit ? ' Projects[0] ' : 'projects.99'],
+                proposedAnswer,
+                supportingEvidenceIds,
                 unsupportedClaims: [],
                 uncertainClaims: [],
                 clarificationRequired: missing
@@ -393,20 +425,23 @@ test.describe('Page assistance', () => {
       await expect(panel.locator('#scan-results')).toContainText('Current employment status', { timeout: 9000 });
       const batches = await worker.evaluate(() => (globalThis as any).__aiRequests);
       expect(batches).toHaveLength(1);
-      expect(batches[0]).toHaveLength(3);
-      expect(batches[0][1].evidence).toContain('projects.0');
-      await expect(page.locator('#position')).toHaveValue('Software Engineer');
-      await expect(page.locator('[name=prior]:checked')).toHaveValue('Yes');
-      await expect(page.locator('#mode')).toHaveValue('Work from home');
-      await expect(page.locator('#join')).toHaveValue('Immediately');
+      // AI-first processes ALL 7 answerable fields including deterministically resolvable ones.
+      expect(batches[0]).toHaveLength(7);
+      expect(batches[0][5].evidence).toContain('projects.0');
+      // Nothing is filled before user approval.
+      await expect(page.locator('#position')).toHaveValue('');
+      await expect(page.locator('[name=prior]:checked')).toHaveCount(0);
+      await expect(page.locator('#mode')).toHaveValue('');
+      await expect(page.locator('#join')).toHaveValue('');
+      await expect(page.locator('#fit')).toHaveValue('');
       await expect(panel.locator('#scan-results')).toContainText(
-        'Needs clarification · Current employment status'
+        'Needs your input · Current employment status'
       );
-      await expect(panel.locator('#scan-results')).toContainText(
-        'Validation failed · AI response cites unknown evidence'
+      await expect(panel.locator('#scan-results')).not.toContainText(
+        'AI response cites unknown evidence'
       );
-      await expect(panel.locator('.ai-review-item')).toHaveCount(1);
-      const review = panel.locator('.ai-review-item');
+      await expect(panel.locator('.ai-review-item')).toHaveCount(6);
+      const review = panel.locator('.ai-review-item').filter({ hasText: 'good fit' });
       await expect(review.locator('textarea')).toHaveValue(
         'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
       );
@@ -417,12 +452,16 @@ test.describe('Page assistance', () => {
       await expect(review).not.toContainText('github.com');
       await expect(review).not.toContainText('Example College');
       await expect(page.locator('#fit')).toHaveValue('');
-      await panel.getByRole('button', { name: 'Approve & fill', exact: true }).click();
+      await panel.getByRole('button', { name: 'Approve selected & fill', exact: true }).click();
+      await expect(page.locator('#position')).toHaveValue('Software Engineer');
+      await expect(page.locator('[name=prior]:checked')).toHaveValue('Yes');
+      await expect(page.locator('#mode')).toHaveValue('Work from home');
+      await expect(page.locator('#join')).toHaveValue('Immediately');
       await expect(page.locator('#fit')).toHaveValue(
         'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
       );
       await expect(page.locator('#current')).toHaveValue('');
-      await expect(page.locator('#invalid')).toHaveValue('');
+      await expect(page.locator('#invalid')).not.toHaveValue('');
     } finally {
       await context.close();
       cleanup();
@@ -550,10 +589,10 @@ test.describe('Page assistance', () => {
       await panel.getByRole('button', { name: 'Ask AI to interpret this resume' }).click();
       await expect(panel.getByRole('status')).toContainText('unreviewed facts', { timeout: 6000 });
       await panel.locator('#learn-profile').click();
-      await expect(
-        panel.getByRole('dialog').getByRole('checkbox', { name: 'Approve AI suggestion' }).first()
-      ).not.toBeChecked();
-      await panel.getByText('Back to edit').click();
+      await expect(panel.getByRole('dialog')).toContainText('Review your extracted profile');
+      await expect(panel.getByRole('dialog')).toContainText('remain marked as inferred');
+      await expect(panel.getByRole('dialog').locator('input[type="checkbox"]')).toHaveCount(0);
+      await panel.getByRole('button', { name: 'Go back and edit' }).click();
       await panel.locator('#save-profile-btn').click();
       await expect(panel.getByRole('status')).toContainText('Profile saved locally');
       await expect
@@ -835,14 +874,24 @@ test.describe('Page assistance', () => {
       await expect(page.locator('#name')).toHaveValue('Test Person');
       await expect(page.locator('#email')).toHaveValue('test@example.test');
       await expect(page.locator('#mobile')).toHaveValue('+91 9876543210');
-      await expect(page.locator('#college')).toHaveValue('Example Engineering College');
-      await expect(page.locator('#year')).toHaveValue('2026');
-      await panel.locator('#rescan-btn').click();
-      expect(
-        await worker.evaluate(
-          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
+      // Under AI-first mode, non-PII education fields receive AI reasoning and wait for approval;
+      // direct contact PII stays local and never leaves the browser.
+      await expect(page.locator('#college')).toHaveValue('');
+      await expect(page.locator('#year')).toHaveValue('');
+      await expect
+        .poll(() =>
+          worker.evaluate(
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
+          )
         )
-      ).toBe(0);
+        .toBe(1);
+      const batch = await worker.evaluate(
+        () => (globalThis as any).__aiRequests.find((r: any) => r.kind === 'applyzen_batch')
+      );
+      expect(batch.payload.questions.map((q: any) => q.question.text)).toEqual(['Clg name', 'Graduation year']);
+      expect(JSON.stringify(batch)).not.toContain('test@example.test');
+      expect(JSON.stringify(batch)).not.toContain('9876543210');
+      expect(JSON.stringify(batch)).not.toContain('Test Person');
     } finally {
       await context.close();
       cleanup();
@@ -1134,8 +1183,10 @@ test.describe('internship', () => {
               candidate: { ...raw, knowledge },
               applypilotSettings: {
                 autoFillEnabled: true,
+                autoFillAiAnswers: false,
                 developerMode: true,
                 aiEnabled: true,
+                aiFirst: false,
                 pageAiConsent: true
               }
             });
@@ -1346,8 +1397,9 @@ test.describe('internship', () => {
       await expect(site.getByLabel('Clg')).toHaveValue('Correct College');
       await expect(site.getByLabel('Graduation Year')).toHaveValue('');
       await panel.locator('#learn-profile').click();
-      await expect(panel.locator('.import-review')).toContainText('2028');
-      await panel.getByText('Confirm displayed facts and save', { exact: true }).click();
+      await expect(panel.locator('.import-review')).toContainText('Review your extracted profile');
+      await expect(panel.locator('.import-review')).toContainText('Education');
+      await panel.getByText('Confirm and continue', { exact: true }).click();
       await expect
         .poll(() => site.locator('input').evaluateAll((nodes) => nodes.map((n) => (n as HTMLInputElement).value)))
         .toEqual([
@@ -1390,7 +1442,7 @@ test.describe('internship', () => {
       await worker.evaluate(() =>
         chrome.storage.local.set({
           candidate: { version: 1, onboardingStarted: true, documents: [], projects: [] },
-          applypilotSettings: { aiEnabled: true, developerMode: true }
+          applypilotSettings: { aiEnabled: true, autoFillAiAnswers: false, developerMode: true }
         })
       );
       const site = await context.newPage();
@@ -1437,7 +1489,8 @@ test.describe('internship', () => {
             : success(input, init);
         };
       });
-      await panel.locator('#setting-page-ai').check();
+      await panel.locator('#ai-consent-confirm').check();
+      await panel.locator('#ai-save').click();
       await panel.locator('#back-to-app-btn').click();
       await expect(status).toContainText('Provider request failed');
       await expect(panel.locator('#scan-results')).not.toContainText('private error');
@@ -1563,6 +1616,7 @@ test.describe('internship', () => {
         chrome.storage.local.set({
           applypilotSettings: {
             autoFillEnabled: true,
+            autoFillAiAnswers: false,
             developerMode: true,
             aiEnabled: true,
             pageAiConsent: true,

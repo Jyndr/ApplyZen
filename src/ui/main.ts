@@ -328,11 +328,12 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
   if (saving) throw Error('Wait for saving to finish.');
   saving = true;
   try {
+    const wasOnboarded = state.onboardingStarted;
     const knowledge = knowledgeSchema.parse(readProfile());
     for (const path of confirmed) {
       const evidence = knowledge.provenance[path];
+      // General confirmation never silently promotes AI-inferred claims to individually verified facts.
       if (evidence?.origin === 'resume-extracted') evidence.origin = 'user-reviewed';
-      else if (evidence?.origin === 'ai-generated') evidence.origin = 'ai-generated-and-user-approved';
     }
     const next = {
       ...state,
@@ -368,7 +369,20 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
     }
     $('review').replaceChildren();
     render();
-    if (advance) show(confirmed.length && scanner.isActive() ? 'detect' : 'profile');
+    if (advance) {
+      if (confirmed.length && scanner.isActive()) {
+        show('detect');
+      } else {
+        show('profile');
+      }
+    }
+    if (!wasOnboarded) {
+      const aiCfg = await aiStatus().catch(() => undefined);
+      if (!aiCfg?.configured) {
+        status('Profile saved locally. Next: add your API key in AI Intelligence to enable AI autofill.');
+        return;
+      }
+    }
     status('Profile saved locally. You can edit it at any time.');
   } finally {
     saving = false;

@@ -1,4 +1,6 @@
 import { hasAccess, requestAccess } from '../features/permissions/browser-access';
+import { approvedAnswers } from '../storage/answer-repository';
+import { load as loadCandidate } from '../storage/candidate-repository';
 import {
   DEFAULT_MAX_AI_REQUESTS_PER_APP,
   loadSettings,
@@ -7,33 +9,90 @@ import {
 } from '../storage/settings-repository';
 
 import { aiChangeModel, aiModels, aiRemove, aiSave, aiStatus, aiUnlock, providerOrigin } from '../ai/client';
-import type { AiModel, ProviderId } from '../ai/types';
+import { redactSecrets } from '../ai/security';
+import { providerDisplayName, type AiModel, type ProviderId } from '../ai/types';
 
 import { $ } from './elements';
 export async function initSettings(refreshAccess: () => Promise<void>) {
-  const saved = await loadSettings();
-  const autoBox = $<HTMLInputElement>('setting-autofill');
+  let saved = await loadSettings();
   const devBox = $<HTMLInputElement>('setting-devmode');
-  const aiBox = $<HTMLInputElement>('setting-ai');
   const maxRequests = $<HTMLInputElement>('setting-ai-max-requests');
-  autoBox.checked = saved?.autoFillEnabled ?? true;
+  const consentBox = $<HTMLInputElement>('ai-consent-confirm');
+  const consentWrap = $('ai-consent-wrap');
+  const consentLabel = $('ai-consent-label');
+  const consentStatus = $('ai-consent-status');
+  const maskedRow = $('ai-masked-row');
+  const maskedKey = $('ai-masked-key');
+  const replaceKeyBtn = $<HTMLButtonElement>('ai-replace-key-btn');
+  const keyField = $('ai-key-field');
+  const knowledgeStatus = $('knowledge-index-status');
+
   devBox.checked = saved?.developerMode ?? false;
-  aiBox.checked = saved?.aiEnabled ?? false;
-  const consent = $<HTMLInputElement>('setting-page-ai');
-  consent.checked = saved?.pageAiConsent === true;
-  consent.disabled = !aiBox.checked;
   maxRequests.value = String(saved?.maxAiRequestsPerApplication ?? DEFAULT_MAX_AI_REQUESTS_PER_APP);
-  const persist = async () => {
+  let replacingKey = false;
+
+  const persist = async (overrides: Partial<typeof saved> = {}) => {
     const normalizedMax = normalizeMaxAiRequests(maxRequests.value);
     maxRequests.value = String(normalizedMax);
-    await saveSettings({
+    const next = {
       ...saved,
-      autoFillEnabled: autoBox.checked,
+      autoFillEnabled: overrides.autoFillEnabled ?? saved.autoFillEnabled ?? true,
+      autoFillAiAnswers: overrides.autoFillAiAnswers ?? saved.autoFillAiAnswers ?? true,
       developerMode: devBox.checked,
-      aiEnabled: aiBox.checked,
-      pageAiConsent: consent.checked,
+      aiEnabled: overrides.aiEnabled ?? saved.aiEnabled,
+      aiFirst: true,
+      pageAiConsent: overrides.pageAiConsent ?? saved.pageAiConsent === true,
+      aiConsentProvider:
+        'aiConsentProvider' in overrides ? overrides.aiConsentProvider : saved.aiConsentProvider,
+      aiConsentGrantedAt:
+        'aiConsentGrantedAt' in overrides ? overrides.aiConsentGrantedAt : saved.aiConsentGrantedAt,
       maxAiRequestsPerApplication: normalizedMax
-    });
+    };
+    saved = next;
+    await saveSettings(next);
+  };
+
+  const updateDisclosure = (activeProvider?: ProviderId) => {
+    const el = $('ai-provider-disclosure');
+    if (!el) return;
+    const label = providerDisplayName(activeProvider);
+    el.textContent = activeProvider
+      ? `BYOK only — no built-in free AI service. Detected questions, options, job context, and only relevant retrieved candidate evidence are sent directly from the extension worker to ${label}. Your API key is never exposed to webpages or diagnostics.`
+      : 'AI features require your own API key (BYOK only — no built-in free AI service). Detected application questions, options, job context, and only relevant retrieved candidate evidence are sent directly to your selected provider. Your API key is never exposed to webpages or diagnostics.';
+    if (consentLabel) {
+      consentLabel.textContent = activeProvider
+        ? `I agree to send detected questions, options, job context, and relevant candidate evidence to ${label}.`
+        : 'I agree to send detected questions, options, job context, and relevant candidate evidence to the selected provider.';
+    }
+  };
+
+  const updateKnowledgeStatus = async () => {
+    if (!knowledgeStatus) return;
+    try {
+      const [candidate, remembered] = await Promise.all([loadCandidate(), approvedAnswers()]);
+      const k = candidate.knowledge;
+      const resumeCount = candidate.documents.length;
+      const eduCount = k?.education.length || 0;
+      const expCount = k?.experience.length || 0;
+      const projCount = (k?.projects.length || 0) + candidate.projects.length;
+      const skillCount = k?.skills.length || 0;
+      const learnedCount = Object.values(remembered).filter((a) => a.memory && a.value.trim()).length;
+      const total = eduCount + expCount + projCount + skillCount + learnedCount + resumeCount;
+      if (!total) {
+        knowledgeStatus.textContent = 'No candidate knowledge indexed yet. Upload a resume or complete your profile to get started.';
+      } else {
+        const parts: string[] = [];
+        if (resumeCount) parts.push(`${resumeCount} resume${resumeCount === 1 ? '' : 's'}`);
+        if (expCount) parts.push(`${expCount} experience`);
+        if (projCount) parts.push(`${projCount} project${projCount === 1 ? '' : 's'}`);
+        if (eduCount) parts.push(`${eduCount} education`);
+        if (skillCount) parts.push(`${skillCount} skill${skillCount === 1 ? '' : 's'}`);
+        if (learnedCount) parts.push(`${learnedCount} learned answer${learnedCount === 1 ? '' : 's'}`);
+        knowledgeStatus.textContent = `Indexed locally & ready: ${parts.join(' · ')}.`;
+      }
+    } catch {
+      knowledgeStatus.textContent = 'Local knowledge status unavailable.';
+    }
   };
 
   async function updateDeveloperMode() {
@@ -47,23 +106,19 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     $('request-count').textContent = count + ' recorded AI requests';
   }
   await updateDeveloperMode();
+  await updateKnowledgeStatus();
+
   function savePreferences() {
     void persist().catch(() => {
       $('status').textContent = 'Could not save settings. Reopen the panel and retry.';
     });
   }
-  autoBox.onchange = savePreferences;
   maxRequests.onchange = savePreferences;
   devBox.onchange = () => {
     void updateDeveloperMode();
     savePreferences();
   };
-  consent.onchange = savePreferences;
-  aiBox.onchange = () => {
-    consent.disabled = !aiBox.checked;
-    if (!aiBox.checked) consent.checked = false;
-    savePreferences();
-  };
+
   const mode = $<HTMLSelectElement>('ai-storage');
   const provider = $<HTMLSelectElement>('ai-provider'),
     key = $<HTMLInputElement>('ai-api-key'),
@@ -72,8 +127,36 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     connection = $('ai-connection-status');
   let savedProvider: ProviderId | undefined;
   let locked = false;
+
+  const updateConsentUi = (choice?: ProviderId) => {
+    const providerMatchesConsent =
+      saved.pageAiConsent === true &&
+      (!saved.aiConsentProvider || !choice || saved.aiConsentProvider === choice) &&
+      savedProvider === choice &&
+      !key.value.trim();
+    if (providerMatchesConsent && choice) {
+      consentWrap.hidden = true;
+      consentBox.checked = true;
+      consentStatus.hidden = false;
+      consentStatus.textContent = `Data sharing approved for ${providerDisplayName(choice)}. Removing the key or changing providers resets consent.`;
+    } else {
+      consentWrap.hidden = false;
+      consentStatus.hidden = true;
+      if (saved.pageAiConsent === true && choice && saved.aiConsentProvider === choice) {
+        consentBox.checked = true;
+      }
+    }
+  };
+
   const updateMode = () => {
     const encrypted = mode.value === 'encrypted';
+    const hasConfiguredSame = !!savedProvider && provider.value === savedProvider;
+    const showMasked = hasConfiguredSame && !replacingKey && !key.value;
+    maskedRow.hidden = !showMasked;
+    keyField.hidden = showMasked;
+    if (showMasked) {
+      maskedKey.textContent = `API key saved for ${providerDisplayName(savedProvider)} (••••••••••••)`;
+    }
     const unlock = encrypted && locked && provider.value === savedProvider && !key.value;
     $('secret-field').hidden = !encrypted || (!unlock && !key.value && !!savedProvider);
     $('ai-unlock').hidden = !unlock;
@@ -82,10 +165,24 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     $('storage-hint').textContent = encrypted
       ? 'A local encrypted copy stays on this device. Unlock it once per browser session.'
       : 'The key clears when the browser closes or the extension reloads. Any encrypted copy stays saved.';
+    const activeChoice = ['gemini', 'openai', 'openrouter'].includes(provider.value)
+      ? (provider.value as ProviderId)
+      : undefined;
+    updateConsentUi(activeChoice);
+  };
+
+  replaceKeyBtn.onclick = () => {
+    replacingKey = true;
+    updateMode();
+    key.focus();
   };
   mode.onchange = updateMode;
   key.oninput = updateMode;
-  $('nav-settings').addEventListener('click', updateMode);
+  $('nav-settings').addEventListener('click', () => {
+    void updateKnowledgeStatus();
+    updateMode();
+  });
+
   let models: AiModel[] = [];
   const setModels = (items: AiModel[], selected = '') => {
     models = items;
@@ -102,23 +199,31 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     }
     model.value = items.some((m) => m.id === selected) ? selected : '';
   };
+
   const refreshStatus = async () => {
+    saved = await loadSettings();
     const current = await aiStatus();
     mode.value = current.hasVault && !current.sessionOnly ? 'encrypted' : 'session';
     savedProvider = current.provider;
     locked = !current.unlocked && !!current.hasVault;
+    if (current.configured && !key.value) replacingKey = false;
     connection.dataset.state = current.unlocked ? 'ready' : current.configured ? 'locked' : 'idle';
     $('ai-remove').hidden = !current.configured;
     if (current.configured) {
       if (!models.some((m) => m.id === current.model) && current.model)
         setModels([{ id: current.model, name: current.model }], current.model);
       provider.value = current.provider || '';
-      connection.textContent = `Saved: ${current.provider} · ${current.model} · ${current.unlocked ? 'unlocked' : 'locked'}. ${current.sessionOnly ? 'Session only.' : current.unlocked ? 'Encrypted key available this session.' : 'Enter your unlock secret to use AI.'}`;
-    } else connection.textContent = 'No provider configured. Deterministic assistance remains available.';
+      updateDisclosure(current.provider);
+      connection.textContent = `Saved: ${providerDisplayName(current.provider)} · ${current.model} · ${current.unlocked ? 'unlocked & ready' : 'locked'}. ${current.sessionOnly ? 'Session only.' : current.unlocked ? 'Encrypted key available this session.' : 'Enter your unlock secret to use AI.'}`;
+    } else {
+      updateDisclosure(undefined);
+      connection.textContent = 'No provider configured. Enter your own API key to enable ApplyZen AI Intelligence (BYOK only).';
+    }
     updateMode();
     void refreshAccess();
     return current;
   };
+
   const selectedProvider = () => {
     if (!['gemini', 'openai', 'openrouter'].includes(provider.value)) throw Error('Select a provider first.');
     return provider.value as ProviderId;
@@ -131,7 +236,7 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     const feedback = $('security-status');
     const buttons = ['ai-validate', 'ai-save', 'ai-remove', 'ai-unlock'].map((k) => $<HTMLButtonElement>(k));
     for (const b of buttons) b.disabled = true;
-    for (const field of [key, provider, mode, secret, model]) field.disabled = true;
+    for (const field of [key, provider, mode, secret, model, consentBox]) field.disabled = true;
     connection.dataset.state = 'busy';
     connection.textContent = progress;
     feedback.hidden = id === 'ai-validate';
@@ -141,15 +246,18 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
       feedback.hidden = true;
     } catch (error) {
       connection.dataset.state = 'error';
-      connection.textContent = error instanceof Error ? error.message : 'Unable to update this connection.';
-      feedback.textContent = connection.textContent;
+      const rawMsg = error instanceof Error ? error.message : 'Unable to update this connection.';
+      const safeMsg = redactSecrets(rawMsg, [key.value.trim(), secret.value].filter(Boolean));
+      connection.textContent = safeMsg;
+      feedback.textContent = safeMsg;
     } finally {
       busy = false;
       for (const b of buttons) b.disabled = false;
-      for (const field of [key, provider, mode, secret, model]) field.disabled = false;
+      for (const field of [key, provider, mode, secret, model, consentBox]) field.disabled = false;
       await refreshAccess();
     }
   }
+
   $('ai-validate').onclick = () =>
     perform('ai-validate', 'Checking provider connection…', async () => {
       const choice = selectedProvider();
@@ -160,32 +268,59 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
       setModels(found);
       connection.dataset.state = found.length ? 'ready' : 'idle';
       connection.textContent = found.length
-        ? 'Connection accepted. Choose a model below.'
+        ? 'Connection accepted. Choose a model and save below.'
         : 'Connection accepted, but no compatible models were listed.';
     });
+
   $('ai-save').onclick = () =>
     perform('ai-save', 'Saving configuration…', async () => {
       const selected = model.value,
         choice = selectedProvider();
       if (!selected || !models.some((m) => m.id === selected)) throw Error('Choose a listed model first.');
+      if (!consentWrap.hidden && !consentBox.checked) {
+        throw Error(`Confirm data sharing with ${providerDisplayName(choice)} before saving.`);
+      }
       if (!(await hasAccess(providerOrigin(choice))))
         throw Error('Test the connection again to allow provider access.');
+      const consentGranted = consentBox.checked || saved.pageAiConsent === true;
       if (key.value.trim()) {
         if (mode.value === 'encrypted' && secret.value.length < 12)
           throw Error('Choose an unlock secret of at least 12 characters.');
         await aiSave(choice, selected, key.value.trim(), secret.value, mode.value === 'session');
         key.value = '';
         secret.value = '';
+        replacingKey = false;
+        await persist({
+          aiEnabled: true,
+          aiFirst: true,
+          autoFillEnabled: saved.autoFillEnabled ?? true,
+          autoFillAiAnswers: saved.autoFillAiAnswers ?? true,
+          pageAiConsent: consentGranted,
+          aiConsentProvider: consentGranted ? choice : undefined,
+          aiConsentGrantedAt: consentGranted ? new Date().toISOString() : undefined
+        });
       } else {
         const current = await aiStatus();
         if (!current.configured || !current.unlocked || current.provider !== choice)
           throw Error('Enter a key or unlock the saved key to change models.');
         if (!!current.sessionOnly !== (mode.value === 'session'))
           throw Error('Enter a key to change how it is stored.');
-        await aiChangeModel(selected);
+        if (current.model !== selected) {
+          await aiChangeModel(selected);
+        }
+        await persist({
+          aiEnabled: true,
+          aiFirst: true,
+          autoFillEnabled: saved.autoFillEnabled ?? true,
+          autoFillAiAnswers: saved.autoFillAiAnswers ?? true,
+          pageAiConsent: consentGranted,
+          aiConsentProvider: consentGranted ? choice : undefined,
+          aiConsentGrantedAt: consentGranted ? new Date().toISOString() : undefined
+        });
       }
       await refreshStatus();
     });
+
   $('ai-unlock').onclick = () =>
     perform('ai-unlock', 'Unlocking…', async () => {
       await aiUnlock(secret.value);
@@ -196,6 +331,7 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
         setModels(found, current.model);
       }
     });
+
   $('ai-remove').onclick = () => {
     if (!confirm('Remove the session key and any encrypted API key from this browser?')) return;
     void perform('ai-remove', 'Removing credentials…', async () => {
@@ -203,26 +339,40 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
       key.value = '';
       secret.value = '';
       provider.value = '';
+      replacingKey = false;
+      consentBox.checked = false;
       setModels([]);
-      aiBox.checked = false;
-      consent.checked = false;
-      consent.disabled = true;
-      await persist();
+      await persist({
+        aiEnabled: false,
+        pageAiConsent: false,
+        aiConsentProvider: undefined,
+        aiConsentGrantedAt: undefined
+      });
       await refreshStatus();
     });
   };
+
   provider.onchange = () => {
     key.value = '';
     secret.value = '';
+    replacingKey = provider.value !== savedProvider;
+    consentBox.checked = false;
     setModels([]);
     updateMode();
+    updateDisclosure(
+      ['gemini', 'openai', 'openrouter'].includes(provider.value)
+        ? (provider.value as ProviderId)
+        : undefined
+    );
     connection.dataset.state = 'idle';
-    connection.textContent = 'Enter the key for the selected provider, then test the connection.';
+    connection.textContent = 'Enter your API key for the selected provider, then test the connection.';
   };
+
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.applypilotAiSession && !busy && !key.value && !secret.value)
       void refreshStatus();
     if (area === 'local' && changes.applypilotAiMetrics) void updateDeveloperMode();
+    if (area === 'local' && (changes.candidate || changes.approvedAnswers)) void updateKnowledgeStatus();
   });
   await refreshStatus();
 }
