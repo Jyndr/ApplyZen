@@ -35,6 +35,8 @@ import './styles/settings.css';
 import './styles/workspace.css';
 import { ICON_COLLAPSE, ICON_MINIMIZE, ICON_RESTORE, workspaceMarkup } from './workspace-markup';
 
+if (import.meta.env.MODE === 'diagnostics') void import('./styles/diagnostics.css');
+
 const urlParams = new URLSearchParams(location.search);
 const isExpandedView = urlParams.get('view') === 'full';
 const paramTabIdRaw = urlParams.get('tabId');
@@ -205,14 +207,6 @@ function render(draft = state.knowledge || blankKnowledge()) {
     summary.textContent = doc.name;
     const body = document.createElement('div');
     body.className = 'doc-item-body';
-    const pre = document.createElement('pre');
-    pre.className = 'extraction-debug';
-    pre.textContent =
-      (doc.text || '') +
-      '\n\nLinks:\n' +
-      (doc.links || []).join('\n') +
-      '\n\nWarnings:\n' +
-      (doc.warnings || []).join('\n');
     const row = document.createElement('div');
     row.className = 'actions-row actions-row-start';
     const original = document.createElement('button');
@@ -258,7 +252,18 @@ function render(draft = state.knowledge || blankKnowledge()) {
       }
     };
     row.append(original, del);
-    body.append(row, pre);
+    body.append(row);
+    if (import.meta.env.MODE === 'diagnostics') {
+      const pre = document.createElement('pre');
+      pre.className = 'extraction-debug';
+      pre.textContent =
+        (doc.text || '') +
+        '\n\nLinks:\n' +
+        (doc.links || []).join('\n') +
+        '\n\nWarnings:\n' +
+        (doc.warnings || []).join('\n');
+      body.append(pre);
+    }
     details.append(summary, body);
     $('documents').append(details);
   }
@@ -470,26 +475,29 @@ async function importFile(file: File) {
     pendingResumeResult = undefined;
     render(merged.knowledge);
     $('review').replaceChildren();
-    const warnings = document.createElement('p');
-    warnings.className = 'review-warning';
-    warnings.textContent = [
-      ...source.warnings,
-      ...parsed.warnings,
-      'Conflicting saved values preserved: ' + (merged.conflicts.join(', ') || 'none')
-    ].join(' ');
-    const debug = document.createElement('details');
-    const summary = document.createElement('summary');
-    summary.textContent = 'Extracted text and source details';
-    const original = document.createElement('pre');
-    original.textContent =
-      (source.originalText || source.text) + '\n\nEmbedded links:\n' + source.links.join('\n');
-    const area = document.createElement('textarea');
-    area.id = 'extracted';
-    area.setAttribute('aria-label', 'Normalized extracted text');
-    area.readOnly = true;
-    area.value = source.normalizedText || source.text;
-    debug.className = 'extraction-debug';
-    debug.append(summary, warnings, original, area);
+    const extractionWarnings = [...source.warnings, ...parsed.warnings];
+    if (extractionWarnings.length) {
+      const warnings = document.createElement('p');
+      warnings.className = 'review-warning';
+      warnings.textContent = extractionWarnings.join(' ');
+      $('review').append(warnings);
+    }
+    if (import.meta.env.MODE === 'diagnostics') {
+      const debug = document.createElement('details');
+      const summary = document.createElement('summary');
+      summary.textContent = 'Extracted text and source details';
+      const original = document.createElement('pre');
+      original.textContent =
+        (source.originalText || source.text) + '\n\nEmbedded links:\n' + source.links.join('\n');
+      const area = document.createElement('textarea');
+      area.id = 'extracted';
+      area.setAttribute('aria-label', 'Normalized extracted text');
+      area.readOnly = true;
+      area.value = source.normalizedText || source.text;
+      debug.className = 'extraction-debug';
+      debug.append(summary, original, area);
+      $('review').append(debug);
+    }
     if (merged.conflicts.length) {
       const conflict = document.createElement('p');
       conflict.className = 'review-warning';
@@ -502,7 +510,6 @@ async function importFile(file: File) {
       message.textContent = 'No readable text. Enter your details or import a searchable copy after OCR.';
       $('review').append(message);
     }
-    $('review').append(debug);
     const { aiEnabled } = await loadSettings();
     if (aiEnabled && needsAiResumeInterpretation(source, parsed.knowledge)) {
       const help = document.createElement('p');
@@ -518,27 +525,29 @@ async function importFile(file: File) {
         status('Interpreting resume with AI…');
         try {
           const { result, usage, cacheHit } = await requestResumeInterpretation(source);
-          const metricKey = `resume:${source.hash}`;
-          const all =
-            ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
-              string,
-              Record<string, number | string>
-            >) || {};
-          const metric = all[metricKey] || {};
-          const config = await aiStatus();
-          if (config.configured) {
-            metric.provider = config.provider || '';
-            metric.model = config.model || '';
+          if (import.meta.env.MODE === 'diagnostics') {
+            const metricKey = `resume:${source.hash}`;
+            const all =
+              ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
+                string,
+                Record<string, number | string>
+              >) || {};
+            const metric = all[metricKey] || {};
+            const config = await aiStatus();
+            if (config.configured) {
+              metric.provider = config.provider || '';
+              metric.model = config.model || '';
+            }
+            if (cacheHit) metric.cacheHits = (Number(metric.cacheHits) || 0) + 1;
+            else {
+              metric.calls = (Number(metric.calls) || 0) + 1;
+              metric.inputTokens = (Number(metric.inputTokens) || 0) + usage.inputTokens;
+              metric.outputTokens = (Number(metric.outputTokens) || 0) + usage.outputTokens;
+              metric.latencyMs = (Number(metric.latencyMs) || 0) + usage.latencyMs;
+            }
+            all[metricKey] = metric;
+            await chrome.storage.local.set({ applypilotAiMetrics: all });
           }
-          if (cacheHit) metric.cacheHits = (Number(metric.cacheHits) || 0) + 1;
-          else {
-            metric.calls = (Number(metric.calls) || 0) + 1;
-            metric.inputTokens = (Number(metric.inputTokens) || 0) + usage.inputTokens;
-            metric.outputTokens = (Number(metric.outputTokens) || 0) + usage.outputTokens;
-            metric.latencyMs = (Number(metric.latencyMs) || 0) + usage.latencyMs;
-          }
-          all[metricKey] = metric;
-          await chrome.storage.local.set({ applypilotAiMetrics: all });
           if (pending?.id !== source.id) {
             status('Resume context changed. AI suggestions were discarded.');
             return;

@@ -142,18 +142,23 @@ test.describe('extension', () => {
       if (!worker) worker = await context.waitForEvent('serviceworker');
       const page = await context.newPage();
       await page.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-      for (const [name, buffer, expected] of [
-        ['resume.pdf', Buffer.from(await pdf.save()), 'test@example.com'],
-        ['resume.docx', docx, 'Candidate education']
+      for (const [name, buffer, expected, link] of [
+        ['resume.pdf', Buffer.from(await pdf.save()), 'test@example.com', 'https://example.com/'],
+        ['resume.docx', docx, 'Candidate education', 'https://example.com/project']
       ] as const) {
         await page.locator('#upload-step').evaluate((el: HTMLElement) => el.click());
         await page
           .getByLabel('Import document')
           .setInputFiles({ name, mimeType: 'application/octet-stream', buffer });
-        await expect(page.locator('#extracted')).toHaveValue(new RegExp(expected));
-        await expect(page.locator('#review')).toContainText('https://example.com');
+        await expect(page.locator('#extracted')).toHaveCount(0);
         await page.locator('#save-profile-btn').click();
         await expect(page.getByRole('status')).toContainText('saved locally');
+        const saved = await worker.evaluate(async (filename) => {
+          const { candidate } = await chrome.storage.local.get('candidate');
+          return candidate.documents.find((document: { name: string }) => document.name === filename);
+        }, name);
+        expect(saved.normalizedText).toContain(expected);
+        expect(saved.links).toContain(link);
       }
       await page.locator('#upload-step').evaluate((el: HTMLElement) => el.click());
       await page

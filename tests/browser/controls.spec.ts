@@ -678,7 +678,7 @@ test.describe('Select2 and international contact fields', () => {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/job`;
 
-    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, diagnostics: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await worker.evaluate(async () => {

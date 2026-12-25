@@ -147,49 +147,6 @@
   color: var(--text-secondary);
 }
 
-.ux-diagnostics {
-  margin-top: 12px;
-  border: 1px solid var(--border);
-  border-radius: var(--radius);
-  background: var(--surface-subtle);
-  padding: 8px 12px;
-  font-size: 12px;
-}
-
-.ux-diagnostics > summary {
-  cursor: pointer;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
-.ux-diag-body {
-  margin-top: 8px;
-}
-
-.ux-diag-grid {
-  display: grid;
-  grid-template-columns: minmax(120px, 1fr) 1.4fr;
-  gap: 4px 10px;
-  margin: 0;
-}
-
-.ux-diag-grid dt {
-  color: var(--text-muted);
-  font-weight: 500;
-}
-
-.ux-diag-grid dd {
-  margin: 0;
-  color: var(--text);
-  word-break: break-word;
-}
-
-.ux-diag-sub {
-  margin: 8px 0 2px;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 /* AI-first provenance badges and inference notes */
 .ai-meta-row {
   display: flex;

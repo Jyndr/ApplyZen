@@ -173,7 +173,7 @@
   display: contents;
 }
 @media (max-width: 779px) {
-  .settings-body :is(.permissions, .developer, #advanced-memory-wrap) {
+  .settings-body :is(.permissions, .ai-limits, .developer, #advanced-memory-wrap) {
     order: 1;
   }
 }

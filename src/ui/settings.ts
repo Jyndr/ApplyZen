@@ -15,7 +15,6 @@ import { providerDisplayName, type AiModel, type ProviderId } from '../ai/types'
 import { $ } from './elements';
 export async function initSettings(refreshAccess: () => Promise<void>) {
   let saved = await loadSettings();
-  const devBox = $<HTMLInputElement>('setting-devmode');
   const maxRequests = $<HTMLInputElement>('setting-ai-max-requests');
   const consentBox = $<HTMLInputElement>('ai-consent-confirm');
   const consentWrap = $('ai-consent-wrap');
@@ -27,7 +26,6 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
   const keyField = $('ai-key-field');
   const knowledgeStatus = $('knowledge-index-status');
 
-  devBox.checked = saved?.developerMode ?? false;
   maxRequests.value = String(saved?.maxAiRequestsPerApplication ?? DEFAULT_MAX_AI_REQUESTS_PER_APP);
   let replacingKey = false;
 
@@ -38,7 +36,6 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
       ...saved,
       autoFillEnabled: overrides.autoFillEnabled ?? saved.autoFillEnabled ?? true,
       autoFillAiAnswers: overrides.autoFillAiAnswers ?? saved.autoFillAiAnswers ?? true,
-      developerMode: devBox.checked,
       aiEnabled: overrides.aiEnabled ?? saved.aiEnabled,
       aiFirst: true,
       pageAiConsent: overrides.pageAiConsent ?? saved.pageAiConsent === true,
@@ -95,17 +92,6 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     }
   };
 
-  async function updateDeveloperMode() {
-    document.body.classList.toggle('developer-mode', devBox.checked);
-    $('request-count').hidden = !devBox.checked;
-    if (!devBox.checked) return;
-    const metrics = (await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as
-      | Record<string, { calls?: number }>
-      | undefined;
-    const count = Object.values(metrics || {}).reduce((sum, item) => sum + (item.calls || 0), 0);
-    $('request-count').textContent = count + ' recorded AI requests';
-  }
-  await updateDeveloperMode();
   await updateKnowledgeStatus();
 
   function savePreferences() {
@@ -114,10 +100,30 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
     });
   }
   maxRequests.onchange = savePreferences;
-  devBox.onchange = () => {
-    void updateDeveloperMode();
-    savePreferences();
-  };
+  if (import.meta.env.MODE === 'diagnostics') {
+    const devBox = $<HTMLInputElement>('setting-devmode');
+    const requestCount = $('request-count');
+    const updateDeveloperMode = async () => {
+      document.body.classList.toggle('developer-mode', devBox.checked);
+      requestCount.hidden = !devBox.checked;
+      if (!devBox.checked) return;
+      const { applypilotAiMetrics } = await chrome.storage.local.get<{
+        applypilotAiMetrics?: Record<string, { calls?: number }>;
+      }>('applypilotAiMetrics');
+      const count = Object.values(applypilotAiMetrics || {}).reduce((sum, item) => sum + (item.calls || 0), 0);
+      requestCount.textContent = count + ' recorded AI requests';
+    };
+    devBox.checked = saved.developerMode;
+    devBox.onchange = () => {
+      saved = { ...saved, developerMode: devBox.checked };
+      void updateDeveloperMode();
+      savePreferences();
+    };
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === 'local' && changes.applypilotAiMetrics) void updateDeveloperMode();
+    });
+    await updateDeveloperMode();
+  }
 
   const mode = $<HTMLSelectElement>('ai-storage');
   const provider = $<HTMLSelectElement>('ai-provider'),
@@ -371,7 +377,6 @@ export async function initSettings(refreshAccess: () => Promise<void>) {
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area === 'session' && changes.applypilotAiSession && !busy && !key.value && !secret.value)
       void refreshStatus();
-    if (area === 'local' && changes.applypilotAiMetrics) void updateDeveloperMode();
     if (area === 'local' && (changes.candidate || changes.approvedAnswers)) void updateKnowledgeStatus();
   });
   await refreshStatus();

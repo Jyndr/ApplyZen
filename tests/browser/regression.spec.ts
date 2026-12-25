@@ -4,8 +4,8 @@ import { launchTestExtension } from './ext-helper';
 import { candidateA } from '../candidate-a';
 
 const root = 'http://127.0.0.1:18326/';
-async function fixture(html: string, run: (site: Page, worker: Worker) => Promise<void>) {
-  const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+async function fixture(html: string, run: (site: Page, worker: Worker) => Promise<void>, diagnostics = false) {
+  const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, diagnostics });
   try {
     const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
     const site = await context.newPage();
@@ -226,7 +226,8 @@ test('BR-13,14 UI-01,02,06,07,09,13 SEC-07 layout, keyboard and diagnostics', as
           }
         }
       }
-    }
+    },
+    true
   );
 });
 

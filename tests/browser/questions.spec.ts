@@ -142,13 +142,7 @@ test.describe('universal', () => {
     expect(manifest.host_permissions).toBeUndefined();
     expect(manifest.permissions).toContain('activeTab');
     expect(manifest.permissions).toContain('scripting');
-    expect(manifest.optional_host_permissions).toEqual([
-      'http://*/*',
-      'https://*/*',
-      'https://generativelanguage.googleapis.com/*',
-      'https://api.openai.com/*',
-      'https://openrouter.ai/*'
-    ]);
+    expect(manifest.optional_host_permissions).toEqual(['http://*/*', 'https://*/*']);
 
     const server = http.createServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -160,6 +154,7 @@ test.describe('universal', () => {
     const { context, cleanup } = await launchTestExtension({ grantLocalhost: false });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      expect(await worker.evaluate(async () => (await chrome.permissions.getAll()).origins)).toEqual([]);
       const page = await context.newPage();
       await page.goto(url);
       await page.waitForTimeout(400);
@@ -208,7 +203,7 @@ test.describe('universal', () => {
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
     const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`;
 
-    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, diagnostics: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await worker.evaluate(async () => {
@@ -866,7 +861,7 @@ test.describe('Precision and constraints', () => {
     </body></html>`;
 
     const srv = await serverFor(html);
-    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, diagnostics: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await worker.evaluate(async (profile) => {

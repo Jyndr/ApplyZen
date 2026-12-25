@@ -7,9 +7,10 @@ const job2Url = 'http://127.0.0.1:18422/';
 async function withRoute(
   url: string,
   html: string,
-  run: (site: Page, worker: Worker, extUrl: string) => Promise<void>
+  run: (site: Page, worker: Worker, extUrl: string) => Promise<void>,
+  diagnostics = false
 ) {
-  const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+  const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, diagnostics });
   try {
     const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
     const site = await context.newPage();
@@ -116,7 +117,7 @@ test('BYOK-only settings show honest status, remove optional AI toggles, disclos
     await expect(panel.locator('#ai-connection-status')).toContainText('BYOK only');
     await expect(panel.locator('#ai-provider-disclosure')).toContainText('no built-in free AI service');
     await expect(panel.locator('#knowledge-index-status')).toContainText('Indexed locally');
-    await expect(panel.locator('#advanced-diagnostics-wrap')).toHaveJSProperty('open', false);
+    await expect(panel.locator('#advanced-diagnostics-wrap')).toHaveCount(0);
     // Ordinary settings view does not expose internal RAG/embedding/prompt jargon.
     await expect(panel.locator('#ai-configuration')).not.toContainText('embedding');
     await expect(panel.locator('#ai-configuration')).not.toContainText('ranking weights');
@@ -336,7 +337,8 @@ test('AI-first sends deterministically resolvable fields + descriptive + dropdow
       await expect(site.locator('#mode')).toHaveValue('Work from home');
       await expect(site.locator('#fit')).toHaveValue(editedFit);
       expect(await site.evaluate(() => (window as any).sent)).toBeUndefined();
-    }
+    },
+    true
   );
 });
 

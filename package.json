@@ -4,10 +4,11 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite build --watch",
+    "dev": "vite build --watch --mode diagnostics --outDir dist-diagnostics --emptyOutDir=false",
     "build": "tsc --noEmit && vite build && vite build --config vite.content.config.ts",
+    "build:diagnostics": "vite build --mode diagnostics --outDir dist-diagnostics && vite build --config vite.content.config.ts --mode diagnostics --outDir dist-diagnostics",
     "test": "vitest run",
-    "test:e2e": "npm run build && playwright test",
+    "test:e2e": "npm run build && npm run build:diagnostics && playwright test",
     "mock": "vite mock --host 127.0.0.1",
     "locations": "node scripts/locations.mjs",
     "prebuild": "npm run locations",

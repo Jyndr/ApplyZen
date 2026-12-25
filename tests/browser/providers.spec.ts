@@ -477,7 +477,7 @@ test.describe('Page assistance', () => {
       );
     });
     await new Promise<void>((r) => site.listen(0, '127.0.0.1', r));
-    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true, diagnostics: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await worker.evaluate(async () =>
@@ -1436,7 +1436,7 @@ test.describe('internship', () => {
       )
     );
     await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
-    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true, diagnostics: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await worker.evaluate(() =>

@@ -12,8 +12,9 @@ export async function launchTestExtension(opts?: {
   brave?: boolean;
   grantLocalhost?: boolean;
   grantAiProviders?: boolean;
+  diagnostics?: boolean;
 }): Promise<{ context: BrowserContext; cleanup: () => void; extDir: string }> {
-  const srcDist = path.resolve('dist');
+  const srcDist = path.resolve(opts?.diagnostics ? 'dist-diagnostics' : 'dist');
   let extDir = srcDist;
   let tempDir: string | undefined;
 

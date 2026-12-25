@@ -167,13 +167,16 @@ export const workspaceMarkup = `
       <div class="permission-row" id="provider-row" hidden><span>Provider network</span><strong id="provider-access"></strong></div>
       <p id="access-hint"></p>
     </section>
-    <details id="advanced-diagnostics-wrap" class="setting-group developer">
+    <section class="setting-group ai-limits">
+      <h3>AI request limit</h3>
+      <label>Max AI batches per application<input id="setting-ai-max-requests" type="number" min="1" max="100" step="1" value="10"></label>
+    </section>
+    ${import.meta.env.MODE === 'diagnostics' ? `<details id="advanced-diagnostics-wrap" class="setting-group developer">
       <summary>Advanced diagnostics</summary>
       <label class="settings-toggle"><input id="setting-devmode" type="checkbox"><span>Developer mode</span></label>
       <p>Show sanitized diagnostic metadata, request counts, and internal quality-control notes inside the assistant.</p>
-      <label>Max AI batches per application<input id="setting-ai-max-requests" type="number" min="1" max="100" step="1" value="10"></label>
       <p id="request-count" hidden></p>
-    </details>
+    </details>` : ''}
     <details id="advanced-memory-wrap" class="setting-group">
       <summary>Saved answer memory</summary>
       <div id="advanced-memory-list"></div>

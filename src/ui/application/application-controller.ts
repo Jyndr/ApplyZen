@@ -189,38 +189,41 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   let lastSnapshotPage = '';
   let sessionSnapshotTimer: ReturnType<typeof setTimeout> | undefined;
   let aiLedgerWrite: Promise<void> = Promise.resolve();
-  async function recordAiMetric(
-    patch: {
-      calls?: number;
-      inputTokens?: number;
-      outputTokens?: number;
-      latencyMs?: number;
-      cacheHits?: number;
-      failedRequests?: number;
-    },
-    identity = application().identity
-  ) {
-    const all =
-      ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
-        string,
-        Record<string, number | string>
-      >) || {};
-    const current = all[identity] || {};
-    for (const [key, value] of Object.entries(patch)) current[key] = (Number(current[key]) || 0) + value;
-    const config = await aiStatus().catch(() => undefined);
-    if (config?.configured) {
-      current.provider = config.provider || '';
-      current.model = config.model || '';
-    }
-    current.questionsResolvedWithoutAi = plan.filter(
-      (p) => p.status === 'ready' || p.status === 'filled' || p.status === 'existing'
-    ).length;
-    current.approvedAnswerReuse = plan.filter((p) =>
-      p.evidence?.some((e) => e.startsWith('answer-memory:'))
-    ).length;
-    all[identity] = current;
-    await chrome.storage.local.set({ applypilotAiMetrics: all });
-  }
+  const recordAiMetric =
+    import.meta.env.MODE === 'diagnostics'
+      ? async (
+          patch: {
+            calls?: number;
+            inputTokens?: number;
+            outputTokens?: number;
+            latencyMs?: number;
+            cacheHits?: number;
+            failedRequests?: number;
+          },
+          identity: string
+        ) => {
+          const all =
+            ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
+              string,
+              Record<string, number | string>
+            >) || {};
+          const current = all[identity] || {};
+          for (const [key, value] of Object.entries(patch)) current[key] = (Number(current[key]) || 0) + value;
+          const config = await aiStatus().catch(() => undefined);
+          if (config?.configured) {
+            current.provider = config.provider || '';
+            current.model = config.model || '';
+          }
+          current.questionsResolvedWithoutAi = plan.filter(
+            (p) => p.status === 'ready' || p.status === 'filled' || p.status === 'existing'
+          ).length;
+          current.approvedAnswerReuse = plan.filter((p) =>
+            p.evidence?.some((e) => e.startsWith('answer-memory:'))
+          ).length;
+          all[identity] = current;
+          await chrome.storage.local.set({ applypilotAiMetrics: all });
+        }
+      : undefined;
   let phase: WorkflowPhase = 'idle';
   let sessionActive = false;
   let activeSessionId = '';
@@ -453,7 +456,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       fields: allQuestions.map((q) => q.controlKey || ''),
       revision: config?.revision,
       bootstrappedResumeHash: bootstrappedResumeHashes.get(key),
-      usage: aiUsage.get(key),
+      ...(import.meta.env.MODE === 'diagnostics' ? { usage: aiUsage.get(key) } : {}),
       suggestions: [...aiSuggestions].map(([fieldKey, s]) => ({ key: fieldKey, ...s })),
       failure: aiFailure,
       drafts: [...drafts],
@@ -481,7 +484,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         ? document.activeElement.getAttribute('aria-label') || ''
         : '';
     pageAiAttempts.set(key, Math.max(pageAiAttempts.get(key) || 0, record.attempts || 0));
-    if (record.usage) aiUsage.set(key, record.usage);
+    if (import.meta.env.MODE === 'diagnostics' && record.usage) aiUsage.set(key, record.usage);
     const remap = (k: string) => {
       const idx = record.fields.indexOf(k);
       return idx >= 0 ? allQuestions[idx]?.controlKey || k : k;
@@ -644,7 +647,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         primaryFrameId: primary?.diagnostics.frameId,
         drafts
       });
-      lastRagSummary = firstPlan.ragSummary;
+      if (import.meta.env.MODE === 'diagnostics') lastRagSummary = firstPlan.ragSummary;
       return firstPlan.candidates.map((c) => {
         if (c.request) {
           c.request.applicationIdentity = activeSessionId;
@@ -803,11 +806,13 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           await refreshResumeIntel();
         }
         if (response.resumeIntelligenceWarning) resumeIntelWarning = response.resumeIntelligenceWarning;
-        aiUsage.set(pageKey, response.usage);
-        await recordAiMetric(
-          { calls: response.calls, ...response.usage, cacheHits: response.cacheHits },
-          identity
-        ).catch(() => {});
+        if (recordAiMetric) {
+          aiUsage.set(pageKey, response.usage);
+          await recordAiMetric(
+            { calls: response.calls, ...response.usage, cacheHits: response.cacheHits },
+            identity
+          ).catch(() => {});
+        }
         if (
           navGen !== navigationGeneration ||
           pageKey !== currentPage ||
@@ -956,7 +961,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             ? e.message
             : 'AI validation failed. Continue manually or retry.';
         aiFailure = redactSecrets(rawErr);
-        await recordAiMetric({ failedRequests: 1 }, identity).catch(() => {});
+        await recordAiMetric?.({ failedRequests: 1 }, identity).catch(() => {});
         await saveAiLedger(pageKey).catch(() => {});
       } finally {
         batchPending = false;
@@ -1904,7 +1909,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   function render() {
     const restoreFocus = preserveFieldFocus(output);
     const completedOpen = output.querySelector<HTMLDetailsElement>('#completed-section')?.open;
-    const diagnosticsOpen = output.querySelector<HTMLDetailsElement>('#diagnostics-panel')?.open;
+    const diagnosticsOpen =
+      import.meta.env.MODE === 'diagnostics' &&
+      output.querySelector<HTMLDetailsElement>('#diagnostics-panel')?.open;
     output.replaceChildren();
     fillEnteredBtn = undefined;
 
@@ -2534,8 +2541,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       output.append(det);
     }
 
-    // Developer diagnostics ONLY shown when Developer mode is enabled in Profile → Settings
-    if (settings.developerMode) {
+    if (import.meta.env.MODE === 'diagnostics' && settings.developerMode) {
       const diagnostics = renderDiagnostics({
         frameResults,
         activeSessionId,

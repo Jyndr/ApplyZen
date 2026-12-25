@@ -5,6 +5,7 @@ Install dependencies and Chromium as described in [README](README.md). Run from 
 ```sh
 npm test
 npm run build
+npm run build:diagnostics
 npx playwright test
 GENERATED_FORMS=1 npx playwright test
 npm run test:generated
@@ -12,7 +13,7 @@ npm run benchmark
 npm run benchmark:curated
 ```
 
-Vitest runs grouped domain suites. Provider tests use mocked responses. Vault tests isolate the provider-registry mock. Playwright loads the built MV3 extension in temporary profiles with a single worker. The harness grants localhost or mock provider origins only to temporary manifest copies. Brave fixtures use the installed macOS executable when available and otherwise use Chromium. The generated matrix is opt-in and adds 100 browser cases. Use `npx playwright test -g "part of a title"` for a focused run.
+Vitest runs grouped domain suites. Provider tests use mocked responses. Vault tests isolate the provider-registry mock. Playwright loads the built MV3 extension in temporary profiles with a single worker. Most tests use `dist/`. Tests that inspect developer diagnostics opt into `dist-diagnostics/`. The harness grants localhost or mock provider origins only to temporary manifest copies. Brave fixtures use the installed macOS executable when available and otherwise use Chromium. The generated matrix is opt-in and adds 100 browser cases. Use `npx playwright test -g "part of a title"` for a focused run.
 
 The unit entry point is `tests/unit.test.ts`. Resolution, AI, isolated credential mocks and benchmarks have dedicated suites. Browser tests start in `tests/browser/browser.spec.ts`. The other suites cover application transitions and uploads, controls, questions, providers, and the generated and curated matrix. Use the existing group for new regressions.
 
@@ -59,7 +60,7 @@ Baseline at 57b9fb6 used seed 20261222. Classification was correct for 9,034 of 
 
 ## Debugging and limits
 
-- Inspect the panel or full tab for UI and storage. Inspect the service worker through the extensions page. Inspect the isolated content script on the fixture tab. Enable Developer mode in Settings for extraction and request diagnostics. Redact screenshots and traces before sharing.
+- Inspect the panel or full tab for UI and storage. Inspect the service worker through the extensions page. Inspect the isolated content script on the fixture tab. In the diagnostics edition, enable Developer mode in Settings for extraction and request diagnostics. Redact screenshots and traces before sharing.
 - Check the actual website value after events and delayed resets. Verify file name, bytes, size restrictions, existing selections and failure messages. Website upload completion requires a website receipt. Check Next, Back, submission cancellation and missing receipts on fixtures only.
 - For layout checks compare narrow and wide screenshots, keyboard focus, wrapping, collapsed sections and review state after returning from Settings. A viewport fixture cannot certify browser chrome.
 - Synthetic PDF, DOCX and TXT cases include corrupt and image-only inputs. Evaluate real accuracy only with consented, labelled single- and multi-column examples, hyperlink associations and conflicting sources. Measure omissions and false claims separately.
@@ -71,6 +72,7 @@ See the [execution report](REGRESSION.md) and [case ledger](docs/regression/case
 
 ```sh
 npm run build
+npm run build:diagnostics
 AP_MEASURE=1 npm test
 GENERATED_FORMS=1 npx playwright test --reporter=list
 npx tsc --noEmit --strict --types chrome,node --skipLibCheck --moduleResolution bundler --module esnext --target es2022 tests/golden.test.ts tests/integrity.test.ts tests/reliability.test.ts tests/browser/regression.spec.ts tests/browser/panel.spec.ts
