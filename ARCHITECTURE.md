@@ -1,6 +1,6 @@
-# ApplyPilot architecture
+# ApplyZen architecture
 
-ApplyPilot has three browser entry points. Vite builds the UI and module worker together and the injectable content script as a separate IIFE. The manifest refers to stable output names. There is no runtime dependency on the development server.
+ApplyZen has three browser entry points. Vite builds the UI and module worker together and the injectable content script as a separate IIFE. The manifest refers to stable output names. There is no runtime dependency on the development server.
 
 | Boundary | Responsibility |
 | --- | --- |
@@ -39,6 +39,8 @@ The generic extractor uses structure and accessible names. `lyte-adapter.ts` han
 | `chrome.storage.session` | Activation, pending step, session metadata, page ledger and unlocked credential. Trusted extension contexts only |
 | IndexedDB `applypilot-files/resumes` | Original binaries keyed by source ID |
 | In-memory | UI drafts, caches, live control locators, temporary observations |
+
+The ApplyZen rebrand keeps the existing storage keys and IndexedDB database name so an in-place reload can read previously saved data. The tab message namespace also stays stable for compatibility.
 
 Only the extension UI may invoke worker AI messages. The worker uses the selected Gemini, OpenAI or OpenRouter adapter. Model listing and validation use the provider origin. No automatic provider failover occurs. Persistent storage uses Web Crypto PBKDF2 and AES-GCM with a separate user secret. Unlocked credentials are accessible to trusted extension contexts. Never log payloads, keys or imported text.
 

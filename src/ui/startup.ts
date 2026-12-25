@@ -3,7 +3,7 @@ void import('./main').catch(() => {
   const message = document.createElement('p');
   message.setAttribute('role', 'alert');
   message.textContent =
-    'ApplyPilot could not open your profile. Check browser storage and retry. Your saved data has not been reset.';
+    'ApplyZen could not open your profile. Check browser storage and retry. Your saved data has not been reset.';
   const retry = document.createElement('button');
   retry.textContent = 'Retry';
   retry.onclick = () => location.reload();

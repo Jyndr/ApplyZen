@@ -8,5 +8,6 @@ playwright-report/
 # Never commit personal regression material
 private-fixtures/
 applypilot-data*.json
+applyzen-data*.json
 
 benchmark-results/

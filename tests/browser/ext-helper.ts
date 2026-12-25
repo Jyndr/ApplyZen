@@ -18,7 +18,7 @@ export async function launchTestExtension(opts?: {
   let tempDir: string | undefined;
 
   if (opts?.grantLocalhost || opts?.grantAiProviders) {
-    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applypilot-e2e-'));
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applyzen-e2e-'));
     fs.cpSync(srcDist, tempDir, { recursive: true });
     const manifestPath = path.join(tempDir, 'manifest.json');
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));

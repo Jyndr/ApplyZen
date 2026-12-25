@@ -67,14 +67,10 @@ main {
 }
 
 .brand-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
+  display: block;
   width: 32px;
   height: 32px;
   border-radius: 10px;
-  background: var(--primary);
-  color: var(--on-primary);
   box-shadow: var(--shadow-sm);
   flex-shrink: 0;
 }

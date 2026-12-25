@@ -602,10 +602,10 @@ action('export', async () => {
     ],
     { type: 'application/json' }
   );
-  download(blob, 'applypilot-data.json');
+  download(blob, 'applyzen-data.json');
 });
 action('delete', async () => {
-  if (!confirm('Permanently delete all ApplyPilot data in this browser?')) return;
+  if (!confirm('Permanently delete all ApplyZen data in this browser?')) return;
   await scanner.prepareForDataDeletion();
   await aiRemove();
   await clearOriginals();
@@ -645,7 +645,7 @@ $<HTMLTextAreaElement>('report').value = JSON.stringify(
 let latestScannerState: import('./application/application-controller').ScannerStateSnapshot = {
   sessionActive: false,
   phase: 'idle',
-  title: 'ApplyPilot',
+  title: 'ApplyZen',
   company: '',
   completed: 0,
   remaining: 0
@@ -736,7 +736,7 @@ function updateMinimizedSummary() {
   };
   pill.className = 'pill-muted';
   pill.textContent = state.onboardingStarted ? 'Idle' : 'Setup';
-  title.textContent = state.onboardingStarted ? 'ApplyPilot Workspace' : 'Finish setup';
+  title.textContent = state.onboardingStarted ? 'ApplyZen Workspace' : 'Finish setup';
   subtitle.textContent = `Viewing: ${sectionLabels[currentStep] || 'Workspace'} · No active application`;
   meta.textContent = '';
   progress.hidden = true;
@@ -801,7 +801,7 @@ const scanner = mountScanner(
         const curStatus = $('status').textContent || '';
         if (
           curStatus === 'Checking the next page…' ||
-          curStatus === 'Stopped. ApplyPilot is inactive on this page.' ||
+          curStatus === 'Stopped. ApplyZen is inactive on this page.' ||
           message === 'Application submitted successfully.' ||
           scanner.getPhase() === 'submission-failed'
         ) {
@@ -842,7 +842,7 @@ action('nav-history', () => {
 });
 const refreshAccess = mountAccessSettings(scanner);
 const settingsReady = initSettings(refreshAccess).catch(() =>
-  status('Unable to load settings. Reopen ApplyPilot.')
+  status('Unable to load settings. Reopen ApplyZen.')
 );
 
 const expand = $<HTMLButtonElement>('open-full-view');

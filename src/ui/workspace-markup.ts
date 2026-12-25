@@ -8,25 +8,23 @@ export const ICON_COLLAPSE = `<svg width="16" height="16" viewBox="0 0 24 24" fi
 export const workspaceMarkup = `
 <header class="app-header compact-header">
   <div class="brand">
-    <span class="brand-mark" aria-hidden="true">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9L12 3z"/><path d="M12 12l8-4.5"/><path d="M12 12v9"/><path d="M12 12L4 7.5"/></svg>
-    </span>
-    <span class="brand-name">ApplyPilot</span>
+    <img class="brand-mark" src="icons/applyzen-64.png" width="32" height="32" alt="" />
+    <span class="brand-name">ApplyZen</span>
   </div>
-  <div class="header-actions" role="toolbar" aria-label="ApplyPilot controls">
+  <div class="header-actions" role="toolbar" aria-label="ApplyZen controls">
     <button id="open-profile-btn" class="icon-btn" type="button" title="Profile" aria-label="Profile">${ICON_USER}</button>
     <button id="nav-settings" title="Settings" aria-label="Settings" class="icon-btn" type="button"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none" aria-hidden="true"><path d="m10 2 4 0 1 3 3 1 3 0 1 4-2 2 2 2-1 4-3 0-3 1-1 3h-4l-1-3-3-1H3l-1-4 2-2-2-2 1-4h3l3-1z"/><circle cx="12" cy="12" r="3.5"/></svg></button>
     <button id="collapse-panel-btn" class="icon-btn" type="button" aria-expanded="true" title="Minimize workspace" aria-label="Minimize workspace">${ICON_MINIMIZE}</button>
     <button id="open-full-view" class="icon-btn" type="button" aria-label="Open full window" title="Open full window">${ICON_MAXIMIZE}</button>
   </div>
 </header>
-<section id="minimized-bar" class="minimized-bar" aria-label="Minimized ApplyPilot summary" hidden>
+<section id="minimized-bar" class="minimized-bar" aria-label="Minimized ApplyZen summary" hidden>
   <div class="minimized-bar-main">
     <div class="minimized-bar-top">
       <span id="minimized-status-pill" class="pill-muted">Ready</span>
       <span id="minimized-meta" class="minimized-meta"></span>
     </div>
-    <p id="minimized-title" class="minimized-title">ApplyPilot</p>
+    <p id="minimized-title" class="minimized-title">ApplyZen</p>
     <p id="minimized-subtitle" class="minimized-subtitle">No active application</p>
     <div id="minimized-progress" class="ui-progress minimized-progress" role="progressbar" aria-label="Application completion" aria-valuenow="0" hidden>
       <div id="minimized-progress-fill" class="ui-progress-fill" style="width:0%"></div>
@@ -38,7 +36,7 @@ export const workspaceMarkup = `
   </div>
   <p id="minimized-note" class="minimized-note">Browser side-panel width is controlled by the browser.</p>
 </section>
-<nav id="workspace-nav" class="subtabs workspace-nav" aria-label="ApplyPilot sections">
+<nav id="workspace-nav" class="subtabs workspace-nav" aria-label="ApplyZen sections">
   <button id="back-to-app-btn" title="Back to application" type="button">Assistant</button>
   <button id="nav-profile" type="button">Profile</button>
   <button id="nav-resumes" type="button">Resumes</button>
@@ -140,7 +138,7 @@ export const workspaceMarkup = `
     </section>
     <section class="setting-group permissions">
       <h3>Browser permissions</h3>
-      <p>ApplyPilot uses the side panel and local storage. The toolbar grants temporary access to scan the selected tab.</p>
+      <p>ApplyZen uses the side panel and local storage. The toolbar grants temporary access to scan the selected tab.</p>
       <div class="permission-row"><span id="site-name">Application tab</span><strong id="site-access">Checking…</strong></div>
       <button id="site-request" class="btn-secondary btn-sm" hidden>Grant access to this site</button>
       <div class="permission-row" id="provider-row" hidden><span>Provider network</span><strong id="provider-access"></strong></div>

@@ -73,7 +73,7 @@ test.describe('extension', () => {
         });
       await expect(page.locator('#learn-profile')).toBeVisible();
       await expect(page.locator('.extraction-debug')).toBeHidden();
-      await page.screenshot({ path: '/tmp/applypilot-import.png', fullPage: true });
+      await page.screenshot({ path: '/tmp/applyzen-import.png', fullPage: true });
       await page.locator('#learn-profile').click();
       const review = page.getByRole('dialog');
       await expect(review).toContainText('Cloud storage');
@@ -231,7 +231,7 @@ test.describe('extension', () => {
   test('candidate survives a complete browser restart and legacy profile migrates', async () => {
     const { mkdtemp, rm } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');
-    const dir = await mkdtemp(path.join(tmpdir(), 'applypilot-test-'));
+    const dir = await mkdtemp(path.join(tmpdir(), 'applyzen-test-'));
     const extension = path.resolve('dist');
     const options = {
       channel: 'chromium',
@@ -1054,10 +1054,15 @@ test.describe('Responsive light interface', () => {
       const extensionUrl = `chrome-extension://${new URL(worker.url()).host}/index.html`;
       await panel.goto(extensionUrl);
       await expect(panel.locator('#upload-section')).toBeVisible();
-      await panel.screenshot({ path: '/tmp/applypilot-light-onboarding.png' });
+      await expect(panel).toHaveTitle('ApplyZen');
+      await expect(panel.locator('.brand-name')).toHaveText('ApplyZen');
+      await expect
+        .poll(() => panel.locator('img.brand-mark').evaluate((img: HTMLImageElement) => img.naturalWidth))
+        .toBe(64);
+      await panel.screenshot({ path: '/tmp/applyzen-light-onboarding.png' });
       await panel.locator('#skip-resume').click();
       await expect(panel.locator('#profile-section')).toBeVisible();
-      await panel.screenshot({ path: '/tmp/applypilot-light-quick-profile.png', fullPage: true });
+      await panel.screenshot({ path: '/tmp/applyzen-light-quick-profile.png', fullPage: true });
 
       await worker.evaluate(async () =>
         chrome.storage.local.set({
@@ -1091,25 +1096,25 @@ test.describe('Responsive light interface', () => {
       await panel.reload();
       await expect(panel.locator('#detect-section')).toBeVisible();
       await expect(panel.locator('#scan-results')).toContainText('Your resume URL');
-      await panel.screenshot({ path: '/tmp/applypilot-light-application.png' });
+      await panel.screenshot({ path: '/tmp/applyzen-light-application.png' });
 
       await panel.locator('#open-profile-btn').click();
       await expect(panel.locator('#profile-section')).toBeVisible();
-      await panel.screenshot({ path: '/tmp/applypilot-light-profile.png', fullPage: true });
+      await panel.screenshot({ path: '/tmp/applyzen-light-profile.png', fullPage: true });
       await panel.locator('#nav-settings').click();
-      await panel.screenshot({ path: '/tmp/applypilot-light-settings.png', fullPage: true });
+      await panel.screenshot({ path: '/tmp/applyzen-light-settings.png', fullPage: true });
       await expect(panel.locator('#setting-theme')).toHaveCount(0);
       await panel.locator('#upload-step').evaluate((el: HTMLElement) => el.click());
       await expect(panel.locator('#upload-section')).toBeVisible();
-      await panel.screenshot({ path: '/tmp/applypilot-light-resumes.png', fullPage: true });
+      await panel.screenshot({ path: '/tmp/applyzen-light-resumes.png', fullPage: true });
       await panel.locator('#back-to-app-btn').click();
 
       await site.locator('#resume').fill('https://example.test/resume');
       await site.getByRole('button', { name: 'Submit application' }).click();
-      await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyPilot to remember', {
+      await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyZen to remember', {
         timeout: 8000
       });
-      await panel.screenshot({ path: '/tmp/applypilot-light-learning.png', fullPage: true });
+      await panel.screenshot({ path: '/tmp/applyzen-light-learning.png', fullPage: true });
       const colors = await panel.evaluate(() => {
         const css = getComputedStyle(document.documentElement);
         return {

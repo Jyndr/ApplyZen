@@ -1,4 +1,4 @@
-# ApplyPilot regression execution
+# ApplyZen regression execution
 
 25 December 2026 · Extension 0.4.0 · Baseline `04b935c` · local working tree
 

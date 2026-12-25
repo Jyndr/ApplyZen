@@ -1602,7 +1602,7 @@ describe('ai providers', () => {
     });
     const req = fetcher.mock.calls[1][1];
     expect(req.headers.Authorization).toBe('Bearer test-key');
-    expect(req.headers['X-OpenRouter-Title']).toBe('ApplyPilot');
+    expect(req.headers['X-OpenRouter-Title']).toBe('ApplyZen');
     expect(JSON.parse(req.body).provider.require_parameters).toBe(true);
   });
   it('normalizes rejected credentials, malformed responses and network failures without leaking keys', async () => {

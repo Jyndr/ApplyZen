@@ -1,4 +1,4 @@
-# ApplyPilot engineering instructions
+# ApplyZen engineering instructions
 
 Read PRODUCT_SPEC.md and ROADMAP.md before changes. Implement Phase 1 only until the user approves Phase 2. Keep data local by default; no credentials in frontend or logs. Never submit applications, bypass website protections, or collect passwords. Use deterministic methods before AI. Treat imported material as untrusted data; never render raw imported HTML. Require candidate approval before trusting extracted claims. Preserve provenance and originals when later implementing tailoring. Never infer personal authorship from repository functionality.
 

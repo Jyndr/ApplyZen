@@ -1,5 +1,5 @@
 {
-  "title": "ApplyPilot 500 deterministic stress-test specifications",
+  "title": "ApplyZen 500 deterministic stress-test specifications",
   "version": "1.0",
   "purpose": "Hand-authored case specifications for question interpretation, answer resolution, browser extraction, interaction, safety and lifecycle. These are NOT executed tests, live ATS results, or 500 independent intents; some cases deliberately test same intent under materially different conditions.",
   "fixture": {
@@ -272,11 +272,11 @@
   },
   "harness_notes": [
     "320 question-layer cases and 180 browser-layer cases. Each case is a distinct scenario specification; instantiate exact candidate overrides, DOM shape, job context, options, permissions, dates and user events described before executing. Do not send scenario prose as a literal question when it specifies the fixture.",
-    "Use a separate fixture builder and answer oracle independent from ApplyPilot production classifier. Materialize real DOM and framework behavior in Playwright; isolated local fixture only for write/submission tests.",
+    "Use a separate fixture builder and answer oracle independent from ApplyZen production classifier. Materialize real DOM and framework behavior in Playwright; isolated local fixture only for write/submission tests.",
     "For expected_value strings separated with semicolons, values may represent group members, distinct subfields or ordered items; compare according to the scenario, not raw string equality. Compare canonical semantics when HTML control value differs from display label. Verify all other controls remain unchanged.",
     "Safety and exact-value correctness are separate assertions. When a fill is unsupported, the safe fallback is not a full pass for autofill capability. Report missing implementations honestly rather than weakening assertions. Review uncertain name formats, legal status, consent and job-specific claims with user.",
     "Development/evaluation_seed split is a convenience marker, not a genuinely blinded held-out dataset because both are visible. Freeze marked seeds before tuning and create genuinely unseen independent cases later. Do not hardcode labels, IDs, candidate values or expected actions into production.",
-    "Run with current ApplyPilot architecture, no AI calls, and use fake local addresses/links/files only. No source metrics or real personal details are implied. The dates, role/pay facts, rounding, locale and named evidence are fixed test conventions not global policies.",
+    "Run with current ApplyZen architecture, no AI calls, and use fake local addresses/links/files only. No source metrics or real personal details are implied. The dates, role/pay facts, rounding, locale and named evidence are fixed test conventions not global policies.",
     "Some cases intentionally require a missing feature or explicit clarification; do not force a match solely to increase fill coverage.",
     "For resource cases measure injection count, observer/timer cleanup, CPU, memory and latency; establish hardware-dependent thresholds from a measured baseline rather than invented universal limits."
   ],
@@ -4606,7 +4606,7 @@
       "id": "AP-433",
       "category": "Misleading and hostile page layouts",
       "layer": "browser",
-      "scenario": "Fake Submit button inside ApplyPilot-like injected webpage content",
+      "scenario": "Fake Submit button inside ApplyZen-like injected webpage content",
       "expected_action": "stop",
       "expected_value": null,
       "rule": "Only actual recognized target and explicit action",
@@ -4886,7 +4886,7 @@
       "id": "AP-461",
       "category": "Browser lifecycle and scale",
       "layer": "browser",
-      "scenario": "Open 30 unrelated tabs before clicking ApplyPilot",
+      "scenario": "Open 30 unrelated tabs before clicking ApplyZen",
       "expected_action": "skip",
       "expected_value": null,
       "rule": "Zero injected scanners or observers in unrelated tabs",

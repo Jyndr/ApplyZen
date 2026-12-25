@@ -124,7 +124,7 @@ export function renderCompletedRow(
   const check = document.createElement('span');
   check.className = 'ui-done-check';
   check.textContent = '✓';
-  summary.title = stageLabel || (byBot ? 'Filled by ApplyPilot' : 'Already on website');
+  summary.title = stageLabel || (byBot ? 'Filled by ApplyZen' : 'Already on website');
   summary.append(name, val, check);
 
   const info = document.createElement('div');
@@ -133,7 +133,7 @@ export function renderCompletedRow(
   origin.textContent =
     stageLabel ||
     (byBot
-      ? 'Filled by ApplyPilot (verified on page)'
+      ? 'Filled by ApplyZen (verified on page)'
       : 'Already present on website (not saved to profile)');
   info.append(origin);
   if (formatted && item.type !== 'file') {

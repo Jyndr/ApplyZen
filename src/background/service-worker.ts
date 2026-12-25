@@ -83,7 +83,7 @@ chrome.action.onClicked.addListener((tab) => {
 
 function clearBadge(tabId: number) {
   void chrome.action.setBadgeText({ tabId, text: '' }).catch(() => {});
-  void chrome.action.setTitle({ tabId, title: 'Open ApplyPilot' }).catch(() => {});
+  void chrome.action.setTitle({ tabId, title: 'Open ApplyZen' }).catch(() => {});
 }
 
 chrome.runtime.onInstalled.addListener(configureSidePanel);
@@ -187,7 +187,7 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
       void chrome.action
         .setTitle({
           tabId,
-          title: `ApplyPilot: ${count} question${count === 1 ? '' : 's'} extracted (active scan)`
+          title: `ApplyZen: ${count} question${count === 1 ? '' : 's'} extracted (active scan)`
         })
         .catch(() => {});
     } else {

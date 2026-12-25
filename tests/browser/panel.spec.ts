@@ -2,6 +2,49 @@ import { test, expect } from '@playwright/test';
 import { launchTestExtension } from './ext-helper';
 import { candidateA } from '../candidate-a';
 
+test('ApplyZen name and icon load in the extension and workspace', async () => {
+  const { context, cleanup } = await launchTestExtension();
+  try {
+    const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+    const panel = await context.newPage();
+    await panel.goto('chrome-extension://' + new URL(worker.url()).host + '/index.html');
+    await expect(panel).toHaveTitle('ApplyZen');
+    await expect(panel.locator('.brand-name')).toHaveText('ApplyZen');
+    const installed = await panel.evaluate(async () => {
+      const manifest = chrome.runtime.getManifest();
+      if (manifest.manifest_version !== 3) throw Error('Expected Manifest V3');
+      const toolbarIcons = manifest.action?.default_icon;
+      if (!toolbarIcons || typeof toolbarIcons === 'string') throw Error('Expected sized toolbar icons');
+      for (const [size, path] of [...Object.entries(manifest.icons || {}), ...Object.entries(toolbarIcons)]) {
+        const image = new Image();
+        image.src = chrome.runtime.getURL(path);
+        await image.decode();
+        if (image.naturalWidth !== Number(size) || image.naturalHeight !== Number(size))
+          throw Error('Icon dimensions do not match the manifest for ' + path);
+      }
+      const logo = document.querySelector<HTMLImageElement>('.brand-mark')!;
+      await logo.decode();
+      return {
+        name: manifest.name,
+        actionTitle: await chrome.action.getTitle({}),
+        toolbarSizes: Object.keys(toolbarIcons),
+        logoWidth: logo.naturalWidth,
+        favicon: document.querySelector('link[rel="icon"]')?.getAttribute('href')
+      };
+    });
+    expect(installed).toEqual({
+      name: 'ApplyZen',
+      actionTitle: 'Open ApplyZen',
+      toolbarSizes: ['16', '24', '32'],
+      logoWidth: 64,
+      favicon: '/icons/applyzen-32.png'
+    });
+  } finally {
+    await context.close();
+    cleanup();
+  }
+});
+
 test('UI-04,14 actual panel handoff and close, palette contrast', async () => {
   const { context, cleanup } = await launchTestExtension();
   try {

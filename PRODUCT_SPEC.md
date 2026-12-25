@@ -1,6 +1,6 @@
-# PROJECT: APPLYPILOT
+# PROJECT: APPLYZEN
 
-We are building ApplyPilot, a free, intelligent browser extension that simplifies job applications for students, freshers and job seekers.
+We are building ApplyZen, a free, intelligent browser extension that simplifies job applications for students, freshers and job seekers.
 
 This is intended to become a real, publicly available product with active users, not merely a portfolio demonstration.
 
@@ -124,7 +124,7 @@ Allow the candidate to review, correct and approve extracted information before 
 
 # 3. CANDIDATE KNOWLEDGE BASE
 
-The knowledge base is the central component of ApplyPilot.
+The knowledge base is the central component of ApplyZen.
 
 It should contain:
 
@@ -174,9 +174,9 @@ During onboarding, create detailed reusable project reports containing:
 
 Repository functionality must be distinguished from what the candidate personally implemented.
 
-Support an alternative method where ApplyPilot generates a detailed prompt containing selected repository links and candidate information.
+Support an alternative method where ApplyZen generates a detailed prompt containing selected repository links and candidate information.
 
-The user can give this prompt to their preferred AI chatbot and import the resulting structured report into ApplyPilot.
+The user can give this prompt to their preferred AI chatbot and import the resulting structured report into ApplyZen.
 
 Validate and review imported reports before saving them.
 
@@ -238,7 +238,7 @@ Never fabricate technologies, experience, achievements, metrics or qualification
 
 # 7. THREE LEVELS OF APPLICATION ASSISTANCE
 
-ApplyPilot must remain useful even when automatic form filling fails.
+ApplyZen must remain useful even when automatic form filling fails.
 
 Level 1 — Automatic assistance:
 
@@ -260,7 +260,7 @@ This must work for saved links, personal information, short factual answers and 
 
 Level 3 — Manual assistance:
 
-- If the question itself cannot be detected, let the user select or paste the question into ApplyPilot.
+- If the question itself cannot be detected, let the user select or paste the question into ApplyZen.
 - Retrieve or generate an appropriate answer.
 - Provide a convenient way to copy it.
 

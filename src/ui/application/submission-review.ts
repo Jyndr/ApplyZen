@@ -131,7 +131,7 @@ export function submissionReview({
     learnTitle.textContent = 'Save new answers for future applications';
     const prompt = document.createElement('p');
     prompt.textContent =
-      'You answered new questions during this application. Would you like ApplyPilot to remember them for future applications?';
+      'You answered new questions during this application. Would you like ApplyZen to remember them for future applications?';
     learnWrap.append(learnTitle, prompt);
     for (const a of reviewAnswers) {
       const row = document.createElement('div');
@@ -219,7 +219,7 @@ export function unconfirmedSubmission(
   heading.textContent = 'Submission status unconfirmed';
   const sub = document.createElement('p');
   sub.textContent =
-    'ApplyPilot could not verify an explicit confirmation message. Check the webpage directly — ApplyPilot will not retry automatically.';
+    'ApplyZen could not verify an explicit confirmation message. Check the webpage directly — ApplyZen will not retry automatically.';
   card.append(makeIcon('is-warn', ICON_WARN), heading, sub);
   if (evidence.length) {
     const note = document.createElement('p');
@@ -264,7 +264,7 @@ export function failedSubmission(
     message || 'The website reported a submission error. Review the page directly before trying again.';
   const safety = document.createElement('p');
   safety.className = 'ui-submission-evidence';
-  safety.textContent = 'ApplyPilot will never resubmit automatically.';
+  safety.textContent = 'ApplyZen will never resubmit automatically.';
   const row = document.createElement('div');
   row.className = 'ui-submission-actions';
   const checkBtn = document.createElement('button');

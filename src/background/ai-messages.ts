@@ -19,7 +19,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     !sender.url.startsWith(trusted) ||
     !new URL(sender.url).pathname.endsWith('/index.html')
   ) {
-    sendResponse({ ok: false, error: 'AI requests are available only from ApplyPilot settings.' });
+    sendResponse({ ok: false, error: 'AI requests are available only from ApplyZen settings.' });
     return false;
   }
   const run = async () => {

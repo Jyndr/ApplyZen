@@ -20,7 +20,7 @@ export type FillOutcome = {
   ok: boolean;
   reason?: string;
   uploadStage?: UploadStage;
-  byApplyPilot: boolean;
+  byApplyZen: boolean;
   verification?: PostFillVerification;
 };
 interface PagePlanInput {
@@ -180,7 +180,7 @@ export function buildPagePlan({
         outcomes.delete(item.key);
         return item;
       }
-      // If user changed the field on the website to a different value, drop stale ApplyPilot attribution.
+      // If user changed the field on the website to a different value, drop stale ApplyZen attribution.
       if (
         outcome.ok &&
         field.existingValue &&

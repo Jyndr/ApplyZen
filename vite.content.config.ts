@@ -7,7 +7,7 @@ export default defineConfig({
     emptyOutDir: false,
     lib: {
       entry: 'src/content/content-script.ts',
-      name: 'ApplyPilotContent',
+      name: 'ApplyZenContent',
       formats: ['iife'],
       fileName: () => 'content.js'
     }

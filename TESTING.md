@@ -1,4 +1,4 @@
-# Testing ApplyPilot
+# Testing ApplyZen
 
 Install dependencies and Chromium as described in [README](README.md). Run from the repository root with local loopback ports available. Never use real credentials, candidate documents or live application submission.
 

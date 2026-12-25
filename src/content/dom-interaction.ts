@@ -266,7 +266,7 @@ export async function applyFill(
             ok: false,
             uploadStage: 'manual-required',
             reason:
-              'Use the opened file picker to choose the saved resume. ApplyPilot cannot access this protected picker.'
+              'Use the opened file picker to choose the saved resume. ApplyZen cannot access this protected picker.'
           });
       }
       continue;

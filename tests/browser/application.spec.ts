@@ -264,7 +264,7 @@ test.describe('workflow', () => {
       await expect(panel.locator('#detect-section')).toBeVisible();
       await expect(panel.locator('#action-primary-btn')).toHaveText('Continue');
       await panel.setViewportSize({ width: 360, height: 760 });
-      await panel.screenshot({ path: '/tmp/applypilot-compact.png' });
+      await panel.screenshot({ path: '/tmp/applyzen-compact.png' });
       await panel.locator('#nav-settings').click();
       await panel.locator('#back-to-app-btn').click();
       await expect(panel.locator('#action-primary-btn')).toHaveText('Continue');
@@ -275,12 +275,12 @@ test.describe('workflow', () => {
       await expect(full).toHaveURL(/view=full&tabId=\d+/);
       await expect(full.locator('#action-primary-btn')).toHaveText('Continue');
       await expect(full.locator('#completed-section')).toBeVisible();
-      await full.screenshot({ path: '/tmp/applypilot-full.png' });
+      await full.screenshot({ path: '/tmp/applyzen-full.png' });
       await full.locator('#nav-settings').click();
       await expect(full.locator('#site-access')).toHaveText('Granted');
-      await full.screenshot({ path: '/tmp/applypilot-full-settings.png', fullPage: true });
+      await full.screenshot({ path: '/tmp/applyzen-full-settings.png', fullPage: true });
       await full.locator('#open-profile-btn').click();
-      await full.screenshot({ path: '/tmp/applypilot-full-profile.png', fullPage: true });
+      await full.screenshot({ path: '/tmp/applyzen-full-profile.png', fullPage: true });
       for (const width of [320, 380, 820, 1220]) {
         await full.setViewportSize({ width, height: 780 });
         for (const control of ['#nav-settings', '#open-profile-btn', '#back-to-app-btn']) {
@@ -493,7 +493,7 @@ test.describe('learning', () => {
       await expect(panel.locator('#scan-results')).toContainText('Your resume URL');
       await site.locator('#resume').fill('https://example.test/resume');
       await site.getByRole('button', { name: 'Submit application' }).click();
-      await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyPilot to remember', {
+      await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyZen to remember', {
         timeout: 8000
       });
       await panel.getByRole('button', { name: 'Remember selected answers' }).click();
@@ -1148,7 +1148,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await expect(idlePanel.locator('#minimized-bar')).toBeVisible();
       await expect(idlePanel.locator('#minimized-bar')).toContainText('No active application');
       await expect(idlePanel.locator('#minimized-expand-btn')).toBeVisible();
-      await idlePanel.screenshot({ path: '/tmp/applypilot-review-minimized-idle.png' });
+      await idlePanel.screenshot({ path: '/tmp/applyzen-review-minimized-idle.png' });
       await idlePanel.locator('#minimized-expand-btn').click();
       await expect(idlePanel.locator('#profile-section')).toBeVisible();
       await expect(idlePanel.locator('#minimized-bar')).toBeHidden();
@@ -1168,9 +1168,9 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       // Full-window dashboard when no session exists is a real usable dashboard, never empty.
       await full.locator('#back-to-app-btn').click();
       await expect(full.locator('.dashboard-shell')).toBeVisible();
-      await expect(full.locator('.dashboard-hero')).toContainText('ApplyPilot Workspace');
+      await expect(full.locator('.dashboard-hero')).toContainText('ApplyZen Workspace');
       await expect(full.locator('.dashboard-stats')).toContainText('Asha Rao');
-      await full.screenshot({ path: '/tmp/applypilot-review-full-dashboard.png' });
+      await full.screenshot({ path: '/tmp/applyzen-review-full-dashboard.png' });
 
       // Maximize again from another panel's settings reuses the existing full-window tab (no duplicate tab).
       const secondPanel = await context.newPage();
@@ -1194,7 +1194,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await expect(panel.locator('#minimized-status-pill')).toHaveText('Active');
       await expect(panel.locator('#minimized-title')).toContainText('Platform Engineer');
       await expect(panel.locator('#minimized-meta')).toContainText('done');
-      await panel.screenshot({ path: '/tmp/applypilot-review-minimized-active.png' });
+      await panel.screenshot({ path: '/tmp/applyzen-review-minimized-active.png' });
       await panel.locator('#minimized-expand-btn').click();
       await expect(panel.locator('#detect-section')).toBeVisible();
       await expect(panel.getByLabel('Why join?')).toHaveValue('Building reliable developer tools');
@@ -1338,7 +1338,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
           await expect(panel.locator('#submitted-card')).toContainText('Confirmed by website');
           await expect(panel.locator('#submitted-card')).toContainText('Operations Associate');
           await expect(panel.locator('#submitted-card')).toContainText('View history');
-          await panel.screenshot({ path: '/tmp/applypilot-review-submitted.png' });
+          await panel.screenshot({ path: '/tmp/applyzen-review-submitted.png' });
           // Duplicate confirmation mutations must not create duplicate history entries.
           await site.evaluate(() => {
             const p = document.createElement('p');
@@ -1352,10 +1352,10 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
           expect(history).toHaveLength(1);
         } else if (sc.name === 'negated-not-verified') {
           await expect(panel.locator('#submitted-card')).toHaveCount(0);
-          await panel.screenshot({ path: '/tmp/applypilot-review-unconfirmed.png' });
+          await panel.screenshot({ path: '/tmp/applyzen-review-unconfirmed.png' });
         } else if (sc.name === 'explicit-failure') {
           await expect(panel.locator('#submitted-card')).toHaveCount(0);
-          await panel.screenshot({ path: '/tmp/applypilot-review-failed.png' });
+          await panel.screenshot({ path: '/tmp/applyzen-review-failed.png' });
         }
       } finally {
         await context.close();
@@ -1397,7 +1397,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await expect(site.locator('.uploaded-file')).toHaveText('Backend_Systems.pdf');
       await panel.locator('#completed-section > summary').click();
       await expect(panel.locator('#completed-section')).toContainText('Upload completed');
-      await panel.screenshot({ path: '/tmp/applypilot-review-upload-completed.png' });
+      await panel.screenshot({ path: '/tmp/applyzen-review-upload-completed.png' });
 
       // Navigate to DOCX-only upload -> automatically attaches Frontend_React.docx!
       await site.goto(srv.url + '/docx');

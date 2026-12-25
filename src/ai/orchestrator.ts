@@ -212,7 +212,7 @@ export async function assist(raw: unknown) {
         jobRequirements: request.jobRequirements || ''
       },
       schema: answerSchema,
-      schemaName: 'applypilot_assistance',
+      schemaName: 'applyzen_assistance',
       maxOutputTokens: 700
     },
     request.applicationIdentity
@@ -287,7 +287,7 @@ async function runAssistBatch(raw: unknown) {
         resumeBootstrap?.minimizedText
       ),
       schema: resumeBootstrap ? batchWithResumeSchema : batchSchema,
-      schemaName: 'applypilot_batch',
+      schemaName: 'applyzen_batch',
       maxOutputTokens: resumeBootstrap
         ? Math.min(12000, Math.max(3200, requests.length * 700 + 1800))
         : Math.min(12000, Math.max(2400, requests.length * 700))
@@ -432,7 +432,7 @@ export async function interpretResume(raw: unknown) {
       instructions: resumeInstructions,
       input: { resumeText: request.text },
       schema: resumeSchema,
-      schemaName: 'applypilot_resume',
+      schemaName: 'applyzen_resume',
       maxOutputTokens: 1800
     },
     `resume:${request.sourceId}`

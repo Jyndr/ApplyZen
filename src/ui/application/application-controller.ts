@@ -48,7 +48,7 @@ import { load } from '../../storage/candidate-repository';
 import { download, getOriginal } from '../../storage/original-files';
 import { readTabSession, saveTabSession } from '../../storage/tab-session';
 import { readAiLedger, writeAiLedger, type PageReview } from '../../storage/page-review';
-import { loadSettings, type ApplyPilotSettings } from '../../storage/settings-repository';
+import { loadSettings, type ApplyZenSettings } from '../../storage/settings-repository';
 import { preserveFieldFocus } from '../elements';
 import { renderCompletedRow } from './answer-controls';
 import { renderFooter, renderOverview, sanitizeLocation, type WorkflowPhase } from './application-navigation';
@@ -130,7 +130,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   const reviewDates = new Map<string, string>();
   const reviewConflicts = new Set<string>();
 
-  let settings: ApplyPilotSettings = { autoFillEnabled: true, developerMode: false, aiEnabled: false };
+  let settings: ApplyZenSettings = { autoFillEnabled: true, developerMode: false, aiEnabled: false };
   const aiSuggestions = new Map<string, { request: AiRequest; result: AiResult; session: string }>();
   const aiReviewDrafts = new Map<string, string>();
   const aiRejected = new Set<string>();
@@ -259,7 +259,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       submittedMeta?.title ||
       primary?.optionalContext?.jobTitle ||
       primary?.title ||
-      (activeTabUrl ? sanitizeLocation(activeTabUrl) : 'ApplyPilot');
+      (activeTabUrl ? sanitizeLocation(activeTabUrl) : 'ApplyZen');
     const company = submittedMeta?.company || primary?.optionalContext?.company || '';
     ctx.onStateChange({
       sessionActive,
@@ -316,7 +316,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     .then((s) => {
       settings = s;
     })
-    .catch(() => onStatus('Unable to read settings. Reopen ApplyPilot.'));
+    .catch(() => onStatus('Unable to read settings. Reopen ApplyZen.'));
 
   function isBusy() {
     return filling || activeFills.size > 0;
@@ -1151,7 +1151,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         permBanner.hidden = true;
         void startScan();
       } else {
-        onStatus('Access was not granted. Click the ApplyPilot toolbar icon on the tab you want to scan.');
+        onStatus('Access was not granted. Click the ApplyZen toolbar icon on the tab you want to scan.');
       }
     } catch (e) {
       onStatus(e instanceof Error ? e.message : String(e));
@@ -1224,7 +1224,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           value: val,
           ok: true,
           reason: result?.reason,
-          byApplyPilot: true,
+          byApplyZen: true,
           verification: result?.verification
         });
         drafts.delete(item.key);
@@ -1239,7 +1239,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           value: val,
           ok: false,
           reason: result?.reason,
-          byApplyPilot: true,
+          byApplyZen: true,
           verification: result?.verification
         });
       }
@@ -1481,7 +1481,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         outcomes.set(fileKey, {
           ok: result.ok,
           value: original.name,
-          byApplyPilot: true,
+          byApplyZen: true,
           reason: result.reason,
           uploadStage: result.uploadStage,
           verification: result.verification
@@ -1804,7 +1804,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         const hero = document.createElement('div');
         hero.className = 'dashboard-hero';
         const heading = document.createElement('h1');
-        heading.textContent = phase === 'stopped' ? 'Session paused' : 'ApplyPilot Workspace';
+        heading.textContent = phase === 'stopped' ? 'Session paused' : 'ApplyZen Workspace';
         const hint = document.createElement('p');
         hint.textContent =
           phase === 'stopped'
@@ -1920,11 +1920,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         const heading = document.createElement('p');
         heading.className = 'ux-idle-title';
         heading.textContent =
-          phase === 'stopped' ? 'Stopped — ApplyPilot is inactive on this page.' : 'Ready to scan this page';
+          phase === 'stopped' ? 'Stopped — ApplyZen is inactive on this page.' : 'Ready to scan this page';
         const hint = document.createElement('p');
         hint.className = 'af-note';
         hint.textContent =
-          'ApplyPilot extracts questions from any webpage and safely auto-fills verified details.';
+          'ApplyZen extracts questions from any webpage and safely auto-fills verified details.';
         const startBtn = document.createElement('button');
         startBtn.type = 'button';
         startBtn.id = 'start-scan-btn';
@@ -2017,7 +2017,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           renderCompletedRow(
             entry.q,
             entry.item,
-            !!outcome?.ok && !!outcome?.byApplyPilot,
+            !!outcome?.ok && !!outcome?.byApplyZen,
             copyText,
             stageLbl
           )
@@ -2353,7 +2353,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
                 value: m.val,
                 ok: r.ok,
                 reason: r.reason,
-                byApplyPilot: true,
+                byApplyZen: true,
                 verification: r.verification
               });
               if (r.ok) {
@@ -2531,8 +2531,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             permissionMessage = granted
               ? 'Site access is granted. Reload the webpage to retry scanning.'
               : permissionCanRequest
-                ? 'Grant access to this site to scan it, or use the ApplyPilot toolbar icon.'
-                : 'Access to this tab has not been granted yet. Click the ApplyPilot toolbar icon on the application page.';
+                ? 'Grant access to this site to scan it, or use the ApplyZen toolbar icon.'
+                : 'Access to this tab has not been granted yet. Click the ApplyZen toolbar icon on the application page.';
             clearSessionState('idle');
             render();
             return;
@@ -2700,7 +2700,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     if (scanGeneration !== stopGen) return;
     await persisted;
     if (!silent && !sessionActive && phase === nextPhase)
-      onStatus('Stopped. ApplyPilot is inactive on this page.');
+      onStatus('Stopped. ApplyZen is inactive on this page.');
     render();
   }
 
@@ -2760,7 +2760,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           if (!choice) {
             outcomes.set(item.key, {
               ok: false,
-              byApplyPilot: true,
+              byApplyZen: true,
               value: item.value,
               missingOriginal: true,
               uploadStage: 'manual-required',
@@ -2810,7 +2810,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             outcomes.set(file.key, {
               value: file.value,
               ok: false,
-              byApplyPilot: true,
+              byApplyZen: true,
               uploadStage: 'manual-required',
               reason: 'No reply from the page. Check the file picker and attach manually if necessary.'
             });
@@ -2824,7 +2824,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               ok: r.ok,
               reason: r.reason,
               uploadStage: r.uploadStage,
-              byApplyPilot: true,
+              byApplyZen: true,
               verification: r.verification
             });
             if (r.ok) {
@@ -3025,7 +3025,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         });
       } else if (nextUrl) {
         void stopScan(true, 'stopped');
-        onStatus('Navigated to a different site — click the ApplyPilot toolbar icon to continue there.');
+        onStatus('Navigated to a different site — click the ApplyZen toolbar icon to continue there.');
       }
     }
   });
@@ -3085,7 +3085,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           }
           void refreshConfig();
         })
-        .catch(() => onStatus('Could not refresh settings. Reopen ApplyPilot.'));
+        .catch(() => onStatus('Could not refresh settings. Reopen ApplyZen.'));
     }
     if (changes.applypilotAiVault) {
       aiSuggestions.clear();

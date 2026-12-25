@@ -54,7 +54,7 @@ async function validateModel(provider: ProviderId, model: string, key: string) {
     instructions: 'Return only JSON with ok true.',
     input: { test: 'connection' },
     schema: validationSchema,
-    schemaName: 'applypilot_connection',
+    schemaName: 'applyzen_connection',
     maxOutputTokens: 256
   });
   if (!probe.value || typeof probe.value !== 'object' || (probe.value as { ok?: unknown }).ok !== true)

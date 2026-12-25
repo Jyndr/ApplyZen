@@ -4,7 +4,7 @@ export function normalizeMaxAiRequests(value: unknown): number {
   if (!Number.isFinite(num)) return DEFAULT_MAX_AI_REQUESTS_PER_APP;
   return Math.min(20, Math.max(1, Math.floor(num)));
 }
-export interface ApplyPilotSettings {
+export interface ApplyZenSettings {
   autoFillEnabled: boolean;
   developerMode: boolean;
   aiEnabled: boolean;
@@ -12,9 +12,9 @@ export interface ApplyPilotSettings {
   maxAiRequestsPerApplication?: number;
 }
 
-export async function loadSettings(): Promise<ApplyPilotSettings> {
+export async function loadSettings(): Promise<ApplyZenSettings> {
   const saved = (await chrome.storage.local.get('applypilotSettings')).applypilotSettings as
-    | Partial<ApplyPilotSettings>
+    | Partial<ApplyZenSettings>
     | undefined;
   return {
     ...saved,
@@ -25,7 +25,7 @@ export async function loadSettings(): Promise<ApplyPilotSettings> {
     maxAiRequestsPerApplication: normalizeMaxAiRequests(saved?.maxAiRequestsPerApplication)
   };
 }
-export function saveSettings(settings: ApplyPilotSettings) {
+export function saveSettings(settings: ApplyZenSettings) {
   return chrome.storage.local.set({
     applypilotSettings: {
       ...settings,

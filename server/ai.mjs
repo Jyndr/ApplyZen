@@ -2,9 +2,9 @@ import http from 'node:http';
 import {validateAssistRequest,validateAssistBatchRequest,validateResumeRequest,validateAssistOutput,validateAssistBatchOutput,validateResumeOutput,createQuotaLimiter} from './ai-policy.mjs';
 
 const key=process.env.OPENAI_API_KEY;
-const model=process.env.APPLYPILOT_AI_MODEL;
-const extensionId=process.env.APPLYPILOT_EXTENSION_ID;
-if(!key||!model||!extensionId||!/^[a-p]{32}$/.test(extensionId))throw Error('Set OPENAI_API_KEY, APPLYPILOT_AI_MODEL and APPLYPILOT_EXTENSION_ID.');
+const model=process.env.APPLYZEN_AI_MODEL || process.env.APPLYPILOT_AI_MODEL;
+const extensionId=process.env.APPLYZEN_EXTENSION_ID || process.env.APPLYPILOT_EXTENSION_ID;
+if(!key||!model||!extensionId||!/^[a-p]{32}$/.test(extensionId))throw Error('Set OPENAI_API_KEY, APPLYZEN_AI_MODEL and APPLYZEN_EXTENSION_ID.');
 const allowedOrigin=`chrome-extension://${extensionId}`;
 const takeQuota=createQuotaLimiter();
 const schema={type:'object',properties:{questionId:{type:'string'},interpretation:{type:'object',properties:{intent:{type:'string'},requiredInformation:{type:'array',items:{type:'string'}},jobDependent:{type:'boolean'},expectedFormat:{type:'string'},constraints:{type:'array',items:{type:'string'}}},required:['intent','requiredInformation','jobDependent','expectedFormat','constraints'],additionalProperties:false},proposedAnswer:{type:'string'},supportingEvidenceIds:{type:'array',items:{type:'string'}},unsupportedClaims:{type:'array',items:{type:'string'}},uncertainClaims:{type:'array',items:{type:'string'}},clarificationRequired:{type:'boolean'}},required:['questionId','interpretation','proposedAnswer','supportingEvidenceIds','unsupportedClaims','uncertainClaims','clarificationRequired'],additionalProperties:false};
@@ -18,7 +18,7 @@ async function provider(body,kind='assist'){
   const isResume=kind==='resume',isBatch=kind==='batch';
   const modelInput=r=>({question:r.question,evidence:r.evidence,previousAnswers:r.previousAnswers,jobRequirements:r.jobRequirements||''});
   const input=isResume?{resumeText:body.text}:isBatch?{questions:body.requests.map(modelInput)}:modelInput(body);
-  const payload={model,instructions:isResume?resumeInstructions:isBatch?instructions+' Return exactly one result per question ID.':instructions,input:JSON.stringify(input),text:{format:{type:'json_schema',name:isResume?'applypilot_resume':isBatch?'applypilot_batch':'applypilot_assistance',strict:true,schema:isResume?resumeSchema:isBatch?batchSchema:schema}},max_output_tokens:isResume?1800:isBatch?Math.min(12000,Math.max(2400,body.requests.length*700)):700,store:false};
+  const payload={model,instructions:isResume?resumeInstructions:isBatch?instructions+' Return exactly one result per question ID.':instructions,input:JSON.stringify(input),text:{format:{type:'json_schema',name:isResume?'applyzen_resume':isBatch?'applyzen_batch':'applyzen_assistance',strict:true,schema:isResume?resumeSchema:isBatch?batchSchema:schema}},max_output_tokens:isResume?1800:isBatch?Math.min(12000,Math.max(2400,body.requests.length*700)):700,store:false};
   let response;
   for(let attempt=0;attempt<2;attempt++){
    response=await fetch('https://api.openai.com/v1/responses',{method:'POST',headers:{Authorization:`Bearer ${key}`,'Content-Type':'application/json'},body:JSON.stringify(payload),signal:controller.signal});
@@ -45,4 +45,4 @@ const server=http.createServer(async(req,res)=>{
  const answer=await provider(body,isResume?'resume':isBatch?'batch':'assist');res.setHeader('Content-Type','application/json');res.writeHead(200).end(JSON.stringify(answer));
  }catch(error){const status=error instanceof SyntaxError||error?.name==='ZodError'||error?.message==='Request too large'||error?.message==='Sensitive question excluded'||error?.message==='Duplicate evidence identifiers'||error?.message==='Batch context or question mismatch'?400:502;console.error('AI request failed:',status,error?.name||'Error');res.writeHead(status).end(JSON.stringify({error:status===400?'Invalid request':'AI service failed'}));}
 });
-server.listen(8787,'127.0.0.1',()=>console.log('ApplyPilot AI service listening on 127.0.0.1:8787'));
+server.listen(8787,'127.0.0.1',()=>console.log('ApplyZen AI service listening on 127.0.0.1:8787'));

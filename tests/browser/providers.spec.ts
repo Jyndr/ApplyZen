@@ -254,14 +254,14 @@ test.describe('Page assistance', () => {
           };
         };
         const value =
-          kind === 'applypilot_connection'
+          kind === 'applyzen_connection'
             ? { ok: true }
-            : kind === 'applypilot_resume'
+            : kind === 'applyzen_resume'
               ? {
                   facts: [{ path: 'skills.0', value: 'RareToolX', sourceExcerpt: 'RareToolX', uncertain: false }],
                   warnings: []
                 }
-              : kind === 'applypilot_batch'
+              : kind === 'applyzen_batch'
                 ? { results: payload.questions.map((q: any) => answer(q, payload.evidence || [])) }
                 : answer(payload);
         return new Response(
@@ -472,7 +472,7 @@ test.describe('Page assistance', () => {
       await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
       await expect(page.locator('#story')).toHaveValue('');
       const requests = await worker.evaluate(() => (globalThis as any).__aiRequests);
-      const assist = requests.find((r: any) => r.kind === 'applypilot_batch');
+      const assist = requests.find((r: any) => r.kind === 'applyzen_batch');
       const sent = assist.payload.questions[0];
       expect((sent.evidence || []).length + (sent.evidenceIds || []).length).toBeLessThanOrEqual(5);
       expect(JSON.stringify(assist)).toContain('distributed cache');
@@ -612,8 +612,8 @@ test.describe('Page assistance', () => {
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await expect(panel.getByRole('button', { name: 'Approve & fill' })).toHaveCount(2, { timeout: 6000 });
       const requests = await worker.evaluate(() => (globalThis as any).__aiRequests);
-      expect(requests.filter((r: any) => r.kind === 'applypilot_batch')).toHaveLength(1);
-      expect(requests.find((r: any) => r.kind === 'applypilot_batch').payload.questions).toHaveLength(2);
+      expect(requests.filter((r: any) => r.kind === 'applyzen_batch')).toHaveLength(1);
+      expect(requests.find((r: any) => r.kind === 'applyzen_batch').payload.questions).toHaveLength(2);
       await expect(page.locator('#first')).toHaveValue('');
       await expect(page.locator('#second')).toHaveValue('');
     } finally {
@@ -660,7 +660,7 @@ test.describe('Page assistance', () => {
       await expect
         .poll(async () =>
           worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
           )
         )
         .toBe(1);
@@ -674,7 +674,7 @@ test.describe('Page assistance', () => {
       await expect
         .poll(async () =>
           worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
           )
         )
         .toBe(1);
@@ -683,7 +683,7 @@ test.describe('Page assistance', () => {
         .poll(
           async () =>
             worker.evaluate(
-              () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+              () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
             ),
           { timeout: 6000 }
         )
@@ -693,7 +693,7 @@ test.describe('Page assistance', () => {
       await expect
         .poll(async () =>
           worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
           )
         )
         .toBe(2);
@@ -718,14 +718,14 @@ test.describe('Page assistance', () => {
       await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
       expect(
         await worker.evaluate(
-          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
         )
       ).toBe(2);
       await page.reload();
       await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
       expect(
         await worker.evaluate(
-          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
         )
       ).toBe(2);
       await expect(page.locator('#submit')).toBeHidden();
@@ -776,14 +776,14 @@ test.describe('Page assistance', () => {
         await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
         await expect(panel.getByRole('button', { name: 'Approve & fill' })).toHaveCount(count, { timeout: 10000 });
         const requests = await worker.evaluate(() =>
-          (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch')
+          (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch')
         );
         expect(requests).toHaveLength(1);
         expect(requests[0].payload.questions).toHaveLength(count);
         await panel.locator('#rescan-btn').click();
         expect(
           await worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
           )
         ).toBe(1);
         for (let i = 0; i < count; i++) await expect(page.locator(`#q${i}`)).toHaveValue('');
@@ -840,7 +840,7 @@ test.describe('Page assistance', () => {
       await panel.locator('#rescan-btn').click();
       expect(
         await worker.evaluate(
-          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+          () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
         )
       ).toBe(0);
     } finally {
@@ -890,7 +890,7 @@ test.describe('Page assistance', () => {
       await expect
         .poll(async () =>
           worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
           )
         )
         .toBe(1);
@@ -900,7 +900,7 @@ test.describe('Page assistance', () => {
         .poll(
           async () =>
             worker.evaluate(
-              () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applypilot_batch').length
+              () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
             ),
           { timeout: 7000 }
         )
@@ -1008,7 +1008,7 @@ test.describe('internship', () => {
         const body = JSON.parse(String(init?.body)),
           payload = JSON.parse(body.input);
         let result: any = { ok: true };
-        if (body.text.format.name === 'applypilot_batch') {
+        if (body.text.format.name === 'applyzen_batch') {
           (globalThis as any).batches.push(payload);
           const results = payload.questions.map(({ question: q, evidence: inline, evidenceIds }: any) => {
             const evidence = [
@@ -1495,7 +1495,7 @@ test.describe('internship', () => {
           const body = JSON.parse(String(init?.body));
           const payload = JSON.parse(body.input);
           const hasResumeSchema = Boolean(body.text?.format?.schema?.properties?.resumeIntelligence);
-          if (body.text?.format?.name === 'applypilot_batch') {
+          if (body.text?.format?.name === 'applyzen_batch') {
             (globalThis as any).__resumeBatches.push({ payload, hasResumeSchema });
             const q = payload.questions[0];
             const out = {
@@ -1672,10 +1672,10 @@ test.describe('internship', () => {
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await expect(panel.locator('#stop-scan-btn')).toBeVisible({ timeout: 6000 });
       await panel.locator('#stop-scan-btn').click();
-      await expect(panel.locator('#status')).toContainText('Stopped. ApplyPilot is inactive on this page.');
+      await expect(panel.locator('#status')).toContainText('Stopped. ApplyZen is inactive on this page.');
       await panel.locator('#start-scan-btn').click();
       await expect(panel.locator('#stop-scan-btn')).toBeVisible({ timeout: 6000 });
-      await expect(panel.locator('#status')).not.toContainText('Stopped. ApplyPilot is inactive on this page.');
+      await expect(panel.locator('#status')).not.toContainText('Stopped. ApplyZen is inactive on this page.');
     } finally {
       await context.close();
       cleanup();

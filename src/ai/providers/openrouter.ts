@@ -6,7 +6,7 @@ const base = 'https://openrouter.ai/api/v1';
 const headers = (key: string) => ({
   Authorization: `Bearer ${key}`,
   'Content-Type': 'application/json',
-  'X-OpenRouter-Title': 'ApplyPilot'
+  'X-OpenRouter-Title': 'ApplyZen'
 });
 export const openrouterProvider: AiProvider = {
   id: 'openrouter',

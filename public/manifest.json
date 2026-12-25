@@ -1,11 +1,24 @@
 {
   "manifest_version": 3,
-  "name": "ApplyPilot",
+  "name": "ApplyZen",
   "version": "0.4.0",
   "description": "Local candidate knowledge, document imports, and user-initiated universal form question extraction.",
   "permissions": ["storage", "sidePanel", "activeTab", "scripting"],
   "optional_host_permissions": ["http://*/*", "https://*/*", "https://generativelanguage.googleapis.com/*", "https://api.openai.com/*", "https://openrouter.ai/*"],
-  "action": { "default_title": "Open ApplyPilot" },
+  "icons": {
+    "16": "icons/applyzen-16.png",
+    "32": "icons/applyzen-32.png",
+    "48": "icons/applyzen-48.png",
+    "128": "icons/applyzen-128.png"
+  },
+  "action": {
+    "default_title": "Open ApplyZen",
+    "default_icon": {
+      "16": "icons/applyzen-16.png",
+      "24": "icons/applyzen-24.png",
+      "32": "icons/applyzen-32.png"
+    }
+  },
   "background": { "service_worker": "background.js", "type": "module" },
   "options_page": "index.html",
   "side_panel": { "default_path": "index.html" },

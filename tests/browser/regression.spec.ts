@@ -367,7 +367,7 @@ test('BR-10 RS-11 SEC-02 UI-11 isolated profiles and persisted cache after proce
   const { tmpdir } = await import('node:os');
   const path = await import('node:path');
   const { chromium } = await import('@playwright/test');
-  const dir = await mkdtemp(path.join(tmpdir(), 'applypilot-gate-'));
+  const dir = await mkdtemp(path.join(tmpdir(), 'applyzen-gate-'));
   const ext = path.resolve('dist');
   const profile = async (folder: string) => {
     const c = await chromium.launchPersistentContext(folder, {
