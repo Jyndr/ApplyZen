@@ -10,6 +10,7 @@ export function formatLimits(limits: UniversalQuestion['limits']): string {
     parts.push(`Select ${limits.minSelect}–${limits.maxSelect}`);
   else if (limits.maxSelect !== undefined) parts.push(`Select up to ${limits.maxSelect}`);
   else if (limits.minSelect !== undefined) parts.push(`Select at least ${limits.minSelect}`);
+  if (limits.minWords !== undefined) parts.push(`Min ${limits.minWords} words`);
   if (limits.wordLimit !== undefined) parts.push(`Max ${limits.wordLimit} words`);
   else if (limits.charLimit !== undefined) parts.push(`Max ${limits.charLimit} characters`);
   return parts.join(' · ');

@@ -530,3 +530,26 @@ a:focus-visible {
     max-width: 500px;
   }
 }
+
+/* Browser zoom can reduce a 320px panel to 160 CSS pixels. */
+@media (max-width: 310px) {
+  #app .compact-header {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .header-actions {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .header-actions .icon-btn {
+    width: 30px;
+    min-width: 0;
+  }
+  .setting-group {
+    padding: 10px;
+    overflow-wrap: anywhere;
+  }
+  .permission-row {
+    flex-wrap: wrap;
+  }
+}

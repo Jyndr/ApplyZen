@@ -6,7 +6,7 @@
   --surface-subtle: #FCFAF5;
   --surface-tint: #F0EBE1;
   --border: #DED9CE;
-  --border-strong: #DED9CE;
+  --border-strong: #878277;
   --text: #171717;
   --text-secondary: #706D65;
   --text-muted: #706D65;
@@ -16,9 +16,9 @@
   --primary-soft: #F0EBE1;
   --primary-border: #DED9CE;
   --warn-bg: #F0EBE1;
-  --warn-text: #706D65;
+  --warn-text: #67645D;
   --warn-border: #DED9CE;
-  --danger: #dc2626;
+  --danger: #BD2020;
   --danger-soft: #FCFAF5;
   --danger-border: #DED9CE;
   --radius-sm: 7px;
@@ -453,8 +453,9 @@ select {
   font-weight: 400;
   color: var(--text);
   background: var(--surface);
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border);
   border-radius: var(--radius-sm);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
   transition:
     border-color 140ms ease,
     box-shadow 140ms ease;

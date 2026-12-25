@@ -143,6 +143,11 @@ export function extractLimits(el: Element, text: string): QuestionLimits {
     if (el.maxLength > 0) limits.maxLength = el.maxLength;
     if (el.minLength > 0) limits.minLength = el.minLength;
   }
+  const range = text.match(/\b(\d{1,5})\s*(?:[-–—]|to)\s*(\d{1,5})[ -]+words?\b/i);
+  if (range && Number(range[1]) <= Number(range[2])) {
+    limits.minWords = Number(range[1]);
+    limits.wordLimit = Number(range[2]);
+  }
   const wordMatch =
     text.match(/\b(?:max(?:imum)?|up to|limit(?: of)?|no more than)\s*[:\-]?\s*(\d{1,5})\s+words?\b/i) ||
     text.match(/\b(\d{1,5})[\s-]+word\s+limit\b/i);
@@ -150,7 +155,7 @@ export function extractLimits(el: Element, text: string): QuestionLimits {
   const charMatch =
     text.match(
       /\b(?:max(?:imum)?|up to|limit(?: of)?|no more than)\s*[:\-]?\s*(\d{1,6})\s+(?:characters?|chars?)\b/i
-    ) || text.match(/\b(\d{1,6})[\s-]+char(?:acter)?\s+limit\b/i);
+    ) || text.match(/\bin (\d{1,6}) characters?\b/i) || text.match(/\b(\d{1,6})[\s-]+char(?:acter)?\s+limit\b/i);
   if (charMatch) limits.charLimit = Number(charMatch[1]);
 
   const numPat = '(\\d{1,2}|one|two|three|four|five|six|seven|eight|nine|ten)';

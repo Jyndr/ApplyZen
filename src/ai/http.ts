@@ -66,7 +66,9 @@ function formatHttpError(url: string, status: number, hints: { code: string; hin
       status
     );
   if (status === 429) {
-    if (/(?:insufficient_quota|quota|billing|exceeded your current quota|resource_exhausted)/.test(hints.hint))
+    if (
+      /(?:insufficient_quota|quota|billing|exceeded your current quota|resource_exhausted)/.test(hints.hint)
+    )
       return new ProviderError(
         'rate-limit',
         `${name} quota or billing limit was reached (429). Check your account quota or switch models.`,
@@ -116,11 +118,7 @@ function formatHttpError(url: string, status: number, hints: { code: string; hin
         `${name} rejected the selected model (${status}). Choose another model in Settings.`,
         status
       );
-    return new ProviderError(
-      'model',
-      `${name} rejected the request parameters (${status}).`,
-      status
-    );
+    return new ProviderError('model', `${name} rejected the request parameters (${status}).`, status);
   }
   return new ProviderError('provider', `${name} rejected the request (${status}).`, status);
 }
@@ -151,6 +149,7 @@ export async function providerJson(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
+    let hints: Awaited<ReturnType<typeof readErrorHints>>;
     try {
       response = await fetch(url, {
         method: isGet ? 'GET' : 'POST',
@@ -159,29 +158,36 @@ export async function providerJson(
         redirect: 'error',
         signal: controller.signal
       });
+      // The stream can stall even after fetch resolves with headers.
+      if (response.ok) {
+        try {
+          return await response.json();
+        } catch {
+          throw new ProviderError('response', name + ' returned an invalid JSON response.');
+        }
+      }
+      hints = await readErrorHints(response);
+      if (controller.signal.aborted) throw controller.signal.reason;
     } catch (error) {
-      if (error instanceof DOMException && error.name === 'AbortError')
-        throw new ProviderError('network', `${name} request timed out after ${Math.round(timeoutMs / 1000)}s.`);
+      if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError'))
+        throw new ProviderError(
+          'network',
+          `${name} request timed out after ${Math.round(timeoutMs / 1000)}s.`
+        );
+      if (error instanceof ProviderError) throw error;
       throw new ProviderError('network', `Could not reach ${name}.`);
     } finally {
       clearTimeout(timer);
     }
 
-    if (response.ok) {
-      try {
-        return await response.json();
-      } catch {
-        throw new ProviderError('response', `${name} returned an invalid JSON response.`);
-      }
-    }
-
     const status = response.status;
-    const hints = await readErrorHints(response);
     // Retry only temporary overload / gateway / rate-limit errors.
     // Permanent 4xx errors and POST 500 internal errors fail immediately to avoid wasted retries.
     const quotaExhausted =
       status === 429 &&
-      /(?:insufficient_quota|exceeded your current quota|billing)/.test(hints.hint);
+      /(?:insufficient_quota|exceeded your current quota|billing|quota (?:is )?exhausted|daily (?:limit|quota)|free tier quota exceeded)/.test(
+        hints.hint
+      );
     const retryable =
       !quotaExhausted &&
       (status === 503 || status === 502 || status === 504 || status === 429 || (isGet && status >= 500));
@@ -192,7 +198,9 @@ export async function providerJson(
         throw formatHttpError(url, status, hints);
       }
       const backoff = BASE_BACKOFF_MS * 2 ** attempt + Math.floor(Math.random() * 200);
-      await sleep(retryAfterMs !== undefined ? Math.max(250, retryAfterMs) : Math.min(MAX_RETRY_DELAY_MS, backoff));
+      await sleep(
+        retryAfterMs !== undefined ? Math.max(250, retryAfterMs) : Math.min(MAX_RETRY_DELAY_MS, backoff)
+      );
       continue;
     }
 

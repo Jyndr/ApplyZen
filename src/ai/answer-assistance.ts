@@ -1,3 +1,6 @@
+import { checkGeneralAnswer, generalQuestion } from './general-knowledge';
+import { scopedKnowledge } from '../features/resume/scoped-knowledge';
+import { runPageBatches } from './batch-plan';
 import { technicalTopics } from './technical-evidence';
 import { validateAnswerFormat, validateNarrative } from './answer-quality';
 import { z } from 'zod';
@@ -16,6 +19,7 @@ import { resolveCitations, selectedOptions, supportedChoice } from './answer-evi
 import {
   prepareAssistance,
   questionMeaning,
+  sameResume,
   scopeContext,
   staleReason,
   type ApplicationContext,
@@ -64,6 +68,7 @@ const validationFailure = z
 export type AiResult = z.infer<typeof aiResultSchema> | z.infer<typeof validationFailure>;
 export type AiEvidence = { id: string; text: string };
 export type AiRequest = {
+  fieldScope?: string;
   resumeHash?: string;
   applicationIdentity: string;
   applicationSession: string;
@@ -74,6 +79,7 @@ export type AiRequest = {
     general?: boolean;
     options: string[];
     limits: {
+      minWords?: number;
       wordLimit?: number;
       characterLimit?: number;
       maxLength?: number;
@@ -112,6 +118,10 @@ const minimize = (s: string) =>
     .join(' ')
     .trim();
 const retrievalAliases: Record<string, string[]> = {
+  backend: ['node.js', 'express.js', 'mongodb', 'redis', 'kafka', 'quorum-based'],
+  'server-side': ['node.js', 'express.js', 'mongodb', 'redis', 'kafka', 'quorum-based'],
+  databases: ['postgresql', 'mysql', 'mongodb', 'redis'],
+  security: ['integrity', 'presigned', 'scoped', 'authentication', 'authorization'],
   distributed: ['replication', 'queues', 'fault', 'storage', 'consensus'],
   github: ['repository'],
   availability: ['start', 'joining'],
@@ -191,7 +201,8 @@ function questionIntent(
   if (kind) return kind;
   if (/\b(?:skills?|tech(?:nical)? stack|technologies|tools|languages)\b/i.test(question)) return 'skills';
   if (/\b(?:projects?|built|architecture|system|repository|github)\b/i.test(question)) return 'projects';
-  if (/\b(?:experience|internship|worked|role|company|career|employment)\b/i.test(question)) return 'experience';
+  if (/\b(?:experience|internship|worked|role|company|career|employment)\b/i.test(question))
+    return 'experience';
   if (/\b(?:education|university|college|degree|coursework|graduation|gpa|cgpa)\b/i.test(question))
     return 'education';
   if (/\b(?:achievement|award|hackathon|certification|certificate|competition|contest)\b/i.test(question))
@@ -260,7 +271,8 @@ function rankSelectionFacts(
       return { e, score };
     })
     .sort(
-      (a, b) => b.score - a.score || Number(b.e.approved) - Number(a.e.approved) || a.e.id.localeCompare(b.e.id)
+      (a, b) =>
+        b.score - a.score || Number(b.e.approved) - Number(a.e.approved) || a.e.id.localeCompare(b.e.id)
     )
     .map((x) => x.e);
   return dedupeKnowledgeEntries(ranked).slice(0, 5);
@@ -289,7 +301,8 @@ function preferenceEvidenceEntries(state: State, question: string): KnowledgeEnt
   };
   const out: KnowledgeEntry[] = [];
   const push = (key: string, label: string) => {
-    if (['resume-extracted', 'ai-generated'].includes(k.provenance?.[`preferences.${key}`]?.origin || '')) return;
+    if (['resume-extracted', 'ai-generated'].includes(k.provenance?.[`preferences.${key}`]?.origin || ''))
+      return;
     const v = textOf(key);
     if (v)
       out.push({
@@ -313,7 +326,7 @@ function preferenceEvidenceEntries(state: State, question: string): KnowledgeEnt
       push('internshipDuration', 'Preferred internship duration');
     if (/\b(?:location|city|where)\b/i.test(question)) push('locations', 'Preferred locations');
   }
-  if (/\b(?:relocat|willing\s+to\s+move|move\s+to)\b/i.test(question)) {
+  if (/\b(?:relocat\w*|willing\s+to\s+move|move\s+to)\b/i.test(question)) {
     push('relocation', 'Relocation preference');
   }
   if (
@@ -326,7 +339,10 @@ function preferenceEvidenceEntries(state: State, question: string): KnowledgeEnt
   }
   return out;
 }
-function summarizeSkillsEntry(entries: KnowledgeEntry[], includeResumeIntel: boolean): KnowledgeEntry | undefined {
+function summarizeSkillsEntry(
+  entries: KnowledgeEntry[],
+  includeResumeIntel: boolean
+): KnowledgeEntry | undefined {
   const skillEntries = entries.filter(
     (e) =>
       (e.approved || (includeResumeIntel && e.id.startsWith('resume-intel:'))) &&
@@ -372,7 +388,9 @@ function rankHolisticOverview(
   const pick = (re: RegExp, max: number) =>
     dedupeKnowledgeEntries(
       entries
-        .filter((e) => (e.approved || (includeResumeIntel && e.id.startsWith('resume-intel:'))) && re.test(e.id))
+        .filter(
+          (e) => (e.approved || (includeResumeIntel && e.id.startsWith('resume-intel:'))) && re.test(e.id)
+        )
         .map((e) => ({ e, score: scoreByJob(e) }))
         .sort(
           (a, b) =>
@@ -445,10 +463,25 @@ function rankGeneralEvidence(
   const jobTerms = jobDependent && jobDescription ? expandedTerms(jobDescription) : undefined;
   const jobAll = jobTerms ? new Set([...jobTerms.direct, ...jobTerms.canonical]) : undefined;
   const intent = questionIntent(question);
+  const technical = technicalTopics(question);
+  // For an open overview, avoid spending all five slots repeating tools already
+  // visible in the example. Keep listed skills separate from demonstrated use.
+  if (scope === 'other' && /\b(?:strongest|primary|core) technical skills\b/i.test(question)) {
+    const examples = eligible.filter((e) => entryMatchesIntent(e.id, 'projects')).slice(0, 1);
+    const listed = eligible.filter((e) => entryMatchesIntent(e.id, 'skills'));
+    const redundant = (e: KnowledgeEntry) =>
+      examples.some((p) => p.text.toLowerCase().includes(e.text.toLowerCase()));
+    return dedupeKnowledgeEntries([
+      ...examples,
+      ...listed.sort((a, b) => Number(redundant(a)) - Number(redundant(b)))
+    ]).slice(0, 5);
+  }
   const scored = eligible
     .map((e) => {
       const terms = expandedTerms(e.text + ' ' + e.id.replace(/[:._]/g, ' '));
-      let qScore = 0;
+      const project = entryMatchesIntent(e.id, 'projects');
+      let qScore = project && technical.some((t) => technicalTopics(e.text, true).includes(t)) ? 3 : 0;
+      if (project && /\b(?:technical skills|security|databases?)\b/i.test(question)) qScore += 2;
       for (const t of terms.direct) {
         if (qTerms.direct.has(t)) qScore += 3;
         else if (qAll.has(t)) qScore += 2;
@@ -471,11 +504,12 @@ function rankGeneralEvidence(
     })
     .filter((x) => x.score > 0)
     .sort(
-      (a, b) => b.score - a.score || Number(b.e.approved) - Number(a.e.approved) || a.e.id.localeCompare(b.e.id)
+      (a, b) =>
+        b.score - a.score || Number(b.e.approved) - Number(a.e.approved) || a.e.id.localeCompare(b.e.id)
     )
     .map((x) => x.e);
-  if (!scored.length && intent === 'projects' && !isHolisticFitQuestion(question))
-    return dedupeKnowledgeEntries(eligible.filter((e) => entryMatchesIntent(e.id, intent))).slice(0, 2);
+  if (!scored.length && (scope === 'projects' || intent === 'projects') && !isHolisticFitQuestion(question))
+    return dedupeKnowledgeEntries(eligible.filter((e) => entryMatchesIntent(e.id, 'projects'))).slice(0, 2);
   return dedupeKnowledgeEntries(scored).slice(0, 5);
 }
 function relevantApprovedAnswers(
@@ -487,7 +521,18 @@ function relevantApprovedAnswers(
   const words = new Set(
     (question.toLowerCase().match(/[a-z][a-z0-9+#-]{2,}/g) || []).filter(
       (w) =>
-        !['your', 'what', 'which', 'this', 'that', 'have', 'with', 'about', 'describe', 'experience'].includes(w)
+        ![
+          'your',
+          'what',
+          'which',
+          'this',
+          'that',
+          'have',
+          'with',
+          'about',
+          'describe',
+          'experience'
+        ].includes(w)
     )
   );
   return Object.values(answers)
@@ -497,13 +542,16 @@ function relevantApprovedAnswers(
         a.value.trim() &&
         !sensitive.test(a.question) &&
         !personal.test(a.question) &&
+        sameResume(a.memory, app) &&
+        !/\b(?:like to learn|want to learn|interested in learning)\b/i.test(question) &&
         a.memory.context === scopeContext(a.memory.reuseScope, app) &&
         !staleReason(a, state) &&
         questionMeaning(a.question) !== questionMeaning(question)
     )
     .map((a) => ({
       a,
-      score: (a.question.toLowerCase().match(/[a-z][a-z0-9+#-]{2,}/g) || []).filter((w) => words.has(w)).length
+      score: (a.question.toLowerCase().match(/[a-z][a-z0-9+#-]{2,}/g) || []).filter((w) => words.has(w))
+        .length
     }))
     .filter((x) => x.score > 0)
     .sort((a, b) => b.score - a.score || b.a.savedAt.localeCompare(a.a.savedAt))
@@ -518,10 +566,17 @@ export function prepareAiRequest(
   answers: Record<string, StoredAnswer>,
   jobDescription = '',
   resumeContext?: { intelligence?: ResumeIntelligenceRecord; source?: Source }
-): { request?: AiRequest; reason: string } {
+): { request?: AiRequest; reason: string; localOnly?: boolean } {
   const full = [q.originalText, q.instructions, ...q.options].join(' ');
   if (item.status === 'failed' || q.autofillStatus === 'unsupported' || q.autofillStatus === 'manual-copy')
     return { reason: 'Website interaction needs manual attention' };
+  if (
+    q.certainty === 'unresolved' &&
+    /^(?:unlabeled field|question text unavailable|unresolved .*)$/i.test(q.originalText)
+  )
+    return { reason: 'Question text is unclear — review on the website' };
+  if (q.options.some((option) => instructionLike.test(option)))
+    return { reason: 'Options require manual review' };
   if (q.options.length > 30 || q.options.some((o) => o.length > 200))
     return { reason: 'Too many or oversized choices for a safe request' };
   if (
@@ -536,42 +591,57 @@ export function prepareAiRequest(
     return { reason: 'Sensitive or personal factual question' };
   if (q.answerState === 'has-value' || item.status === 'filled' || item.status === 'existing')
     return { reason: 'Already answered' };
-  if (item.value?.trim()) return { reason: 'A deterministic, saved, or reviewable candidate answer is available' };
+  if (item.value?.trim())
+    return { reason: 'A deterministic, saved, or reviewable candidate answer is available' };
   if (q.questionType === 'file' || q.questionType === 'composite-date' || q.questionType === 'matrix')
     return { reason: 'Complete this control manually' };
   const fact = applicationFact(q.originalText);
   if (fact === 'positionApplied') return { reason: 'Select the position for this application' };
-  if (q.options.some((option) => option !== redact(option))) return { reason: 'Options require manual review' };
+  if (q.options.some((option) => option !== redact(option)))
+    return { reason: 'Options require manual review' };
+  const source = resumeContext?.source;
+  if (source) app = { ...app, resumeHash: source.hash };
+  const scopedState =
+    source && state.knowledge ? { ...state, knowledge: scopedKnowledge(state.knowledge, source.id) } : state;
   const context = prepareAssistance(q.originalText, state, app, answers, {
     wordLimit: q.limits.wordLimit,
     characterLimit: q.limits.charLimit ?? q.limits.maxLength
   });
   if (context.approvedAnswers.length) return { reason: 'An approved saved answer is available' };
-  const general =
-    /\b(?:recommend|suggest|recommendation)\b/i.test(q.originalText) &&
-    /\b(?:research|paper|book|article|resource)\b/i.test(q.originalText) &&
-    !/\b(?:you (?:have|read|wrote|published)|your (?:own|publication|work))\b/i.test(q.originalText);
-  const scope = evidenceScope(q.originalText);
+  const questionText = minimize(q.originalText);
+  const instructions = minimize(q.instructions || '');
+  if (!questionText) return { reason: 'Question text contains only instructions' };
+  if (questionText.length > 4000 || instructions.length > 2000)
+    return { reason: 'Question or instructions too long for a safe request. Review manually.' };
+  const prompt = [questionText, instructions].filter(Boolean).join(' ');
+  const general = generalQuestion(prompt);
+  const scope = evidenceScope(prompt);
   const jobDependent =
+    !general &&
     ['fit', 'projects', 'other'].includes(scope) &&
     (/\b(?:projects?|skills?)\b/i.test(q.originalText) ||
-      isHolisticFitQuestion(q.originalText) ||
+      isHolisticFitQuestion(prompt) ||
       /\b(this (?:role|position|job)|company|join us|why (?:us|here)|most relevant|best project|top (?:\d+|three|two) skills)\b/i.test(
         q.originalText
       ));
-  const kind = ['projects', 'other'].includes(scope) ? selectionKind(q.originalText) : undefined;
+  const kind =
+    q.options.length && q.multiple && /\bskills?\b/i.test(prompt)
+      ? 'skills'
+      : ['projects', 'other'].includes(scope)
+        ? selectionKind(q.originalText)
+        : undefined;
   const roleContext = scope === 'fit' ? [app.role, jobDescription].filter(Boolean).join(' ') : jobDescription;
   const hasResumeIntel =
     !!resumeContext?.intelligence &&
     (!resumeContext.source || resumeContext.source.hash === resumeContext.intelligence.hash);
   const allEntries = hasResumeIntel
-    ? [...knowledgeEntries(state), ...resumeIntelligenceEntries(resumeContext!.intelligence!)]
-    : knowledgeEntries(state);
+    ? [...knowledgeEntries(state, source?.id), ...resumeIntelligenceEntries(resumeContext!.intelligence!)]
+    : knowledgeEntries(state, source?.id);
   const candidates = general
     ? []
     : kind
       ? rankSelectionFacts(kind, q.originalText, jobDescription, allEntries, q.options, hasResumeIntel)
-      : rankGeneralEvidence(q.originalText, roleContext, jobDependent, allEntries, hasResumeIntel, state);
+      : rankGeneralEvidence(prompt, roleContext, jobDependent, allEntries, hasResumeIntel, scopedState);
   const count = kind ? selectedCount(q.originalText) : undefined;
   if (kind && (!candidates.length || (count && candidates.length < count)))
     return { reason: 'Enough approved candidate choices are not available' };
@@ -579,7 +649,6 @@ export function prepareAiRequest(
     kind || general || fact || !['other', 'projects'].includes(scope)
       ? []
       : relevantApprovedAnswers(q.originalText, state, app, answers);
-  const prompt = [q.originalText, q.instructions].filter(Boolean).join(' ');
   const cleanText = (text: string) => minimize(requestsLink(prompt) ? text : withoutLinks(text));
   const maxCandidateSlots = Math.max(0, 5 - prior.length);
   const chosenCandidates = candidates.slice(0, maxCandidateSlots);
@@ -587,7 +656,7 @@ export function prepareAiRequest(
   const excerptLimit =
     hasResumeIntel &&
     resumeContext?.source &&
-    scope === 'other' &&
+    (scope === 'other' || (scope === 'projects' && !chosenCandidates.length)) &&
     !general &&
     !kind &&
     !fact &&
@@ -620,42 +689,75 @@ export function prepareAiRequest(
     if (seenTexts.has(key)) continue;
     seenTexts.add(key);
     priorEvidence.push({ id: `approved-answer:${answerOrder.indexOf(a)}`, text: clean });
-    previousAnswers.push({ question: a.question, value: clean });
+    previousAnswers.push({ question: minimize(a.question).slice(0, 1000), value: clean });
   }
   const evidence: AiEvidence[] = [
     ...chosenCandidates.map((e) => ({ id: e.id, text: minimize(focusedText(e, prompt)).slice(0, 1600) })),
     ...excerpts.map((ex) => ({ id: ex.id, text: cleanText(ex.text).slice(0, 600) })),
     ...priorEvidence
   ].filter((e) => e.text);
-  // A missing fact is still an unresolved question; the model must explicitly abstain.
-  const questionText = minimize(q.originalText).slice(0, 1000);
-  if (!questionText) return { reason: 'Question text contains only instructions' };
+  // Keep the structured request for diagnostics, but leave unknown personal facts
+  // with the candidate. A past job may still need clarification about current status.
+  const localOnly =
+    !general &&
+    (/\b(?:like to learn|want to learn|personally read|have you read|did you read)\b/i.test(prompt) ||
+      (/\b(?:relocat\w*|preferred (?:work|location))\b/i.test(prompt) &&
+        !evidence.some((e) => e.id.startsWith('preferences.'))) ||
+      (!evidence.length &&
+        (scope === 'preferences' ||
+          scope === 'experience' ||
+          (scope === 'current' && !scopedState.knowledge?.experience.length) ||
+          /\b(?:certificat\w*)\b/i.test(prompt))) ||
+      (/\b(?:how many|how much|what (?:was|is))\b.*\b(?:users|traffic|latency|uptime|throughput|percentage improvement)\b/i.test(
+        prompt
+      ) &&
+        !evidence.some((e) => /\d+\s*(?:users?|%|ms|requests?|seconds?)\b/i.test(e.text))));
+  const request: AiRequest = {
+    fieldScope: JSON.stringify([
+      q.questionType,
+      q.sectionContext,
+      q.multiple,
+      q.required,
+      q.frameId,
+      q.isRepeatedGroup ? q.id : undefined
+    ]),
+    ...(resumeContext?.source?.hash ? { resumeHash: resumeContext.source.hash } : {}),
+    applicationIdentity: app.identity,
+    applicationSession: app.session,
+    question: {
+      id: q.id,
+      text: questionText,
+      ...(instructions ? { description: instructions } : {}),
+      ...(general ? { general: true } : {}),
+      options: [...q.options],
+      limits: {
+        minWords: q.limits.minWords,
+        wordLimit: q.limits.wordLimit,
+        characterLimit: q.limits.charLimit ?? q.limits.maxLength,
+        maxLength: q.limits.maxLength,
+        minSelect: q.limits.minSelect,
+        maxSelect:
+          q.options.length && !q.multiple && q.questionType !== 'checkbox-group' ? 1 : q.limits.maxSelect,
+        exactSelect: q.limits.exactSelect ?? count
+      }
+    },
+    evidence,
+    previousAnswers,
+    ...(jobDependent && roleContext ? { jobRequirements: cleanText(roleContext).slice(0, 1500) } : {})
+  };
+  // Keep all question text and choices. Avoid failing a whole page if one
+  // field with a long option list cannot fit in the worker's per-item budget.
+  while (JSON.stringify(request).length > 15000) {
+    const last = evidence.at(-1);
+    if (!last || evidence.length === 1 || kind)
+      return { reason: 'Question context too large — review manually' };
+    if (last.id.startsWith('approved-answer:')) previousAnswers.pop();
+    evidence.pop();
+  }
   return {
-    reason: 'Eligible for optional AI assistance',
-    request: {
-      ...(resumeContext?.source?.hash ? { resumeHash: resumeContext.source.hash } : {}),
-      applicationIdentity: app.identity,
-      applicationSession: app.session,
-      question: {
-        id: q.id,
-        text: questionText,
-        ...(q.instructions ? { description: minimize(q.instructions).slice(0, 1000) } : {}),
-        ...(general ? { general: true } : {}),
-        options: [...q.options],
-        limits: {
-          wordLimit: q.limits.wordLimit,
-          characterLimit: q.limits.charLimit ?? q.limits.maxLength,
-          maxLength: q.limits.maxLength,
-          minSelect: q.limits.minSelect,
-          maxSelect:
-            q.options.length && !q.multiple && q.questionType !== 'checkbox-group' ? 1 : q.limits.maxSelect,
-          exactSelect: q.limits.exactSelect ?? count
-        }
-      },
-      evidence,
-      previousAnswers,
-      ...(jobDependent && roleContext ? { jobRequirements: cleanText(roleContext).slice(0, 1500) } : {})
-    }
+    request,
+    localOnly,
+    reason: localOnly ? 'Needs your input — no verified personal fact' : 'Eligible for optional AI assistance'
   };
 }
 export function validateAiResult(
@@ -736,14 +838,10 @@ export function validateAiResult(
       throw Error('AI response includes a skill absent from approved evidence.');
   }
   if (value && request.question.general) {
-    if (/\b\d+(?:[.,]\d+)*%?\b/.test(value))
-      throw Error('General recommendations cannot include unsupported dates or numbers.');
-    if (
-      /\b(?:I|me|my|our|we|doi|arxiv|isbn|et al|published|citation)\b|\[\d+\]|(?:\w+\.)+(?:org|com|edu|net|io)\b/i.test(
-        value
-      )
-    )
-      throw Error('General recommendations cannot include personal claims or unverified citations.');
+    if (!generalQuestion([request.question.text, request.question.description].join(' ')))
+      throw Error('Personal questions require candidate evidence.');
+    if (references.length) throw Error('General knowledge cannot cite candidate facts.');
+    checkGeneralAnswer(withoutLinks(value));
   } else if (value && !selected && !fact && !skillSelection) {
     value = validateNarrative(value, references, result.unsupportedClaims, result.uncertainClaims);
     if (value !== rawValue) {
@@ -752,6 +850,8 @@ export function validateAiResult(
       result.uncertainClaims = [];
     }
   }
+  if (value && limits.minWords !== undefined && value.split(/\s+/).length < limits.minWords)
+    throw Error('AI response is below the minimum word count.');
   if (result.unsupportedClaims.length) throw Error('AI response includes unsupported claims.');
   if (value && result.uncertainClaims.length) throw Error('AI response includes uncertain claims.');
   if (value && result.clarificationRequired)
@@ -815,7 +915,13 @@ export async function requestAi(request: AiRequest): Promise<{ response: AiRespo
         latencyMs: z.number().nonnegative()
       })
       .parse(parsed.usage);
-    const response = { result, usage, provider: parsed.provider, model: parsed.model, revision: parsed.revision };
+    const response = {
+      result,
+      usage,
+      provider: parsed.provider,
+      model: parsed.model,
+      revision: parsed.revision
+    };
     cache.set(key, response);
     if (cache.size > 100) cache.delete(cache.keys().next().value!);
     return { response, cacheHit: false };
@@ -829,7 +935,7 @@ export async function requestAiBatch(
 ): Promise<BatchAiResponse> {
   if (
     requests.length < 1 ||
-    requests.length > 30 ||
+    requests.length > 180 ||
     new Set(requests.map((r) => r.question.id)).size !== requests.length ||
     requests.some(
       (r) =>
@@ -839,23 +945,38 @@ export async function requestAiBatch(
         (resume && r.resumeHash && resume.hash !== r.resumeHash)
     )
   )
-    throw Error('AI batch requires 1–30 distinct questions from one application session.');
-  const version = await configuredVersion(),
-    keyFor = (r: AiRequest) => version + ':' + (resume?.hash || '') + ':' + aiCacheKey(r);
+    throw Error('AI page requires 1–180 distinct questions from one application session.');
+  const version = await configuredVersion();
+  return runPageBatches(requests, async (chunk) => {
+    if ((await configuredVersion()) !== version)
+      throw Error('AI provider changed during this request. Ask again.');
+    return sendChunk(chunk, version, onStage, retry, resume);
+  });
+}
+
+async function sendChunk(
+  requests: AiRequest[],
+  version: string,
+  onStage: ((stage: string) => void) | undefined,
+  retry: boolean,
+  resume?: ResumeBootstrapPayload
+): Promise<BatchAiResponse> {
+  const keyFor = (r: AiRequest) => version + ':' + (resume?.hash || '') + ':' + aiCacheKey(r);
   const batchKey = version + ':' + (resume?.hash || '') + ':' + JSON.stringify(requests.map(aiCacheKey));
   const inFlight = pendingBatches.get(batchKey);
   if (inFlight) return inFlight;
   const run = async (): Promise<BatchAiResponse> => {
-    const missing = requests.filter((r) => retry || !cache.has(keyFor(r)));
+    const existing = new Map(requests.map((r) => [keyFor(r), cache.get(keyFor(r))]));
+    const missing = requests.filter((r) => retry || !existing.get(keyFor(r)));
     const cacheHits = requests.length - missing.length;
     if (!missing.length) {
       const supplementalEvidence: Record<string, AiEvidence[]> = {};
       for (const r of requests) {
-        const extra = cache.get(keyFor(r))?.supplementalEvidence;
+        const extra = existing.get(keyFor(r))?.supplementalEvidence;
         if (extra?.length) supplementalEvidence[r.question.id] = extra;
       }
       return {
-        results: requests.map((r) => cache.get(keyFor(r))!.result),
+        results: requests.map((r) => existing.get(keyFor(r))!.result),
         usage: { inputTokens: 0, outputTokens: 0, latencyMs: 0 },
         cacheHits,
         calls: 0,
@@ -889,7 +1010,9 @@ export async function requestAiBatch(
       const extraMap = raw.supplementalEvidence || {};
       const validated = raw.result.results.map((value) => {
         const id =
-          typeof value === 'object' && value !== null ? (value as { questionId?: unknown }).questionId : undefined;
+          typeof value === 'object' && value !== null
+            ? (value as { questionId?: unknown }).questionId
+            : undefined;
         if (typeof id !== 'string' || seen.has(id) || !byId.has(id))
           throw Error('AI batch response has an unknown or duplicate question.');
         seen.add(id);
@@ -906,20 +1029,22 @@ export async function requestAiBatch(
         })
         .parse(raw.usage);
       for (const v of validated) {
-        cache.set(keyFor(v.request), {
+        const entry = {
           result: v.result,
           usage,
           ...(v.extra.length ? { supplementalEvidence: v.extra } : {})
-        });
+        };
+        cache.set(keyFor(v.request), entry);
+        existing.set(keyFor(v.request), entry);
         if (cache.size > 100) cache.delete(cache.keys().next().value!);
       }
       const supplementalEvidence: Record<string, AiEvidence[]> = {};
       for (const r of requests) {
-        const extra = cache.get(keyFor(r))?.supplementalEvidence;
+        const extra = existing.get(keyFor(r))?.supplementalEvidence;
         if (extra?.length) supplementalEvidence[r.question.id] = extra;
       }
       return {
-        results: requests.map((r) => cache.get(keyFor(r))!.result),
+        results: requests.map((r) => existing.get(keyFor(r))!.result),
         usage,
         cacheHits,
         calls: 1,

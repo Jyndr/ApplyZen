@@ -58,7 +58,7 @@ export const geminiProvider: AiProvider = {
           ? 'output token limit reached'
           : candidate.finishReason === 'SAFETY' || candidate.finishReason === 'RECITATION'
             ? `stopped for ${candidate.finishReason.toLowerCase()}`
-            : candidate.finishReason;
+            : 'generation stopped';
       throw new ProviderError('response', `Gemini did not complete a structured response (${reason}).`);
     }
     const output =

@@ -28,7 +28,7 @@ export const TEXT_PROMPT_CUE_RE =
   /^(?:full\s+name|first\s+name|last\s+name|your\s+name|email(?:\s+address)?|phone(?:\s+number)?|mobile(?:\s+number)?|current\s+location|address|city|country|linked\s*-?\s*in(?:\s+url|\s+profile)?|git\s*-?\s*hub(?:\s+url|\s+profile)?|portfolio(?:\s+url|\s+website)?|expected\s+(?:salary|ctc|compensation|lpa)|current\s+(?:salary|ctc|compensation|lpa)|notice\s+period|expected\s+graduation(?:\s+year)?|graduation\s+year|cgpa|gpa|university|college|institution|degree|skills?|work\s+authori[sz]ation|visa\s+sponsorship|willing\s+to\s+relocate|earliest\s+start\s+date|availability|cover\s+letter|resume|upload\s+(?:your\s+)?(?:resume|cv|cover\s+letter)|tell\s+us\s+(?:about|more)|describe\s+your|explain\s+(?:your|how|why)|share\s+(?:your|a\s+link)|why\s+(?:do\s+you|should\s+we|are\s+you|this)|what\s+(?:is|are|makes|projects?|motivates?)|how\s+many\s+years|are\s+you\s+(?:available|authorized|eligible|willing|legally))/i;
 
 const MAX_TEXT_LEN = 400;
-export const MAX_INSTRUCTIONS_LEN = 400;
+export const MAX_INSTRUCTIONS_LEN = 2001;
 export const MAX_OPTIONS = 250;
 
 export function cleanText(raw: string | null | undefined, max = MAX_TEXT_LEN): string {
@@ -51,9 +51,9 @@ export function normalizeQuestionText(raw: string): string {
     .trim();
 }
 
-export function isUsableLabel(text: string): boolean {
+export function isUsableLabel(text: string, max = 220): boolean {
   const cleaned = stripTrailingMarkers(text);
-  if (!cleaned || cleaned.length < 2 || cleaned.length > 220) return false;
+  if (!cleaned || cleaned.length < 2 || cleaned.length > max) return false;
   if (NON_LABEL_UI_RE.test(cleaned)) return false;
   if (/^__.*__$/.test(cleaned) || isGeneratedIdLabel(cleaned)) return false;
   if (/^\d+$/.test(cleaned)) return false;

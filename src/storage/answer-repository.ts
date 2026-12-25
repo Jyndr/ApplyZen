@@ -1,4 +1,6 @@
+import { z } from 'zod';
 import {
+  scopes,
   createMemory,
   questionMeaning,
   type ApplicationContext,
@@ -12,8 +14,31 @@ export function answerKey(question: string, url: string) {
   const u = new URL(url);
   return JSON.stringify([u.origin + u.pathname + u.search, question.trim().replace(/\s+/g, ' ')]);
 }
+const storedAnswer = z.object({
+  question: z.string(),
+  value: z.string(),
+  scope: z.string(),
+  savedAt: z.string(),
+  memory: z
+    .object({
+      version: z.literal(2),
+      reuseScope: z.enum(scopes),
+      context: z.string().min(1),
+      approvedAt: z.string().min(1),
+      sources: z.record(z.string(), z.string()),
+      snapshot: z.string(),
+      expiresAt: z.string().optional(),
+      resumeHash: z.string().min(1).optional(),
+      origin: z.enum(['user-provided', 'learned-approved']).optional()
+    })
+    .optional()
+});
 export async function approvedAnswers(): Promise<Record<string, Answer>> {
-  return ((await chrome.storage.local.get('approvedAnswers')).approvedAnswers as Record<string, Answer>) || {};
+  const raw = (await chrome.storage.local.get('approvedAnswers')).approvedAnswers;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  return Object.fromEntries(
+    Object.entries(raw).filter(([, value]) => storedAnswer.safeParse(value).success)
+  ) as Record<string, Answer>;
 }
 export async function remember(
   field: DetectedField,
@@ -66,7 +91,8 @@ export async function remember(
     set: (() => void) | undefined;
   if (scalar[canonical]) {
     const key = scalar[canonical] as 'name' | 'email' | 'phone';
-    if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value)) throw Error('Enter a valid email.');
+    if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
+      throw Error('Enter a valid email.');
     old = k[key];
     set = () => {
       k[key] = value;
@@ -101,7 +127,8 @@ export async function remember(
       k.provenance.location = { origin: 'user-provided' };
     };
   } else if (canonical === 'location' && !field.options?.length) {
-    old = k.legacy.location || [k.location.city, k.location.state, k.location.country].filter(Boolean).join(', ');
+    old =
+      k.legacy.location || [k.location.city, k.location.state, k.location.country].filter(Boolean).join(', ');
     set = () => {
       k.legacy.location = value;
       k.provenance.location = { origin: 'user-provided' };
@@ -113,7 +140,8 @@ export async function remember(
     (canonical !== 'availability' || field.type === 'date')
   ) {
     const key = pref[canonical];
-    const v = canonical === 'relocation' ? (value === 'true' ? 'Yes' : value === 'false' ? 'No' : value) : value;
+    const v =
+      canonical === 'relocation' ? (value === 'true' ? 'Yes' : value === 'false' ? 'No' : value) : value;
     old = String(k.preferences[key] || '');
     if (old === v) return true;
     set = () => {
@@ -133,13 +161,19 @@ export async function remember(
     : undefined;
   if (memory && reuse?.origin) memory.origin = reuse.origin;
   const key = memory
-    ? JSON.stringify([field.label, memory.reuseScope, memory.context])
+    ? JSON.stringify([
+        field.label,
+        memory.reuseScope,
+        memory.context,
+        ...(memory.resumeHash ? [memory.resumeHash] : [])
+      ])
     : answerKey(field.label, url);
   const equivalent = memory
     ? Object.entries(answers).find(
         ([, a]) =>
           a.memory?.reuseScope === memory.reuseScope &&
           a.memory.context === memory.context &&
+          a.memory.resumeHash === memory.resumeHash &&
           questionMeaning(a.question) === questionMeaning(field.label)
       )
     : undefined;

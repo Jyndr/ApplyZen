@@ -1,8 +1,15 @@
 import type { State } from '../../features/profile/candidate-model';
 import { knowledgeEntries, prepareAnswerContext, retrieve, type ReuseScope } from './retrieval';
-export type ApplicationContext = { identity: string; session: string; company?: string; role?: string };
+export type ApplicationContext = {
+  identity: string;
+  session: string;
+  resumeHash?: string;
+  company?: string;
+  role?: string;
+};
 export type Memory = {
   version: 2;
+  resumeHash?: string;
   reuseScope: ReuseScope;
   context: string;
   approvedAt: string;
@@ -11,7 +18,13 @@ export type Memory = {
   snapshot: string;
   origin?: 'user-provided' | 'learned-approved';
 };
-export type StoredAnswer = { question: string; scope: string; value: string; savedAt: string; memory?: Memory };
+export type StoredAnswer = {
+  question: string;
+  scope: string;
+  value: string;
+  savedAt: string;
+  memory?: Memory;
+};
 export const scopes: ReuseScope[] = [
   'application',
   'global-factual',
@@ -131,12 +144,13 @@ export function createMemory(
   if (expiresAt && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= Date.now()))
     throw Error('Choose a future review date.');
   const sources = Object.fromEntries(
-    retrieve(question, knowledgeEntries(state))
+    retrieve(question, knowledgeEntries(state, state.documents.find((d) => d.hash === app.resumeHash)?.id))
       .filter((e) => e.approved)
       .map((e) => [e.id, e.text])
   );
   return {
     version: 2,
+    ...(app.resumeHash ? { resumeHash: app.resumeHash } : {}),
     reuseScope: scope,
     context,
     approvedAt: new Date().toISOString(),
@@ -146,14 +160,20 @@ export function createMemory(
     origin: 'user-provided'
   };
 }
+export function sameResume(m: Memory, app: ApplicationContext) {
+  return m.resumeHash
+    ? m.resumeHash === app.resumeHash
+    : !app.resumeHash || ['preference', 'global-factual'].includes(m.reuseScope);
+}
 export function answerMatches(a: StoredAnswer, question: string, app: ApplicationContext) {
   const m = a.memory;
-  if (!m || questionMeaning(a.question) !== questionMeaning(question)) return false;
+  if (!m || !sameResume(m, app) || questionMeaning(a.question) !== questionMeaning(question)) return false;
   const required = restriction(question);
   if (required && m.reuseScope !== 'application' && m.reuseScope !== required) return false;
   // Project answers require the same question, including its project name; never guessed by similarity.
   return m.reuseScope === 'project'
-    ? questionMeaning(question).includes(m.context) && questionMeaning(a.question) === questionMeaning(question)
+    ? questionMeaning(question).includes(m.context) &&
+        questionMeaning(a.question) === questionMeaning(question)
     : m.context === scopeContext(m.reuseScope, app);
 }
 export function staleReason(a: StoredAnswer, state: State): string | undefined {
@@ -190,7 +210,9 @@ export function findAnswers(
       }
     })
     .map((answer) => ({ answer, stale: staleReason(answer, state) }))
-    .sort((a, b) => Number(!!a.stale) - Number(!!b.stale) || b.answer.savedAt.localeCompare(a.answer.savedAt));
+    .sort(
+      (a, b) => Number(!!a.stale) - Number(!!b.stale) || b.answer.savedAt.localeCompare(a.answer.savedAt)
+    );
 }
 
 /** Local, evidence-bearing handoff. This never authorizes a network request or generated claim. */

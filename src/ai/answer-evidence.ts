@@ -78,6 +78,13 @@ export function supportedChoice(option: string, question: string, cited: AiEvide
       cited.some((e) => employmentSupport(e, fact === 'currentEmployment'))
     );
   if (fact === 'positionApplied') return false;
+  const skill = question
+    .trim()
+    .match(
+      /^(?:do you know|are you familiar with|do you have (?:the )?skill(?:s)? (?:in|with)) ([\w.+#-]+)\??$/i
+    )?.[1];
+  if (skill && key === 'yes')
+    return cited.some((e) => /^skills\.\d+$/.test(e.id) && choiceKey(e.text) === choiceKey(skill));
   return cited.some(({ id, text }) => {
     if (fact === 'workPreference' && !/^preferences\.(?:workMode|employment)$/.test(id)) return false;
     if (fact === 'availability' && !/^preferences\.(?:noticePeriod|startDate)$/.test(id)) return false;

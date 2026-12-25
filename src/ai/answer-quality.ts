@@ -1,3 +1,4 @@
+import { knownPaperLink } from './general-knowledge';
 import { profileSupport } from './profile-claims';
 import { sourceFacts, technicalSupport, type SourceFacts } from './technical-evidence';
 import { isFitQuestion, linksIn, requestsLink, withoutLinks } from './answer-context';
@@ -33,12 +34,20 @@ const measures = (text: string) =>
   (text.toLowerCase().match(measure) || []).map((m) =>
     m === 'response time' ? 'latency' : m === 'costs' ? 'cost' : m
   );
-export function validateAnswerFormat(value: string, question: AiRequest['question'], references: AiEvidence[]) {
+export function validateAnswerFormat(
+  value: string,
+  question: AiRequest['question'],
+  references: AiEvidence[]
+) {
   const prompt = [question.text, question.description].join(' ');
   const urls = linksIn(value);
-  if (urls.length && !requestsLink(prompt)) throw Error('AI included a link that the question did not request.');
+  if (urls.length && !requestsLink(prompt))
+    throw Error('AI included a link that the question did not request.');
   const allowed = new Set(references.flatMap((e) => linksIn(e.text)));
-  if (urls.some((url) => !allowed.has(url))) throw Error('AI response includes an unverified link.');
+  if (urls.some((url) => !allowed.has(url) && !(question.general && knownPaperLink(prompt, url, value))))
+    throw Error('AI response includes an unverified link.');
+  if (question.general && requestsLink(prompt) && /\bpapers?\b/i.test(prompt) && urls.length !== 1)
+    throw Error('Include one verified paper link.');
   if (question.options.length) return;
   if (
     /^(?:[\[{]|```)/.test(value) ||
@@ -101,8 +110,13 @@ function claimSupport(claim: string, sources: SourceFacts[]): { error?: string; 
   if (profile.error) return profile;
   const technical = technicalSupport(claim, profile.jobsForClaim || sources);
   if (technical.error) return technical;
-  if (prospective.test(claim) && !profile.grounded && !numbers.length && !changes.length)
+  if (prospective.test(claim) && !profile.grounded && !numbers.length && !changes.length) {
+    const background = claim.match(
+      /\bmy (?:background|experience) (?:in|with) ([^,.]+?)(?: to | through |[.,]|$)/i
+    );
+    if (background && technicalSupport(background[1], sources).grounded) return { grounded: true };
     return { grounded: false };
+  }
   if (profile.grounded || technical.grounded || (labels.length && numbers.length)) return { grounded: true };
   if (inference.test(claim)) return { grounded: false };
   return { error: 'AI response includes a factual claim without supporting evidence.' };

@@ -9,6 +9,7 @@ import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalExtractionResult, UniversalQuestion } from '../../core/questions/question-model';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { Source } from '../../features/profile/candidate-model';
+import { scopedKnowledge } from '../../features/resume/scoped-knowledge';
 import { compatibleResumes } from '../../features/resume/resume-selection';
 import { approvedAnswers } from '../../storage/answer-repository';
 import { load } from '../../storage/candidate-repository';
@@ -52,7 +53,10 @@ export function buildPagePlan({
   outcomes,
   resumeOverrides
 }: PagePlanInput): FillPlanItem[] {
-  const doc = savedState?.documents.at(-1) || latestDocument;
+  const active = context.resumeHash
+    ? savedState?.documents.find((d) => d.hash === context.resumeHash)
+    : undefined;
+  const doc = active || savedState?.documents.at(-1) || latestDocument;
 
   const primaryFrameId = primary?.diagnostics.frameId;
   const scopeFields =
@@ -63,7 +67,7 @@ export function buildPagePlan({
     (f) => f.status !== 'ignored' && f.canonical === 'phoneCountryCode'
   );
 
-  const knowledge = savedState?.knowledge || knowledgeDraft;
+  const knowledge = scopedKnowledge(savedState?.knowledge || knowledgeDraft, active?.id);
   const fresh = buildFillPlan(allDetectedFields, knowledge, {
     resumeDocId: doc?.id,
     resumeName: doc?.name,
@@ -189,12 +193,17 @@ export function buildPagePlan({
       const v = outcome.verification;
       const verifiedOk =
         !v ||
-        (v.targetMatched && v.valueApplied && v.constraintsSatisfied && v.acceptedByPage && v.unrelatedUnchanged);
+        (v.targetMatched &&
+          v.valueApplied &&
+          v.constraintsSatisfied &&
+          v.acceptedByPage &&
+          v.unrelatedUnchanged);
       if (
         outcome.ok &&
         verifiedOk &&
         (field.currentValue === outcome.value ||
-          (field.existingValue && !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))
+          (field.existingValue &&
+            !(field.multiple && field.canonical === 'skills' && item.status === 'ready')))
       ) {
         drafts.delete(item.key);
         return {

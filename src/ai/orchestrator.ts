@@ -1,3 +1,5 @@
+import { papers } from './general-knowledge';
+import { requestsLink } from './answer-context';
 import { z } from 'zod';
 import { evidenceScope, focusedText, needsResumeContext } from './answer-context';
 import type { Source } from '../features/profile/candidate-model';
@@ -31,18 +33,20 @@ const pendingResumeHashes = new Map<string, Promise<unknown>>();
 const text = (max: number) => z.string().min(1).max(max);
 const requestSchema = z
   .object({
+    fieldScope: text(1000).optional(),
     resumeHash: text(128).optional(),
     applicationIdentity: text(1000),
     applicationSession: z.string().max(1000),
     question: z
       .object({
         id: text(200),
-        text: text(1000),
-        description: z.string().max(1000).optional(),
+        text: text(4000),
+        description: z.string().max(2000).optional(),
         general: z.boolean().optional(),
         options: z.array(text(200)).max(30),
         limits: z
           .object({
+            minWords: z.number().int().positive().optional(),
             wordLimit: z.number().int().positive().optional(),
             characterLimit: z.number().int().positive().optional(),
             maxLength: z.number().int().positive().optional(),
@@ -73,7 +77,9 @@ function checkedRequest(raw: unknown): AiRequest {
   const request = requestSchema.parse(raw);
   if (
     JSON.stringify(request).length > 15000 ||
-    sensitive.test([request.question.text, request.question.description, ...request.question.options].join(' ')) ||
+    sensitive.test(
+      [request.question.text, request.question.description, ...request.question.options].join(' ')
+    ) ||
     new Set(request.evidence.map((e) => e.id)).size !== request.evidence.length
   )
     throw Error('AI request is invalid or sensitive.');
@@ -86,7 +92,9 @@ async function readAppSettings(): Promise<{ pageAiConsent?: boolean; maxPerApp: 
     | undefined;
   return {
     pageAiConsent: settings?.pageAiConsent === true,
-    maxPerApp: normalizeMaxAiRequests(settings?.maxAiRequestsPerApplication ?? DEFAULT_MAX_AI_REQUESTS_PER_APP)
+    maxPerApp: normalizeMaxAiRequests(
+      settings?.maxAiRequestsPerApplication ?? DEFAULT_MAX_AI_REQUESTS_PER_APP
+    )
   };
 }
 
@@ -120,8 +128,8 @@ async function recordAppQuotaUse(applicationId: string): Promise<void> {
 
 export function compactBatchInput(
   requests: AiRequest[],
-  applicationId: string,
-  pageId: string,
+  _applicationId: string,
+  _pageId: string,
   resumeText?: string
 ) {
   const distinctJobReqs = [...new Set(requests.map((r) => r.jobRequirements || '').filter(Boolean))];
@@ -157,7 +165,11 @@ export function compactBatchInput(
       else inlineEvidence.push(e);
     }
     return {
-      question: r.question,
+      question: {
+        ...r.question,
+        options: r.question.options.length ? r.question.options : undefined,
+        limits: Object.values(r.question.limits).some((v) => v !== undefined) ? r.question.limits : undefined
+      },
       ...(evidenceIds.length ? { evidenceIds } : {}),
       ...(inlineEvidence.length ? { evidence: inlineEvidence } : {}),
       ...(r.previousAnswers.length ? { previousAnswers: r.previousAnswers } : {}),
@@ -171,8 +183,11 @@ export function compactBatchInput(
     };
   });
   return {
-    applicationId,
-    pageId,
+    ...(requests.some(
+      (r) => r.question.general && requestsLink([r.question.text, r.question.description].join(' '))
+    )
+      ? { references: Object.fromEntries(papers) }
+      : {}),
     ...(sharedJobReq ? { jobRequirements: sharedJobReq } : {}),
     ...(sharedEvidence.length ? { evidence: sharedEvidence } : {}),
     ...(resumeText ? { resumeText } : {}),
@@ -238,9 +253,11 @@ async function runAssistBatch(raw: unknown) {
   )
     throw Error('AI batch context mismatch.');
 
-  let resumeBootstrap: { sourceId: string; hash: string; minimizedText: string; truncated: boolean } | undefined;
+  let resumeBootstrap:
+    | { sourceId: string; hash: string; minimizedText: string; truncated: boolean }
+    | undefined;
   if (parsed.resume) {
-    const existingIntel = await getResumeIntelligence(parsed.resume.hash);
+    const existingIntel = await getResumeIntelligence(parsed.resume.hash, parsed.resume.text);
     if (!existingIntel) {
       const minimized = minimizeResumeText(parsed.resume.text);
       if (minimized) {
@@ -315,32 +332,41 @@ async function runAssistBatch(raw: unknown) {
         for (const fact of validatedResume.facts) {
           const parts = fact.path.split('.');
           if (!fact.uncertain && parts.length === 3)
-            aliases.set('resume-intel:' + fact.path.toLowerCase(), 'resume-intel:' + parts.slice(0, 2).join('.'));
+            aliases.set(
+              'resume-intel:' + fact.path.toLowerCase(),
+              'resume-intel:' + parts.slice(0, 2).join('.')
+            );
         }
         await saveResumeIntelligence(record);
         resumeIntelligenceSaved = true;
         freshIntelEvidence = resumeIntelligenceEntries(record).map((e) => ({ id: e.id, text: e.text }));
       } catch (err) {
         resumeIntelligenceWarning =
-          err instanceof Error ? err.message : 'Resume intelligence could not be validated.';
+          err instanceof Error && err.name === 'Error'
+            ? err.message
+            : 'Resume intelligence could not be validated.';
       }
     } else {
       resumeIntelligenceWarning = 'Resume intelligence was not returned by the provider.';
     }
   }
 
-  const shape = z
-    .object({ results: z.array(z.unknown()).length(requests.length) })
-    .strict()
-    .parse({ results: rawObject.results });
-  const byId = new Map(requests.map((r) => [r.question.id, r])),
-    seen = new Set<string>();
-  const supplementalEvidence: Record<string, AiEvidence[]> = {};
-  const results = shape.results.map((value) => {
+  const values = z.array(z.unknown()).max(60).parse(rawObject.results);
+  const byId = new Map<string, unknown>();
+  for (const value of values) {
     const id = value && typeof value === 'object' && 'questionId' in value ? value.questionId : undefined;
-    if (typeof id !== 'string' || seen.has(id) || !byId.has(id)) throw Error('AI batch result mismatch.');
-    seen.add(id);
-    const req = byId.get(id)!;
+    if (typeof id === 'string') byId.set(id, byId.has(id) ? undefined : value);
+  }
+  const supplementalEvidence: Record<string, AiEvidence[]> = {};
+  const results = requests.map((req) => {
+    const id = req.question.id;
+    const value = byId.get(id);
+    if (!value)
+      return {
+        questionId: id,
+        proposedAnswer: '' as const,
+        validationError: 'Missing or duplicate answer for this question.'
+      };
     try {
       const scope = evidenceScope(req.question.text);
       const supplemental = needsResumeContext(req)

@@ -2,7 +2,7 @@ import { applicationFact, confirmsEmployment } from '../core/questions/applicati
 import type { AiEvidence, AiRequest } from './answer-assistance';
 
 export const isFitQuestion = (text: string) =>
-  /\b(?:(?:good|great|strong|right|ideal|best|suitable|perfect) (?:fit|candidate|match)|hire you|stand out|value (?:will|can|would) you bring|bring to (?:this|the) (?:role|team|company)|why (?:you|us|here|this (?:role|company|position)|should we|do you want to join)|why are you (?:interested|qualified|suitable)|what makes you (?:qualified|suitable)|technical suitability)\b/i.test(
+  /\b(?:(?:good|great|strong|right|ideal|best|suitable|perfect) (?:fit|candidate|match)|hire (?:you|u)|what motivates you to join|what interests you about (?:this|our) company|why this organi[sz]ation|why do you want to work (?:here|with us|for us)|stand out|value (?:will|can|would) you bring|bring to (?:this|the) (?:role|team|company)|why (?:you|us|here|this (?:role|company|position)|should we|do you want to join)|why are you (?:interested|qualified|suitable)|what makes you (?:qualified|suitable)|technical suitability)\b/i.test(
     text
   );
 
@@ -41,8 +41,10 @@ export function evidenceScope(text: string) {
   )
     return 'links';
   if (
-    /\b(?:projects?|repository|repo|demo)\b/i.test(text) &&
-    !/\b(?:about yourself|your background)\b/i.test(text)
+    /\b(?:projects?|repository|repo|demo|technical (?:accomplishment|achievement|challenge|obstacle)|complex problem|scalable systems|what have you built)\b/i.test(
+      text
+    ) &&
+    !/\b(?:about yourself|tell us about your background)\b/i.test(text)
   )
     return 'projects';
   return 'other';
@@ -66,7 +68,8 @@ export function requestsLink(text: string) {
 
 const urlPattern =
   /(?:https?:\/\/|www\.|\b(?:github\.com|gitlab\.com|bitbucket\.org|linkedin\.com)\/)[^\s"'<>\]}]+/gi;
-export const linksIn = (text: string) => (text.match(urlPattern) || []).map((s) => s.replace(/[.,;:!?)]+$/, ''));
+export const linksIn = (text: string) =>
+  (text.match(urlPattern) || []).map((s) => s.replace(/[.,;:!?)]+$/, ''));
 export const withoutLinks = (text: string) => text.replace(urlPattern, '').trim();
 
 // Schema labels such as "role" are neither candidate facts nor relevance signals.
@@ -87,7 +90,8 @@ export function focusedText(entry: AiEvidence, text: string) {
   const scope = evidenceScope(text);
   const includeLinks = requestsLink(text);
   const clean = (s: string) => (includeLinks ? s : withoutLinks(s));
-  if (!entry.text.startsWith('{')) return scope === 'fit' ? clean(entry.text).slice(0, 450) : clean(entry.text);
+  if (!entry.text.startsWith('{'))
+    return scope === 'fit' ? clean(entry.text).slice(0, 450) : clean(entry.text);
   try {
     const row: Record<string, string> = JSON.parse(entry.text);
     if (scope === 'links') {
@@ -95,7 +99,8 @@ export function focusedText(entry: AiEvidence, text: string) {
       if (!/^https?:\/\//i.test(url)) return '';
       const site = text.match(/\b(?:linkedin|github|portfolio)\b/i)?.[0].toLowerCase();
       const host = new URL(url).hostname;
-      if (site && site !== 'portfolio' && host !== site + '.com' && !host.endsWith('.' + site + '.com')) return '';
+      if (site && site !== 'portfolio' && host !== site + '.com' && !host.endsWith('.' + site + '.com'))
+        return '';
       if (site === 'portfolio' && !/portfolio/i.test(row.type)) return '';
       return url;
     }
@@ -126,7 +131,15 @@ export function focusedText(entry: AiEvidence, text: string) {
       const v = typeof row[k] === 'string' ? clean(row[k]) : '';
       if (!v) return [];
       if (scope !== 'fit') return [[k, v.slice(0, 1000)]];
-      const excerpt = v.slice(0, k === 'personalContributions' ? Math.min(640, remaining) : 320);
+      // A project with no contribution field can reuse its full description
+      // across fit and project prompts without duplicating two clipped versions.
+      const limit =
+        k === 'description' && !row.personalContributions && !row.technologies
+          ? 1000
+          : k === 'personalContributions'
+            ? 640
+            : 320;
+      const excerpt = v.slice(0, Math.min(limit, remaining));
       remaining -= excerpt.length;
       return [[k, excerpt]];
     });

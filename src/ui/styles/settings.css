@@ -141,28 +141,23 @@
 #data-tools {
   margin-top: 12px;
 }
+.settings-column {
+  display: contents;
+}
+@media (max-width: 779px) {
+  .settings-body :is(.permissions, .developer, #advanced-memory-wrap) {
+    order: 1;
+  }
+}
 @media (min-width: 780px) {
   .settings-body {
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 16px;
-    grid-template-areas: 'general provider' 'permissions provider' 'developer security' 'memory security';
   }
-  .general {
-    grid-area: general;
-  }
-  #ai-configuration {
-    grid-area: provider;
-  }
-  .security {
-    grid-area: security;
-  }
-  .permissions {
-    grid-area: permissions;
-  }
-  .developer {
-    grid-area: developer;
-  }
-  #advanced-memory-wrap {
-    grid-area: memory;
+  .settings-column {
+    display: grid;
+    gap: 16px;
+    min-width: 0;
+    grid-template-columns: minmax(0, 1fr);
   }
 }

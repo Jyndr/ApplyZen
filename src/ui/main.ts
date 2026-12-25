@@ -12,7 +12,13 @@ import { recognize } from '../extraction/resume/resume-parser';
 import { blankKnowledge, knowledgeSchema, mergeKnowledge } from '../features/profile/candidate-knowledge';
 import { emptyState, projectPrompt, reportSchema, type Source } from '../features/profile/candidate-model';
 import { clear, load, save, storageBytes } from '../storage/candidate-repository';
-import { clearOriginals, deleteOriginal, download, getOriginal, saveOriginal } from '../storage/original-files';
+import {
+  clearOriginals,
+  deleteOriginal,
+  download,
+  getOriginal,
+  saveOriginal
+} from '../storage/original-files';
 import { loadSettings } from '../storage/settings-repository';
 import { mountAccessSettings } from './access-settings';
 import { mountScanner } from './application/application-controller';
@@ -73,8 +79,7 @@ function show(step: string) {
   }
   currentStep = step;
   app.dataset.screen = step;
-  $('workspace-nav').hidden =
-    (step === 'detect' && !isExpandedView) || !state.onboardingStarted;
+  $('workspace-nav').hidden = (step === 'detect' && !isExpandedView) || !state.onboardingStarted;
   if (step !== 'settings') {
     $<HTMLInputElement>('ai-api-key').value = '';
     $<HTMLInputElement>('ai-unlock-secret').value = '';
@@ -99,7 +104,8 @@ function show(step: string) {
     else b.removeAttribute('aria-current');
   }
 
-  $('profile-subnav').hidden = !['profile', 'preferences', 'knowledge'].includes(step) || !state.onboardingStarted;
+  $('profile-subnav').hidden =
+    !['profile', 'preferences', 'knowledge'].includes(step) || !state.onboardingStarted;
   $('upload-step').hidden = true;
   $('data-tools').hidden = !state.onboardingStarted || step !== 'settings';
   for (const [nav, active] of Object.entries({
@@ -111,7 +117,10 @@ function show(step: string) {
     if (active) $(nav).setAttribute('aria-current', 'page');
     else $(nav).removeAttribute('aria-current');
   }
-  app.classList.toggle('is-onboarding', !state.onboardingStarted && (step === 'upload' || step === 'profile'));
+  app.classList.toggle(
+    'is-onboarding',
+    !state.onboardingStarted && (step === 'upload' || step === 'profile')
+  );
   updateMinimizedSummary();
 }
 
@@ -122,7 +131,11 @@ function render(draft = state.knowledge || blankKnowledge()) {
   readProfile = editor(form, draft, quick);
   const heading = $('profile-section').querySelector('h2')!;
   const desc = $('profile-section').querySelector('p')!;
-  heading.textContent = quick ? (pending ? 'Review imported details' : 'Create your profile') : 'Your profile';
+  heading.textContent = quick
+    ? pending
+      ? 'Review imported details'
+      : 'Create your profile'
+    : 'Your profile';
   desc.textContent = quick
     ? 'Edit your details, then review the full profile before approving it.'
     : 'Open a section to review or edit your details.';
@@ -150,7 +163,11 @@ function render(draft = state.knowledge || blankKnowledge()) {
   const button = document.createElement('button');
   button.id = 'save-profile-btn';
   button.className = quick ? 'btn-save-dirty' : 'btn-save-clean';
-  button.textContent = pendingCount ? 'Save without confirming imports' : quick ? 'Save & finish' : 'Save profile';
+  button.textContent = pendingCount
+    ? 'Save without confirming imports'
+    : quick
+      ? 'Save & finish'
+      : 'Save profile';
   if (pendingCount || pending) {
     const notice = document.createElement('p');
     notice.className = 'pending-notice';
@@ -191,7 +208,11 @@ function render(draft = state.knowledge || blankKnowledge()) {
     const pre = document.createElement('pre');
     pre.className = 'extraction-debug';
     pre.textContent =
-      doc.text + '\n\nLinks:\n' + doc.links.join('\n') + '\n\nWarnings:\n' + doc.warnings.join('\n');
+      (doc.text || '') +
+      '\n\nLinks:\n' +
+      (doc.links || []).join('\n') +
+      '\n\nWarnings:\n' +
+      (doc.warnings || []).join('\n');
     const row = document.createElement('div');
     row.className = 'actions-row actions-row-start';
     const original = document.createElement('button');
@@ -202,7 +223,9 @@ function render(draft = state.knowledge || blankKnowledge()) {
       try {
         const file = await getOriginal(doc.id);
         if (!file) {
-          status('Original file unavailable for this older import. Import the same resume again to preserve it.');
+          status(
+            'Original file unavailable for this older import. Import the same resume again to preserve it.'
+          );
           return;
         }
         download(file, doc.name);
@@ -513,7 +536,9 @@ async function importFile(file: File) {
           );
         } catch (e) {
           status(
-            e instanceof Error ? e.message : 'AI resume interpretation is unavailable. Continue reviewing locally.'
+            e instanceof Error
+              ? e.message
+              : 'AI resume interpretation is unavailable. Continue reviewing locally.'
           );
         } finally {
           assist.disabled = false;
@@ -718,7 +743,15 @@ function updateMinimizedSummary() {
   scanBtn.hidden = !state.onboardingStarted;
 }
 
-const allowedPanels = new Set(['detect', 'profile', 'preferences', 'knowledge', 'upload', 'settings', 'history']);
+const allowedPanels = new Set([
+  'detect',
+  'profile',
+  'preferences',
+  'knowledge',
+  'upload',
+  'settings',
+  'history'
+]);
 const shouldAutoActivate =
   state.onboardingStarted &&
   (isExpandedView ? explicitActivate : !initialViewParam || initialViewParam === 'detect');
@@ -728,7 +761,8 @@ const scanner = mountScanner(
     getKnowledge: () => (readProfile ? readProfile() : state.knowledge || blankKnowledge()),
     getLatestDocument: () => state.documents.at(-1),
     getDocumentsCount: () => state.documents.length,
-    getPendingImportsCount: () => pendingClaims(readProfile ? readProfile() : state.knowledge || blankKnowledge()).length,
+    getPendingImportsCount: () =>
+      pendingClaims(readProfile ? readProfile() : state.knowledge || blankKnowledge()).length,
     targetTabId: paramTabId,
     autoActivate: shouldAutoActivate,
     onSiteAccessChanged: () => void refreshAccess(),
@@ -836,7 +870,25 @@ function setMinimized(minimized: boolean) {
   }
 }
 
-action('collapse-panel-btn', () => {
+action('collapse-panel-btn', async () => {
+  if (isExpandedView && typeof chrome.sidePanel?.open === 'function') {
+    expand.click();
+    return;
+  }
+  // Browser-owned panels have no current extension tab. Preserve the compact
+  // summary in standalone views and browsers without the panel close API.
+  if (!isExpandedView && typeof chrome.sidePanel?.close === 'function' && !(await chrome.tabs.getCurrent())) {
+    const { id } = await chrome.windows.getCurrent();
+    if (id !== undefined) {
+      await scanner.suspendForCollapse();
+      try {
+        await chrome.sidePanel.close({ windowId: id });
+        return;
+      } catch {
+        // Fall back to the in-panel summary if this browser cannot close it.
+      }
+    }
+  }
   setMinimized(!app.classList.contains('is-minimized'));
 });
 action('minimized-expand-btn', () => {
@@ -863,10 +915,14 @@ action('open-full-view', async () => {
         const currentWin = await chrome.windows?.getCurrent().catch(() => undefined);
         if (currentWin?.id !== undefined) opening = chrome.sidePanel.open({ windowId: currentWin.id });
       }
+      if (!opening) {
+        status('Side panel unavailable in this browser. Continue in this tab.');
+        return;
+      }
+      await opening;
       await scanner.suspendForCollapse();
-      if (opening) await opening;
       if (targetTab !== undefined) await chrome.tabs.update(targetTab, { active: true }).catch(() => {});
-      if (opening) window.close();
+      window.close();
       return;
     }
 
@@ -917,7 +973,8 @@ chrome.runtime.onMessage.addListener((msg) => {
   const nextPanel = typeof msg.panel === 'string' && allowedPanels.has(msg.panel) ? msg.panel : 'detect';
   show(nextPanel);
   if (nextPanel === 'history') void renderHistory();
-  if (nextPanel === 'settings') void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));
+  if (nextPanel === 'settings')
+    void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));
   if (msg.activate && typeof msg.tabId === 'number') {
     if (!scanner.isActive() || scanner.getTargetTabId() !== msg.tabId) {
       void scanner.scan(msg.tabId);
@@ -940,4 +997,5 @@ const initialDefault = !state.onboardingStarted
     : 'detect';
 show(initialDefault);
 if (initialDefault === 'history') void renderHistory();
-if (initialDefault === 'settings') void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));
+if (initialDefault === 'settings')
+  void settingsReady.then(() => Promise.all([renderHistory(), refreshAccess()]));

@@ -55,10 +55,10 @@ export function explicitLabelCandidates(
   if (labelledBy) {
     const parts = labelledBy
       .split(/\s+/)
-      .map((id) => cleanText(rootLookupById(el, doc, id)?.textContent))
+      .map((id) => cleanText(rootLookupById(el, doc, id)?.textContent, 4001))
       .filter(Boolean);
-    const joined = cleanText(parts.join(' '));
-    if (joined && isUsableLabel(joined)) {
+    const joined = cleanText(parts.join(' '), 4001);
+    if (joined && isUsableLabel(joined, 4001)) {
       candidates.push({
         text: joined,
         strategy: 'explicit-association',
@@ -69,8 +69,8 @@ export function explicitLabelCandidates(
     }
   }
 
-  const ariaLabel = cleanText(el.getAttribute('aria-label'));
-  if (ariaLabel && isUsableLabel(ariaLabel)) {
+  const ariaLabel = cleanText(el.getAttribute('aria-label'), 4001);
+  if (ariaLabel && isUsableLabel(ariaLabel, 4001)) {
     candidates.push({
       text: ariaLabel,
       strategy: 'explicit-association',
@@ -87,10 +87,10 @@ export function explicitLabelCandidates(
       (root instanceof ShadowRoot ? root.querySelector(`label[for="${CSS.escape(id)}"]`) : null) ||
       doc.querySelector(`label[for="${CSS.escape(id)}"]`);
     if (labelEl) {
-      const txt = cleanText(labelEl.textContent);
+      const txt = cleanText(labelEl.textContent, 4001);
       const isGenericUpload =
         el instanceof HTMLInputElement && el.type.toLowerCase() === 'file' && GENERIC_UPLOAD_BTN_RE.test(txt);
-      if (txt && !isGenericUpload && isUsableLabel(txt)) {
+      if (txt && !isGenericUpload && isUsableLabel(txt, 4001)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',
@@ -107,7 +107,7 @@ export function explicitLabelCandidates(
     const appLabel = wrapping.querySelector('.application-label');
     if (appLabel && !appLabel.contains(el)) {
       const txt = readCleanHeadingOrLabel(appLabel);
-      if (txt && isUsableLabel(txt)) {
+      if (txt && isUsableLabel(txt, 4001)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',
@@ -123,8 +123,8 @@ export function explicitLabelCandidates(
           'input, textarea, select, [role="combobox"], [role="listbox"], button, a, svg, script, style, .application-field, .dropdown-container, .dropdown-no-results, [aria-live], [role="status"], [role="alert"], .resume-upload-failure, .resume-upload-working, .resume-upload-success, [style*="display: none"], [style*="display:none"]'
         )
         .forEach((child) => child.remove());
-      const txt = cleanText(clone.textContent);
-      if (txt && isUsableLabel(txt)) {
+      const txt = cleanText(clone.textContent, 4001);
+      if (txt && isUsableLabel(txt, 4001)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',

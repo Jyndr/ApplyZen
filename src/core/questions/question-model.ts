@@ -108,6 +108,7 @@ export interface QuestionValidation {
 export interface QuestionLimits {
   maxLength?: number;
   minLength?: number;
+  minWords?: number;
   wordLimit?: number;
   charLimit?: number;
   minSelect?: number;

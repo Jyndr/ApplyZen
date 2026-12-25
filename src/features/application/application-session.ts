@@ -1,6 +1,7 @@
 import type { ApplicationHistoryEntry } from '../../core/questions/question-model';
 export type SessionMeta = {
   tabId: number;
+  resumeChoice?: {id:string; identity:string};
   sessionId: string;
   url: string;
   title?: string;
@@ -92,7 +93,7 @@ export function markApplicationSession(
   state: ApplicationSessionRecord['submissionState'],
   evidence: string[]
 ): Promise<void> {
-  terminalStates.set(id, { state, evidence });
+  if (state !== 'stopped') terminalStates.set(id, { state, evidence });
   const work = queue.then(async () => {
     const all = await listSessions();
     const index = all.findIndex((s) => s.id === id);

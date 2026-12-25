@@ -1,4 +1,5 @@
 import './ai-messages';
+import { readTabSession, saveTabSession, tabKey } from '../storage/tab-session';
 // Minimal MV3 service worker: stays completely inactive during normal browsing.
 // Clicking the toolbar icon IS the explicit user authorization to open the side panel
 // and immediately scan the clicked tab. Zero automatic background detection.
@@ -38,12 +39,13 @@ function configureSidePanel() {
   void chrome.action.setBadgeBackgroundColor({ color: '#171717' });
 }
 
-function recordToolbarActivation(tabId: number, url?: string) {
+function recordToolbarActivation(tabId: number, windowId: number, url?: string) {
   if (!chrome.storage.session) return;
   void chrome.storage.session
     .set({
       applypilotActivation: {
         tabId,
+        windowId,
         url: url || '',
         activatedAt: Date.now()
       }
@@ -55,7 +57,7 @@ chrome.action.onClicked.addListener((tab) => {
   const tabId = tab.id;
   if (tabId === undefined) return;
   // Record explicit user authorization before opening the panel.
-  recordToolbarActivation(tabId, tab.url);
+  recordToolbarActivation(tabId, tab.windowId, tab.url);
   // Call sidePanel.open synchronously inside the user gesture so Chrome/Brave preserves it.
   if (chrome.sidePanel?.open) {
     void chrome.sidePanel.open({ tabId }).catch(() => {
@@ -63,6 +65,8 @@ chrome.action.onClicked.addListener((tab) => {
         void chrome.sidePanel.open({ windowId: tab.windowId }).catch(() => {});
       }
     });
+  } else {
+    void chrome.tabs.create({ url: chrome.runtime.getURL('index.html?view=full&activate=1&tabId=' + tabId) });
   }
   // Preload the dormant content.js listener ONLY on the explicitly clicked tab
   // (zero scanning, zero observers, zero popups until the panel sends applypilot:start-scan).
@@ -70,7 +74,9 @@ chrome.action.onClicked.addListener((tab) => {
     void chrome.scripting
       .executeScript({ target: { tabId, allFrames: true }, files: ['content.js'] })
       .catch(() =>
-        chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['content.js'] }).catch(() => {})
+        chrome.scripting
+          .executeScript({ target: { tabId, frameIds: [0] }, files: ['content.js'] })
+          .catch(() => {})
       );
   }
 });
@@ -86,6 +92,7 @@ configureSidePanel();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   pendingNavByTab.delete(tabId);
+  void chrome.storage.session.remove(tabKey(tabId));
   clearBadge(tabId);
 });
 
@@ -100,15 +107,11 @@ function originOf(url?: string): string {
 
 chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (info.url && !info.status) {
-    const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
-      | import('../features/application/application-session').SessionMeta
-      | undefined;
+    const meta = await readTabSession(tabId);
     if (meta?.tabId === tabId && !meta.stopped && meta.sessionId) {
       const curOrigin = originOf(info.url);
       if (curOrigin && curOrigin === originOf(meta.url)) {
-        await chrome.storage.session.set({
-          applypilotSessionMeta: { ...meta, url: info.url, updatedAt: Date.now() }
-        });
+        await saveTabSession({ ...meta, url: info.url, updatedAt: Date.now() });
       }
     }
     return;
@@ -120,9 +123,7 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
   if (info.status === 'complete') {
     const curOrigin = originOf(tab.url);
     const nav = await pendingNavByTab.get(tabId);
-    const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
-      | import('../features/application/application-session').SessionMeta
-      | undefined;
+    const meta = await readTabSession(tabId);
     if (nav) {
       pendingNavByTab.delete(tabId);
       if (Date.now() > nav.expiresAt) {
@@ -130,13 +131,11 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
       } else {
         if (!curOrigin || curOrigin !== nav.origin) return;
         if (meta?.tabId !== tabId || meta.sessionId !== nav.sessionId || meta.stopped) return;
-        await chrome.storage.session.set({
-          applypilotSessionMeta: {
-            ...meta,
-            url: tab.url || meta.url,
-            checkSubmission: nav.isFinalSubmission,
-            updatedAt: Date.now()
-          }
+        await saveTabSession({
+          ...meta,
+          url: tab.url || meta.url,
+          checkSubmission: nav.isFinalSubmission,
+          updatedAt: Date.now()
         });
         void chrome.runtime
           .sendMessage({
@@ -159,13 +158,11 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
       curOrigin &&
       curOrigin === originOf(meta.url)
     ) {
-      await chrome.storage.session.set({
-        applypilotSessionMeta: {
-          ...meta,
-          url: tab.url || meta.url,
-          checkSubmission: false,
-          updatedAt: Date.now()
-        }
+      await saveTabSession({
+        ...meta,
+        url: tab.url || meta.url,
+        checkSubmission: false,
+        updatedAt: Date.now()
       });
       void chrome.runtime
         .sendMessage({

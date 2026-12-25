@@ -128,6 +128,7 @@ export const workspaceMarkup = `
 <section id="settings-section" class="card" hidden>
   <h2>Settings</h2>
   <div class="settings-body">
+    <div class="settings-column">
     <section class="setting-group general">
       <h3>General</h3>
       <label class="settings-toggle"><input id="setting-autofill" type="checkbox"><span>Auto-fill verified fields</span></label>
@@ -136,23 +137,6 @@ export const workspaceMarkup = `
       <label class="settings-toggle"><input id="setting-page-ai" type="checkbox"><span>Automatic page assistance</span></label>
       <p>Allow unresolved questions, choices, job context and relevant approved facts to go to your provider. Charges may apply. On the first eligible request for a resume version, extracted resume text is included once to save reusable structured intelligence.</p>
       <label>Max AI requests per application<input id="setting-ai-max-requests" type="number" min="1" max="20" step="1" value="4"></label>
-    </section>
-    <section id="ai-configuration" class="setting-group">
-      <h3>AI provider</h3>
-      <p id="ai-connection-status" role="status">Checking saved configuration…</p>
-      <label>Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
-      <label>Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
-      <button id="ai-validate" type="button" class="btn-secondary btn-sm">Test connection &amp; load models</button>
-      <label>Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
-    </section>
-    <section class="setting-group security">
-      <h3>Security</h3>
-      <label>Key storage<select id="ai-storage"><option value="session">This browser session</option><option value="encrypted">Future sessions, encrypted</option></select></label>
-      <p id="storage-hint"></p>
-      <label id="secret-field" hidden>Unlock secret<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="At least 12 characters"><small>Choose a local secret separate from the provider API key. If lost, replace the encrypted key.</small></label>
-      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock saved key</button><button id="ai-save" type="button">Save configuration</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
-      <p>Saving runs a small model test that may incur a charge.</p>
-      <p id="security-status" aria-live="polite" hidden></p>
     </section>
     <section class="setting-group permissions">
       <h3>Browser permissions</h3>
@@ -172,6 +156,26 @@ export const workspaceMarkup = `
       <summary>Saved answer memory</summary>
       <div id="advanced-memory-list"></div>
     </details>
+    </div>
+    <div class="settings-column">
+    <section id="ai-configuration" class="setting-group">
+      <h3>AI provider</h3>
+      <p id="ai-connection-status" role="status">Checking saved configuration…</p>
+      <label>Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
+      <label>Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
+      <button id="ai-validate" type="button" class="btn-secondary btn-sm">Test connection &amp; load models</button>
+      <label>Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
+    </section>
+    <section class="setting-group security">
+      <h3>Security</h3>
+      <label>Key storage<select id="ai-storage"><option value="session">This browser session</option><option value="encrypted">Future sessions, encrypted</option></select></label>
+      <p id="storage-hint"></p>
+      <label id="secret-field" hidden>Unlock secret<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="At least 12 characters"><small>Choose a local secret separate from the provider API key. If lost, replace the encrypted key.</small></label>
+      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock saved key</button><button id="ai-save" type="button">Save configuration</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
+      <p>Saving runs a small model test that may incur a charge.</p>
+      <p id="security-status" aria-live="polite" hidden></p>
+    </section>
+    </div>
   </div>
 </section>
 <section id="history-section" class="card" hidden>

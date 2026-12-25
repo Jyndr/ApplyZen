@@ -13,6 +13,13 @@ import type {
 import { type PageReview } from '../../storage/page-review';
 import { type FillOutcome } from './page-plan';
 
+function sanitized(text: string) {
+  return text
+    .replace(/[\w.+-]+@[\w.-]+\.[a-z]+/gi, '[email]')
+    .replace(/\+?\d[\d\s().-]{7,}\d/g, '[phone]')
+    .replace(/\b\d+\s+[\w .-]{1,60}\b(?:street|road|lane|drive|avenue|st|rd|ave|ln)\b/gi, '[address]');
+}
+
 interface DiagnosticsInput {
   frameResults: ReadonlyMap<number, UniversalExtractionResult>;
   activeSessionId: string;
@@ -86,7 +93,9 @@ export function renderDiagnostics({
   const resolved = plan.filter(
     (p) =>
       !aiApproved.has(p.key) &&
-      (p.status === 'ready' || p.status === 'filled' || (p.status === 'existing' && !!outcomes.get(p.key)?.ok))
+      (p.status === 'ready' ||
+        p.status === 'filled' ||
+        (p.status === 'existing' && !!outcomes.get(p.key)?.ok))
   ).length;
   for (const [k, v] of [
     ['Session', activeSessionId],
@@ -104,7 +113,7 @@ export function renderDiagnostics({
       'Excluded',
       candidates
         .filter((c) => !c.request)
-        .map((c) => c.q.originalText + ' — ' + c.reason)
+        .map((c) => 'Q' + (c.q.order + 1) + ' — ' + c.reason)
         .join(' · ') || 'None'
     ],
     ['Active region', activeRegionInfo ? `${activeRegionInfo.label} (${activeRegionInfo.kind})` : 'document'],
@@ -126,7 +135,7 @@ export function renderDiagnostics({
     const dt = document.createElement('dt');
     dt.textContent = k;
     const dd = document.createElement('dd');
-    dd.textContent = v;
+    dd.textContent = sanitized(v);
     dl.append(dt, dd);
   }
   body.append(dl);
@@ -152,17 +161,17 @@ export function renderDiagnostics({
       const ver = out?.verification
         ? `target=${out.verification.targetMatched} applied=${out.verification.valueApplied} constraints=${out.verification.constraintsSatisfied} accepted=${out.verification.acceptedByPage} unrelatedUnchanged=${out.verification.unrelatedUnchanged}`
         : 'none';
-      li.textContent = [
-        `Q: ${q.originalText}${q.instructions ? ` (${q.instructions})` : ''}`,
-        `type=${q.questionType}${q.options.length ? ` options=[${q.options.slice(0, 6).join(', ')}${q.options.length > 6 ? '…' : ''}]` : ''}`,
-        `req=${q.required}${limParts.length ? ` constraints=${limParts.join(',')}` : ''}`,
-        `intent=${field?.canonical || q.canonical || 'unknown'}`,
-        `decision=${item?.decision || 'none'}`,
-        `answer=${item?.displayValue || item?.value || '—'}`,
-        `reason=${item?.decisionReason || item?.note || '—'}`,
-        `evidence=[${(item?.evidence || q.evidence || []).join('; ')}]`,
-        `verify=[${ver}]`
-      ].join(' | ');
+      li.textContent = sanitized(
+        [
+          `Q${q.order + 1} type=${q.questionType} options=${q.options.length}`,
+          `req=${q.required}${limParts.length ? ` constraints=${limParts.join(',')}` : ''}`,
+          `intent=${field?.canonical || q.canonical || 'unknown'}`,
+          `decision=${item?.decision || 'none'}`,
+          `state=${q.answerState}`,
+          `strategies=${q.strategies.join(',')}`,
+          `verify=[${ver}]`
+        ].join(' | ')
+      );
       ul.append(li);
     }
     body.append(qTitle, ul);
@@ -176,7 +185,7 @@ export function renderDiagnostics({
     ul.className = 'ux-sublist';
     for (const tc of allTextCandidates) {
       const li = document.createElement('li');
-      li.textContent = tc.originalText;
+      li.textContent = sanitized(tc.originalText);
       ul.append(li);
     }
     body.append(p, ul);
@@ -190,7 +199,7 @@ export function renderDiagnostics({
     ul.className = 'ux-sublist';
     for (const l of limitations) {
       const li = document.createElement('li');
-      li.textContent = l;
+      li.textContent = sanitized(l);
       ul.append(li);
     }
     body.append(limTitle, ul);

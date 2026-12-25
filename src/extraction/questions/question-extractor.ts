@@ -123,7 +123,7 @@ export function extractUniversalDocument(
     return activeRegionEl.contains(el);
   };
   const strategiesUsed = new Set<ExtractionStrategy>();
-  const limitations: string[] = [];
+  const limitations: string[] = ['Closed shadow roots are inaccessible. Check embedded controls manually.'];
   let duplicatesMerged = 0;
   let sensitiveControlsExcluded = 0;
   const sensitiveMeta: Array<{ label: string; kind: 'password' | 'verification' }> = [];

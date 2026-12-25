@@ -64,3 +64,17 @@ Baseline at 57b9fb6 used seed 20261222. Classification was correct for 9,034 of 
 - For layout checks compare narrow and wide screenshots, keyboard focus, wrapping, collapsed sections and review state after returning from Settings. A viewport fixture cannot certify browser chrome.
 - Synthetic PDF, DOCX and TXT cases include corrupt and image-only inputs. Evaluate real accuracy only with consented, labelled single- and multi-column examples, hyperlink associations and conflicting sources. Measure omissions and false claims separately.
 - Live paid models, login-gated sites, cross-origin steps without access and invisible navigation are outside these tests. Active page processing needs an open extension view.
+
+## December 2026 regression suite
+
+See the [execution report](REGRESSION.md) and [case ledger](docs/regression/cases.md). Use temporary profiles and synthetic fixture data. The browser suite includes real React, Vue and Angular runtimes bundled for the fixture only. The native side panel target and tab zoom checks require Playwright Chromium.
+
+```sh
+npm run build
+AP_MEASURE=1 npm test
+GENERATED_FORMS=1 npx playwright test --reporter=list
+npx tsc --noEmit --strict --types chrome,node --skipLibCheck --moduleResolution bundler --module esnext --target es2022 tests/golden.test.ts tests/integrity.test.ts tests/reliability.test.ts tests/browser/regression.spec.ts tests/browser/panel.spec.ts
+git diff --check
+```
+
+For a focused golden rerun, use `AP_MEASURE=1 npx vitest run tests/golden.test.ts`. This writes `benchmark-results/golden.json` with question outcomes, the prompt, local timings and o200k_base estimates. The provider response is scripted. No key or network access is needed. The estimates exclude provider framing and should never be used as billing telemetry. The two checked-in snapshots include only synthetic prompts, counts and evaluation results. For a comparison with another revision, use a separate checkout with the same dependency versions and copy the same two files, `tests/candidate-a.ts` and `tests/golden.test.ts`, into that checkout. A failed assertion still writes the comparison artifact if the pipeline completes.

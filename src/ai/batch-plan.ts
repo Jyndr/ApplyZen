@@ -1,0 +1,53 @@
+import type { AiRequest, BatchAiResponse, AiResult } from './answer-assistance';
+
+// Split before crossing the worker's serialized input or output budget. Only
+// fully equivalent inputs can share generation, never just matching labels.
+export async function runPageBatches(
+  requests: AiRequest[],
+  send: (chunk: AiRequest[]) => Promise<BatchAiResponse>
+) {
+  const representatives = new Map<string, AiRequest>();
+  const ids = requests.map((r) => {
+    const signature = JSON.stringify({ ...r, question: { ...r.question, id: undefined } });
+    if (!representatives.has(signature)) representatives.set(signature, r);
+    return representatives.get(signature)!.question.id;
+  });
+  const chunks: AiRequest[][] = [];
+  let size = 2;
+  for (const request of representatives.values()) {
+    const bytes = JSON.stringify(request).length + 1;
+    if (!chunks.length || chunks.at(-1)!.length >= 30 || size + bytes > 120000) {
+      chunks.push([]);
+      size = 2;
+    }
+    chunks.at(-1)!.push(request);
+    size += bytes;
+  }
+  if (chunks.length === 1 && representatives.size === requests.length) return send(requests);
+  const byId = new Map<string, AiResult>();
+  const merged: BatchAiResponse = {
+    calls: 0,
+    cacheHits: 0,
+    usage: { inputTokens: 0, outputTokens: 0, latencyMs: 0 },
+    results: []
+  };
+  for (const chunk of chunks) {
+    const part = await send(chunk);
+    merged.calls += part.calls;
+    merged.cacheHits += part.cacheHits;
+    for (const key of ['inputTokens', 'outputTokens', 'latencyMs'] as const)
+      merged.usage[key] += part.usage[key];
+    if (part.resumeIntelligenceSaved) merged.resumeIntelligenceSaved = true;
+    if (part.resumeIntelligenceWarning) merged.resumeIntelligenceWarning = part.resumeIntelligenceWarning;
+    if (part.supplementalEvidence)
+      merged.supplementalEvidence = { ...merged.supplementalEvidence, ...part.supplementalEvidence };
+    for (const result of part.results) byId.set(result.questionId, result);
+  }
+  merged.results = requests.map((r, i) => {
+    const id = ids[i];
+    if (merged.supplementalEvidence?.[id])
+      merged.supplementalEvidence[r.question.id] = merged.supplementalEvidence[id];
+    return { ...byId.get(id)!, questionId: r.question.id };
+  });
+  return merged;
+}

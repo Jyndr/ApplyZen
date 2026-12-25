@@ -46,7 +46,10 @@ const topics = {
   video: [/\bvideos?\b/i, /\bhls\b/i],
   payments: [/\b(?:payments?|billing|checkout)\b/i, /\b(?:stripe|paypal)\b/i],
   blockchain: [/\bblockchain\b/i],
-  machineLearning: [/\b(?:machine learning|deep learning|neural networks?|ML)\b/i, /\b(?:pytorch|tensorflow)\b/i]
+  machineLearning: [
+    /\b(?:machine learning|deep learning|neural networks?|ML)\b/i,
+    /\b(?:pytorch|tensorflow)\b/i
+  ]
 };
 
 export function technicalTopics(text: string, source = false) {
@@ -97,7 +100,8 @@ const techTerms = (text: string) =>
     .filter(
       (w) =>
         technologies.has(canonical(w)) ||
-        (/[a-z][A-Z]|^[A-Z]{2,}/.test(w) && !/^(?:API|APIs|UI|URL|URLs|CSE|MBA|ML|AI|CS|PhD|BTech|MTech)$/.test(w))
+        (/[a-z][A-Z]|^[A-Z]{2,}/.test(w) &&
+          !/^(?:API|APIs|UI|URL|URLs|CSE|MBA|ML|AI|CS|PhD|BTech|MTech)$/.test(w))
     )
     .map(canonical);
 
@@ -172,7 +176,8 @@ function verifyActions(claim: string, sources: SourceFacts[], topics: string[], 
       if (tech.some((t) => !e.words.has(t))) return false;
       if (topics.length)
         return (
-          topics.every((t) => facts.includes(t)) && (key !== 'integrated' || tech.every((t) => tools.includes(t)))
+          topics.every((t) => facts.includes(t)) &&
+          (key !== 'integrated' || tech.every((t) => tools.includes(t)))
         );
       if (tech.length) return tech.every((t) => tools.includes(t));
       return literalSupport(claim, combined);
@@ -202,12 +207,18 @@ export function technicalSupport(claim: string, sources: SourceFacts[]) {
     return { error: 'AI claimed an unsupported service.' };
   const topics = technicalTopics(claim);
   if (/\b(?:full[- ]?stack)\b/i.test(claim)) topics.push('backend', 'frontend');
-  const practical = /\b(?:hands[- ]on|practical|building|implementing|developing|my projects?)\b/i.test(claim);
+  const practical =
+    /\b(?:hands[- ]on|practical|building|implementing|developing|(?:my|the|our) projects?|(?:I|we) (?:have )?used|project uses?)\b/i.test(
+      claim
+    );
   const pool = practical ? sources.filter((e) => e.project || e.job || e.personal.length) : sources;
 
   for (const [, name] of claim.matchAll(/\b(?:used?|using|with|via|on) ([A-Z][a-zA-Z0-9.#+-]*)/g)) {
     const term = tokenize(name)[0] || name;
-    if (!/^(?:I|API|APIs|UI|URLs?|Express\.js)$/i.test(term) && !pool.some((e) => e.words.has(canonical(term))))
+    if (
+      !/^(?:I|API|APIs|UI|URLs?|Express\.js)$/i.test(term) &&
+      !pool.some((e) => e.words.has(canonical(term)))
+    )
       return { error: 'AI named an unsupported tool or project.' };
   }
   if (tech.some((t) => !pool.some((e) => e.words.has(t))))

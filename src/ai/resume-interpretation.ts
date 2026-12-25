@@ -77,7 +77,10 @@ export function needsAiResumeInterpretation(source: Source, knowledge: Knowledge
     (!knowledge.education.length && !knowledge.experience.length && !knowledge.projects.length)
   );
 }
-export function validateResumeResult(raw: unknown, source: Source): ResumeResult {
+export function validateResumeResult(
+  raw: unknown,
+  source: Pick<Source, 'normalizedText' | 'text'>
+): ResumeResult {
   const result = resumeResultSchema.parse(raw);
   const text = source.normalizedText || source.text;
   if (
@@ -270,11 +273,28 @@ async function readIntelStore(): Promise<Record<string, ResumeIntelligenceRecord
       | undefined) || {}
   );
 }
-export async function getResumeIntelligence(hash: string): Promise<ResumeIntelligenceRecord | undefined> {
+export async function getResumeIntelligence(
+  hash: string,
+  originalText?: string
+): Promise<ResumeIntelligenceRecord | undefined> {
   if (!hash) return undefined;
   const store = await readIntelStore();
   const entry = store[hash];
-  return entry?.version === 1 && entry.hash === hash ? entry : undefined;
+  if (
+    entry?.version !== 1 ||
+    entry.hash !== hash ||
+    typeof entry.sourceId !== 'string' ||
+    typeof entry.createdAt !== 'string'
+  )
+    return;
+  if (originalText === undefined)
+    return resumeResultSchema.safeParse(entry.result).success ? entry : undefined;
+  try {
+    validateResumeResult(entry.result, { text: minimizeResumeText(originalText) });
+    return entry;
+  } catch {
+    return undefined;
+  }
 }
 export function saveResumeIntelligence(record: ResumeIntelligenceRecord): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return Promise.resolve();

@@ -101,7 +101,7 @@ export function suggestionReview({
     if (suggestion.request.question.general) {
       const note = document.createElement('p');
       note.className = 'helper-text';
-      note.textContent = 'General recommendation · Verify the title before using it.';
+      note.textContent = 'General knowledge · Check the answer and any references before using it.';
       card.append(note);
     } else {
       const details = document.createElement('details');

@@ -63,8 +63,7 @@ export function incompatibility(
     !name.endsWith('.pdf') &&
     (rules.length
       ? pdfStrictlyRequired && !acceptMatches
-      : /\bpdf\b/i.test(instructions) &&
-        !/\b(?:docx?|word|txt|text|rtf|odt)\b/i.test(instructions))
+      : /\bpdf\b/i.test(instructions) && !/\b(?:docx?|word|txt|text|rtf|odt)\b/i.test(instructions))
   )
     return 'This upload requires a PDF.';
   const limit = requirements.maxFileBytes || sizeLimit(instructions);
@@ -115,7 +114,11 @@ function relevanceTokens(text: string): string[] {
   );
 }
 
-export function resumeRelevanceScore(doc: Source, context?: ResumeRelevanceContext, instructions = ''): number {
+export function resumeRelevanceScore(
+  doc: Source,
+  context?: ResumeRelevanceContext,
+  instructions = ''
+): number {
   const target = new Set(
     relevanceTokens([context?.jobTitle || '', context?.jobDescription || '', instructions].join(' '))
   );
@@ -155,11 +158,10 @@ export async function findOriginal(
 ) {
   const ordered = compatibleResumes(documents, requirements, opts?.context);
   if (opts?.preferredDocId) {
-    const idx = ordered.findIndex((doc) => doc.id === opts.preferredDocId);
-    if (idx > 0) {
-      const [preferred] = ordered.splice(idx, 1);
-      ordered.unshift(preferred);
-    }
+    const source = ordered.find((doc) => doc.id === opts.preferredDocId);
+    if (!source) return;
+    const file = await read(source.id);
+    return file && !incompatibility(file, requirements) ? { source, file } : undefined;
   }
   // Older snapshots may have no size metadata or no corresponding IndexedDB record.
   for (const source of ordered) {

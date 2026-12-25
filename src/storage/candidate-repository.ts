@@ -1,9 +1,23 @@
-import { normalizeKnowledge } from '../features/profile/candidate-knowledge';
+import { knowledgeSchema, normalizeKnowledge } from '../features/profile/candidate-knowledge';
 import { emptyState, type State } from '../features/profile/candidate-model';
 import { canonicalSkill, unique } from '../features/profile/skill-catalog';
 export async function load(): Promise<State> {
   const raw = (await chrome.storage.local.get('candidate')).candidate as Partial<State> | undefined;
-  if (!raw || typeof raw !== 'object') return emptyState();
+  if (raw === undefined) return emptyState();
+  if (
+    !raw ||
+    typeof raw !== 'object' ||
+    Array.isArray(raw) ||
+    (raw.knowledge &&
+      !knowledgeSchema.pick({ provenance: true, preferences: true }).partial().safeParse(raw.knowledge)
+        .success) ||
+    (raw.documents &&
+      (!Array.isArray(raw.documents) ||
+        raw.documents.some((d) => !d || typeof d.id !== 'string' || typeof d.name !== 'string'))) ||
+    (raw.projects &&
+      (!Array.isArray(raw.projects) || raw.projects.some((p) => !p?.report || typeof p.report !== 'object')))
+  )
+    throw Error('Stored profile is malformed. Check browser storage before retrying.');
   const fallback = emptyState();
   const state: State = {
     version: 1,

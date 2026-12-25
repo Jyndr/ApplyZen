@@ -9,10 +9,7 @@ import {
   type AiResult
 } from '../../ai/answer-assistance';
 import { aiStatus, type AiStatus } from '../../ai/client';
-import {
-  getResumeIntelligence,
-  type ResumeIntelligenceRecord
-} from '../../ai/resume-interpretation';
+import { getResumeIntelligence, type ResumeIntelligenceRecord } from '../../ai/resume-interpretation';
 import { questionMeaning, scopes, type ApplicationContext } from '../../core/answers/answer-memory';
 import {
   buildFillPlan,
@@ -49,6 +46,7 @@ import { compatibleResumes, findOriginal, resumePayload } from '../../features/r
 import { approvedAnswers, remember } from '../../storage/answer-repository';
 import { load } from '../../storage/candidate-repository';
 import { download, getOriginal } from '../../storage/original-files';
+import { readTabSession, saveTabSession } from '../../storage/tab-session';
 import { readAiLedger, writeAiLedger, type PageReview } from '../../storage/page-review';
 import { loadSettings, type ApplyPilotSettings } from '../../storage/settings-repository';
 import { preserveFieldFocus } from '../elements';
@@ -105,6 +103,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   const validationErrors = new Map<string, string>();
   const outcomes = new Map<string, FillOutcome>();
   const resumeOverrides = new Map<string, string>();
+  const panelWindow = chrome.windows
+    .getCurrent()
+    .then((w) => w.id)
+    .catch(() => undefined);
+  let resumeChoice: SessionMeta['resumeChoice'];
   const attempted = new Set<string>();
   const activeFills = new Set<string>();
   const recordedSubmissions = new Set<string>();
@@ -277,7 +280,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         recentDashboardSessions = sessions.slice(0, 3);
         dashboardHistoryCount = history.length;
         dashboardLoaded = true;
-        if (!sessionActive && phase !== 'submitted' && phase !== 'unconfirmed' && phase !== 'submission-failed') {
+        if (
+          !sessionActive &&
+          phase !== 'submitted' &&
+          phase !== 'unconfirmed' &&
+          phase !== 'submission-failed'
+        ) {
           render();
         }
       })
@@ -316,7 +324,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
   function stepSignature(): string {
     return JSON.stringify(
-      allQuestions.map((q) => [q.normalizedText, q.questionType, q.options, q.limits, q.instructions, q.required])
+      allQuestions.map((q) => [
+        q.normalizedText,
+        q.questionType,
+        q.options,
+        q.limits,
+        q.instructions,
+        q.required
+      ])
     );
   }
 
@@ -324,6 +339,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const primary = primaryFrame(frameResults);
     return JSON.stringify([
       activeSessionId,
+      selectedResume()?.hash,
       primary?.optionalContext?.jobTitle,
       primary?.optionalContext?.company,
       stepSignature()
@@ -379,8 +395,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               userEditedAnswer: item ? aiReviewDrafts.get(item.key) || drafts.get(item.key) : undefined,
               filledValue: outcome?.value,
               fillAccepted: outcome?.ok,
-              validationFailure: (item && validationErrors.get(item.key)) || outcome?.reason ||
-                (suggestion && 'validationError' in suggestion.result ? suggestion.result.validationError : undefined)
+              validationFailure:
+                (item && validationErrors.get(item.key)) ||
+                outcome?.reason ||
+                (suggestion && 'validationError' in suggestion.result
+                  ? suggestion.result.validationError
+                  : undefined)
             };
           })
         }
@@ -471,7 +491,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         match &&
         (aiCacheKey(s.request) === aiCacheKey(match.request) ||
           original.some(
-            (e) => e.item.key === targetKey && aiCacheKey(stripResumeEvidence(s.request)) === aiCacheKey(e.request)
+            (e) =>
+              e.item.key === targetKey && aiCacheKey(stripResumeEvidence(s.request)) === aiCacheKey(e.request)
           ))
       ) {
         // The session ledger can outlive an extension update. Apply the current
@@ -502,11 +523,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   function selectedResume(): Source | undefined {
     const docs = savedState?.documents;
     if (!docs?.length) return undefined;
+    const primary = primaryFrame(frameResults);
+    if (resumeChoice && resumeChoice.identity === primary?.application?.identity) {
+      const selected = docs.find((d) => d.id === resumeChoice?.id);
+      if (selected) return selected;
+    }
     for (const docId of resumeOverrides.values()) {
       const hit = docs.find((d) => d.id === docId);
       if (hit) return hit;
     }
-    const primary = primaryFrame(frameResults);
     const context = {
       jobTitle: primary?.optionalContext?.jobTitle,
       jobDescription: primary?.optionalContext?.descriptionPreview
@@ -523,7 +548,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       activeResumeIntel = undefined;
       return undefined;
     }
-    activeResumeIntel = await getResumeIntelligence(resume.hash).catch(() => undefined);
+    activeResumeIntel = await getResumeIntelligence(
+      resume.hash,
+      resume.normalizedText || resume.text || ''
+    ).catch(() => undefined);
     return activeResumeIntel;
   }
   function aiCandidates(includeIntel = true) {
@@ -545,7 +573,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       if (!item || q.frameId !== primary?.diagnostics.frameId)
         return { q, item, reason: 'Outside the active form' };
       if (drafts.has(item.key)) return { q, item, reason: 'Candidate draft' };
-      const { request, reason } = prepareAiRequest(
+      const { request, reason, localOnly } = prepareAiRequest(
         q,
         item,
         savedState!,
@@ -554,6 +582,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         description,
         resumeContext
       );
+      if (localOnly) return { q, item, reason };
       if (request) {
         request.applicationIdentity = activeSessionId;
         request.applicationSession = page;
@@ -564,7 +593,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
   function eligibleAiQuestions(includeIntel = true) {
     return aiCandidates(includeIntel).filter(
-      (e): e is { q: UniversalQuestion; item: FillPlanItem; request: AiRequest; reason: string } => !!e.request
+      (e): e is { q: UniversalQuestion; item: FillPlanItem; request: AiRequest; reason: string } =>
+        !!e.request
     );
   }
   function aiStatusText() {
@@ -728,6 +758,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const primary = primaryFrame(frameResults);
     const meta: SessionMeta = {
       tabId: activeTabId,
+      resumeChoice,
       sessionId: activeSessionId,
       visited: [...visitedUrls].slice(-32),
       url: activeTabUrl || primary?.url || '',
@@ -740,9 +771,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       updatedAt: Date.now(),
       senderId: instanceId
     };
-    return chrome.storage.session
-      .set({ applypilotSessionMeta: meta })
-      .catch(() => onStatus('Unable to preserve this application session.'));
+    return saveTabSession(meta).catch(() => onStatus('Unable to preserve this application session.'));
   }
 
   function clearNavTimer() {
@@ -766,7 +795,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           sessionActive &&
           phase === 'active' &&
           !isBusy() &&
-          plan.some((p) => p.autoFillEligible && p.status === 'ready' && !attempted.has(p.key + ':' + p.value))
+          plan.some(
+            (p) => p.autoFillEligible && p.status === 'ready' && !attempted.has(p.key + ':' + p.value)
+          )
         ) {
           void runAutofill(true);
         }
@@ -812,6 +843,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     attempted.clear();
     outcomes.clear();
     resumeOverrides.clear();
+    resumeChoice = undefined;
     queuedFills.clear();
     drafts.clear();
     validationErrors.clear();
@@ -911,7 +943,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
     if (
       phase === 'submitting' ||
-      (phase === 'active' && [...frameResults.values()].some((r) => r.submissionOutcome?.status === 'verified'))
+      (phase === 'active' &&
+        [...frameResults.values()].some((r) => r.submissionOutcome?.status === 'verified'))
     ) {
       const outcome = [...frameResults.values()]
         .map((r) => r.submissionOutcome)
@@ -921,7 +954,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         cancelPendingAi();
         lastSubmissionOutcome = outcome;
         const p = primaryFrame(frameResults);
-        const title = p?.optionalContext?.jobTitle || knownJobTitle || p?.title || sanitizeLocation(activeTabUrl);
+        const title =
+          p?.optionalContext?.jobTitle || knownJobTitle || p?.title || sanitizeLocation(activeTabUrl);
         const company = p?.optionalContext?.company || knownCompany || '';
         const submittedAt = new Date().toISOString();
         submittedMeta = {
@@ -965,7 +999,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       if (sig !== lastStepSignature && allQuestions.length > 0) {
         clearNavTimer();
         lastStepSignature = sig;
-        void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId: activeTabId }).catch(() => {});
+        void chrome.runtime
+          .sendMessage({ type: 'applypilot:clear-step-nav', tabId: activeTabId })
+          .catch(() => {});
         phase = 'active';
         lastActionNote = '';
         onStatus(
@@ -1002,7 +1038,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     if (sessionActive && phase === 'active') {
       if (primary?.optionalContext?.jobTitle) knownJobTitle = primary.optionalContext.jobTitle;
       if (primary?.optionalContext?.company) knownCompany = primary.optionalContext.company;
-      if (primary?.diagnostics.frameId === 0 && primary.url && urlOrigin(primary.url) === urlOrigin(activeTabUrl))
+      if (
+        primary?.diagnostics.frameId === 0 &&
+        primary.url &&
+        urlOrigin(primary.url) === urlOrigin(activeTabUrl)
+      )
         activeTabUrl = primary.url;
       if (activeTabUrl) visitedUrls.add(activeTabUrl);
     }
@@ -1034,7 +1074,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       drafts.clear();
       validationErrors.clear();
       pendingSubmitAction = undefined;
-      if (phase !== 'submitting' && phase !== 'submitted' && phase !== 'submission-failed' && phase !== 'navigating') {
+      if (
+        phase !== 'submitting' &&
+        phase !== 'submitted' &&
+        phase !== 'submission-failed' &&
+        phase !== 'navigating'
+      ) {
         lastActionNote = '';
       }
     }
@@ -1056,12 +1101,17 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const primary = primaryFrame(frameResults);
     return {
       ...(primary?.application || { identity: activeTabUrl || '', session: '' }),
+      resumeHash: selectedResume()?.hash,
       company: primary?.optionalContext?.company || '',
       role: primary?.optionalContext?.jobTitle || ''
     };
   }
 
   function rebuildPlan() {
+    if (resumeChoice && resumeChoice.identity === primaryFrame(frameResults)?.application?.identity) {
+      const files = allDetectedFields.filter((f) => f.canonical === 'resume' && f.type === 'file');
+      if (files.length === 1) resumeOverrides.set(files[0].key, resumeChoice.id);
+    }
     plan = buildPagePlan({
       savedState,
       answers,
@@ -1179,7 +1229,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         });
         drafts.delete(item.key);
         if (response?.result)
-          learning.observe((response.result as UniversalExtractionResult).questions, application(), 'extension');
+          learning.observe(
+            (response.result as UniversalExtractionResult).questions,
+            application(),
+            'extension'
+          );
       } else {
         outcomes.set(item.key, {
           value: val,
@@ -1246,9 +1300,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
                   ? 'Enter at least ' + limits.minLength + ' characters.'
                   : limits.charLimit !== undefined && val.length > limits.charLimit
                     ? `Use at most ${limits.charLimit} characters.`
-                    : limits.wordLimit !== undefined && val.trim().split(/\s+/).length > limits.wordLimit
-                      ? `Use at most ${limits.wordLimit} words.`
-                      : undefined;
+                    : limits.minWords !== undefined && val.trim().split(/\s+/).length < limits.minWords
+                      ? 'Use at least ' + limits.minWords + ' words.'
+                      : limits.wordLimit !== undefined && val.trim().split(/\s+/).length > limits.wordLimit
+                        ? `Use at most ${limits.wordLimit} words.`
+                        : undefined;
     if (constraintError) {
       validationErrors.set(item.key, constraintError);
       onStatus(`${item.label}: ${constraintError}`);
@@ -1350,12 +1406,18 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         select.append(opt);
       }
       select.onchange = () => {
+        resumeChoice = { id: select.value, identity: application().identity };
         resumeOverrides.set(entry.fileKey!, select.value);
+        void persistSessionMeta();
+        syncPage();
         aiSuggestions.clear();
         aiReviewDrafts.clear();
         rebuildPlan();
         void refreshResumeIntel().then(() => {
-          if (sessionActive) render();
+          if (sessionActive) {
+            render();
+            schedulePageAi();
+          }
         });
         render();
       };
@@ -1539,7 +1601,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
       if (!res?.ok) {
         submitLocked = false;
-        void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId: activeTabId }).catch(() => {});
+        void chrome.runtime
+          .sendMessage({ type: 'applypilot:clear-step-nav', tabId: activeTabId })
+          .catch(() => {});
         phase = 'active';
         lastActionNote = res?.reason || 'Could not click that button — try directly on the page.';
         onStatus(lastActionNote);
@@ -1676,7 +1740,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             const p = primaryFrame(frameResults);
             const submittedAt = new Date().toISOString();
             const title =
-              submittedMeta?.title || p?.optionalContext?.jobTitle || p?.title || sanitizeLocation(activeTabUrl);
+              submittedMeta?.title ||
+              p?.optionalContext?.jobTitle ||
+              p?.title ||
+              sanitizeLocation(activeTabUrl);
             const company = submittedMeta?.company || p?.optionalContext?.company || '';
             submittedMeta = {
               title,
@@ -1737,8 +1804,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         const hero = document.createElement('div');
         hero.className = 'dashboard-hero';
         const heading = document.createElement('h1');
-        heading.textContent =
-          phase === 'stopped' ? 'Session paused' : 'ApplyPilot Workspace';
+        heading.textContent = phase === 'stopped' ? 'Session paused' : 'ApplyPilot Workspace';
         const hint = document.createElement('p');
         hint.textContent =
           phase === 'stopped'
@@ -1782,7 +1848,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             knowledge.name?.trim() || 'Not set',
             pendingCount ? `${pendingCount} pending review` : `${knowledge.skills.length} skills saved`
           ),
-          makeStat('Resumes', String(docsCount), docsCount === 1 ? 'Original stored locally' : 'Originals stored locally'),
+          makeStat(
+            'Resumes',
+            String(docsCount),
+            docsCount === 1 ? 'Original stored locally' : 'Originals stored locally'
+          ),
           makeStat(
             'Applications',
             String(dashboardHistoryCount),
@@ -1942,8 +2012,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       list.className = 'ui-done-list';
       for (const entry of completedRows) {
         const outcome = outcomes.get(entry.item.key);
-        const stageLbl =
-          entry.q.questionType === 'file' ? uploadStageLabel(outcome?.uploadStage) : undefined;
+        const stageLbl = entry.q.questionType === 'file' ? uploadStageLabel(outcome?.uploadStage) : undefined;
         list.append(
           renderCompletedRow(
             entry.q,
@@ -2082,7 +2151,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         group.append(renderResumeUploadCard(entry));
       }
       for (const entry of requiredNeeds) {
-        group.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote));
+        group.append(
+          renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote)
+        );
       }
       output.append(group);
     }
@@ -2104,7 +2175,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       const list = document.createElement('div');
       list.className = 'ui-collapse-list';
       for (const entry of optionalNeeds) {
-        list.append(renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote));
+        list.append(
+          renderUnansweredCard(entry.q, entry.item, entry.field, entry.serverError, entry.partialNote)
+        );
       }
       det.append(list);
       output.append(det);
@@ -2146,7 +2219,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         config,
         usage: aiUsage.get(currentPage),
         attempts: pageAiAttempts.get(currentPage) || 0,
-        aiStatus: aiFailure || (resumeIntelWarning ? `${aiStatusText()} (${resumeIntelWarning})` : aiStatusText()),
+        aiStatus:
+          aiFailure || (resumeIntelWarning ? `${aiStatusText()} (${resumeIntelWarning})` : aiStatusText()),
         candidates: aiCandidates(),
         aiApproved,
         outcomes,
@@ -2208,7 +2282,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           options: a.options
         } as DetectedField;
         const profileValue = savedState?.knowledge
-          ? buildFillPlan([{ ...field, existingValue: false, currentValue: '' }], savedState.knowledge)[0]?.value
+          ? buildFillPlan([{ ...field, existingValue: false, currentValue: '' }], savedState.knowledge)[0]
+              ?.value
           : '';
         if (profileValue && profileValue.trim() !== value && !replace) {
           reviewConflicts.add(a.key);
@@ -2392,21 +2467,21 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         aiFailure = '';
       }
       if (!opts?.isStepTransition || !activeSessionId) {
-        const meta = (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta as
-          | SessionMeta
-          | undefined;
+        const meta = await readTabSession(tab.id);
         if (
           meta?.tabId === tab.id &&
           meta.sessionId &&
-          !meta.stopped &&
+          (!meta.stopped || (meta.phase === 'stopped' && meta.url === tab.url)) &&
           urlOrigin(meta.url) &&
           urlOrigin(meta.url) === urlOrigin(tab.url)
         ) {
           activeSessionId = meta.sessionId;
+          resumeChoice = meta.resumeChoice;
           for (const url of meta.visited || []) visitedUrls.add(url);
           if (meta.checkSubmission) opts = { ...opts, keepPhase: 'submitting' };
         } else {
           activeSessionId = crypto.randomUUID();
+          resumeChoice = undefined;
         }
       }
       if (opts?.isStepTransition && prevUrl && urlOrigin(prevUrl) !== urlOrigin(activeTabUrl)) {
@@ -2437,9 +2512,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         } catch (mainErr) {
           let preloaded = false;
           try {
-            const ping = (await chrome.tabs.sendMessage(tab.id, { type: 'applypilot:ping' }, { frameId: 0 })) as
-              | { ok?: boolean }
-              | undefined;
+            const ping = (await chrome.tabs.sendMessage(
+              tab.id,
+              { type: 'applypilot:ping' },
+              { frameId: 0 }
+            )) as { ok?: boolean } | undefined;
             if (ping?.ok) {
               preloaded = true;
               frameIds = [0];
@@ -2605,6 +2682,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' ? 'unconfirmed' : 'stopped';
       void markApplicationSession(recordedId, state, recordedEvidence).catch(() => {});
     }
+    phase = nextPhase;
+    const persisted = persistSessionMeta(true, true);
     clearSessionState(nextPhase);
     const stopGen = scanGeneration;
     if (tabId !== undefined) {
@@ -2619,7 +2698,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         .catch(() => {});
     }
     if (scanGeneration !== stopGen) return;
-    await persistSessionMeta(true, true);
+    await persisted;
     if (!silent && !sessionActive && phase === nextPhase)
       onStatus('Stopped. ApplyPilot is inactive on this page.');
     render();
@@ -2884,7 +2963,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             if (!outcome && phase === 'submitting') {
               lastSubmissionOutcome = {
                 status: 'unconfirmed',
-                evidence: ['No explicit confirmation or thank-you message was detected on the resulting page.']
+                evidence: [
+                  'No explicit confirmation or thank-you message was detected on the resulting page.'
+                ]
               };
               phase = 'unconfirmed';
               render();
@@ -2957,10 +3038,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   });
   chrome.storage.onChanged.addListener((changes, area) => {
     if (!ctx.isExpandedView && area === 'session' && changes.applypilotActivation) {
-      const target = changes.applypilotActivation.newValue as { tabId: number } | undefined;
-      if (target?.tabId !== undefined && target.tabId !== activeTabId) {
-        ctx.targetTabId = target.tabId;
-        void startScan();
+      const target = changes.applypilotActivation.newValue as
+        | { tabId: number; windowId?: number }
+        | undefined;
+      if (target?.tabId !== undefined && (target.tabId !== activeTabId || !sessionActive)) {
+        void panelWindow.then((id) => {
+          if (target.windowId !== undefined && target.windowId !== id) return;
+          ctx.targetTabId = target.tabId;
+          void startScan();
+        });
       }
     }
     if (area === 'session' && changes.applypilotAiPageLedger && sessionActive && currentPage) {
@@ -3008,14 +3094,21 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
     if ((changes.candidate || changes.approvedAnswers) && sessionActive) {
       aiSuggestions.clear();
-      void Promise.all([load(), approvedAnswers()]).then(([s, a]) => {
-        savedState = s;
-        answers = a;
-        if (isBusy()) return;
-        rebuildPlan();
-        render();
-        scheduleAutoFill();
-      });
+      void Promise.all([load(), approvedAnswers()])
+        .then(([s, a]) => {
+          savedState = s;
+          answers = a;
+          syncPage();
+          if (isBusy()) return;
+          rebuildPlan();
+          render();
+          scheduleAutoFill();
+        })
+        .catch(() => {
+          void stopScan(true).then(() =>
+            onStatus('Profile storage unavailable. Check your saved data and retry.')
+          );
+        });
     }
   });
 
@@ -3061,7 +3154,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       }
       await aiLedgerWrite;
       await waitForApplicationSessionWrites();
-      await chrome.storage.session?.remove(['applypilotAiPageLedger', 'applypilotSessionMeta']);
+      const keys = Object.keys(await chrome.storage.session.get()).filter((k) =>
+        k.startsWith('applypilotTab:')
+      );
+      await chrome.storage.session?.remove(['applypilotAiPageLedger', 'applypilotSessionMeta', ...keys]);
     },
     suspendForCollapse,
     getTargetTabId: () => activeTabId,
