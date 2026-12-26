@@ -27,6 +27,8 @@ interface ReviewContext {
   reviewDates: Map<string, string>;
   reviewConflicts: Set<string>;
   approveLearning: (replace?: boolean, onlyKey?: string) => Promise<void>;
+  savingLearning?: boolean;
+  learningError?: string;
   render: () => void;
   done: () => void;
   openHistory: () => void;
@@ -74,6 +76,8 @@ export function submissionReview({
   reviewDates,
   reviewConflicts,
   approveLearning,
+  savingLearning = false,
+  learningError = '',
   render,
   done,
   openHistory,
@@ -117,12 +121,16 @@ export function submissionReview({
   historyBtn.className = 'btn-secondary btn-sm';
   historyBtn.textContent = 'View history';
   historyBtn.onclick = openHistory;
-  const doneBtn = document.createElement('button');
-  doneBtn.type = 'button';
-  doneBtn.className = 'btn-ghost btn-sm';
-  doneBtn.textContent = 'Return to dashboard';
-  doneBtn.onclick = done;
-  actions.append(historyBtn, doneBtn);
+  actions.append(historyBtn);
+  // In the normal learning flow, both primary actions return directly to the dashboard.
+  if (!reviewAnswers.length) {
+    const doneBtn = document.createElement('button');
+    doneBtn.type = 'button';
+    doneBtn.className = 'btn-ghost btn-sm';
+    doneBtn.textContent = 'Return to dashboard';
+    doneBtn.onclick = done;
+    actions.append(doneBtn);
+  }
 
   if (reviewAnswers.length) {
     const learnWrap = document.createElement('div');
@@ -162,7 +170,7 @@ export function submissionReview({
       }
       const answer = document.createElement('input');
       answer.type = 'text';
-      answer.value = reviewValues.get(a.key) || a.value;
+      answer.value = reviewValues.get(a.key) ?? a.value;
       answer.setAttribute('aria-label', `Answer to ${a.question}`);
       answer.oninput = () => reviewValues.set(a.key, answer.value);
       const select = document.createElement('select');
@@ -196,29 +204,38 @@ export function submissionReview({
       if (reviewConflicts.has(a.key)) {
         const conflict = document.createElement('p');
         conflict.textContent =
-          'Conflicts with saved information. Choose Replace to approve this correction, or deselect to keep the saved value.';
+          'Different from saved information. Your existing value will be kept unless you choose Replace saved value.';
         const replace = document.createElement('button');
         replace.type = 'button';
         replace.className = 'btn-secondary btn-sm';
         replace.textContent = 'Replace saved value';
+        replace.disabled = savingLearning;
         replace.onclick = () => {
-          reviewConflicts.delete(a.key);
           void approveLearning(true, a.key);
         };
         row.append(conflict, replace);
       }
       learnWrap.append(row);
     }
+    if (learningError) {
+      const err = document.createElement('p');
+      err.className = 'ui-alert-banner';
+      err.setAttribute('role', 'alert');
+      err.textContent = learningError;
+      learnWrap.append(err);
+    }
     card.append(learnWrap);
     const approve = document.createElement('button');
     approve.type = 'button';
     approve.style.width = '100%';
     approve.style.marginTop = '10px';
-    approve.textContent = 'Remember selected answers';
+    approve.disabled = savingLearning;
+    approve.textContent = savingLearning ? 'Saving…' : 'Yes, remember';
     approve.onclick = () => void approveLearning();
     const skip = document.createElement('button');
     skip.type = 'button';
     skip.className = 'btn-ghost btn-sm';
+    skip.disabled = savingLearning;
     skip.textContent = 'Skip learning';
     skip.onclick = skipLearning;
     card.append(approve);

@@ -1,10 +1,125 @@
-import { launchTestExtension } from './ext-helper';
+import { type FixtureStorage, launchTestExtension, seedResumeProvider } from './ext-helper';
 import http from 'node:http';
 import { expect, test, type BrowserContext, type Page, type Worker } from '@playwright/test';
 import { type UniversalQuestion } from '../../src/core/questions/question-model';
 import { PDFDocument } from 'pdf-lib';
 
 test.describe('ai byok', () => {
+  test('first run validates a provider, retries extraction, approves evidence and reuses unchanged originals', async () => {
+    const { context, cleanup } = await launchTestExtension({ grantAiProviders: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(() => {
+        let listRequests = 0;
+        const calls: string[] = [];
+        (globalThis as any).__resumeCalls = calls;
+        globalThis.fetch = async (input, init) => {
+          if (String(input).endsWith('/models')) {
+            if (!listRequests++) return Response.json({}, { status: 401 });
+            return Response.json({ data: [{ id: 'gpt-test' }] });
+          }
+          const body = JSON.parse(String(init?.body));
+          const resume = body.text.format.name === 'applyzen_resume';
+          if (resume) calls.push(JSON.parse(body.input).resumeText);
+          const result = resume ? {
+            facts: [
+              { path: 'name', value: 'Jayendra Patel', sourceExcerpt: calls.length === 1 ? 'Absent' : 'Jayendra Patel', uncertain: false },
+              { path: 'education.0.institution', value: 'Example University', sourceExcerpt: 'Example University', uncertain: false },
+              { path: 'education.0.graduationYear', value: '2024', sourceExcerpt: 'Example University 2024', uncertain: true }
+            ], warnings: []
+          } : { ok: true };
+          return Response.json({
+            status: 'completed', output: [{ content: [{ type: 'output_text', text: JSON.stringify(result) }] }],
+            usage: { input_tokens: 60, output_tokens: 25 }
+          });
+        };
+      });
+      const panel = await context.newPage();
+      await panel.setViewportSize({ width: 360, height: 720 });
+      await panel.goto('chrome-extension://' + new URL(worker.url()).host + '/index.html?panel=upload');
+      await expect(panel.getByRole('heading', { name: 'Connect your AI provider' })).toBeVisible();
+      await expect(panel.locator('#document')).toBeHidden();
+      await expect(panel.locator('#setup-continue')).toBeDisabled();
+      expect(await panel.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+      await panel.getByRole('button', { name: 'OpenAI', exact: true }).click();
+      await panel.locator('#ai-api-key').fill('invalid-synthetic');
+      await panel.locator('#ai-validate').click();
+      await expect(panel.locator('#ai-connection-status')).toContainText('rejected');
+      await expect(panel.locator('#setup-continue')).toBeDisabled();
+      await panel.locator('#ai-api-key').fill('valid-synthetic');
+      await panel.locator('#ai-validate').click();
+      await expect(panel.locator('#ai-model option')).toHaveCount(2);
+      await expect(panel.locator('#setup-continue')).toBeDisabled();
+      await panel.locator('#ai-model').selectOption('gpt-test');
+      await panel.locator('#ai-save').click();
+      await panel.locator('#setup-continue').click();
+      const source = 'Jayendra Patel\nfixture@example.test\nEDUCATION\nExample University 2024\nSKILLS\nTypeScript';
+      const upload = (text: string, name = 'original.txt') =>
+        panel.locator('#document').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
+      await upload(source);
+      const candidate = () => worker.evaluate(async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate);
+      await expect(panel.getByRole('button', { name: 'Retry AI extraction' })).toBeVisible();
+      expect((await candidate()).documents[0]).toMatchObject({ pendingReview: true, interpretationFailed: true });
+      await panel.getByRole('button', { name: 'Retry AI extraction' }).click();
+      await expect(panel.locator('#status')).toContainText('Review the extracted facts');
+      await panel.getByText('Sources and individual approvals').click();
+      await panel.getByText('name · Jayendra Patel', { exact: true }).locator('..').getByRole('button').click();
+      await panel.locator('#learn-profile').click();
+      await panel.getByRole('button', { name: 'Confirm and continue' }).click();
+      await expect(panel.locator('#ready-section')).toBeVisible();
+      const saved = await candidate();
+      expect(saved.documents).toHaveLength(1);
+      expect(saved.knowledge.education).toHaveLength(1);
+      expect(saved.knowledge.provenance.name).toMatchObject({
+        origin: 'user-reviewed', method: 'parser', sourceHash: saved.documents[0].hash
+      });
+      expect(saved.knowledge.provenance['education.0.graduationYear']).toMatchObject({
+        origin: 'ai-generated', uncertain: true
+      });
+      await panel.reload();
+      await panel.locator('#open-profile-btn').click();
+      await panel.locator('#nav-resumes').click();
+      await upload(source, 'renamed.txt');
+      await expect(panel.locator('#status')).toContainText('Duplicate');
+      await panel.locator('#nav-resumes').click();
+      await upload(source + '\nReact');
+      await expect(panel.locator('#status')).toContainText('Review the extracted facts');
+      const documents = (await candidate()).documents;
+      expect(documents).toHaveLength(2);
+      expect(documents[0].hash).not.toBe(documents[1].hash);
+      const calls = await worker.evaluate(() => (globalThis as any).__resumeCalls as string[]);
+      expect(calls).toHaveLength(3);
+      expect(calls.join('')).not.toContain('fixture@example.test');
+      const local = await worker.evaluate(() => chrome.storage.local.get<FixtureStorage>(null));
+      expect(local.applypilotSettings.pageAiConsent).toBe(false);
+      expect(Object.keys(local.applypilotResumeIntelligence)).toHaveLength(2);
+      const { applypilotAiVault: _vault, ...nonCredentialStorage } = local;
+      expect(JSON.stringify(nonCredentialStorage)).not.toContain('valid-synthetic');
+      expect(local.applypilotAiVault.apiKey).toBe('valid-synthetic');
+      const usage = Object.values(local.applyzenProviderUsage);
+      expect(usage.reduce((n, r) => n + r.posts, 0)).toBe(3);
+      expect(usage.reduce((n, r) => n + r.extractionHits, 0)).toBe(1);
+      expect(usage.reduce((n, r) => n + r.inputTokens, 0)).toBe(180);
+      expect(JSON.stringify(usage)).not.toContain('Jayendra');
+      const originals = await panel.evaluate(async () => {
+        const db = await new Promise<IDBDatabase>(resolve => {
+          const req = indexedDB.open('applypilot-files');
+          req.onsuccess = () => resolve(req.result);
+        });
+        const files = await new Promise<File[]>(resolve => {
+          const req = db.transaction('resumes').objectStore('resumes').getAll();
+          req.onsuccess = () => resolve(req.result);
+        });
+        db.close();
+        return Promise.all(files.map(async file => [file.name, await file.text()]));
+      });
+      expect(originals).toEqual(expect.arrayContaining([['original.txt', source], ['original.txt', source + '\nReact']]));
+    } finally {
+      await context.close();
+      cleanup();
+    }
+  });
+
   test('BYOK settings validate, encrypt, unlock, change model and remove a selected provider', async () => {
     const { context, cleanup } = await launchTestExtension({ grantAiProviders: true });
     try {
@@ -41,7 +156,7 @@ test.describe('ai byok', () => {
           throw Error('Unexpected permission request for already authorized provider');
         };
       });
-      await panel.locator('#ai-storage').selectOption('encrypted');
+      await expect(panel.locator('#ai-storage')).toHaveCount(0);
       await panel.locator('#ai-provider').selectOption('openai');
       await expect(panel.locator('#provider-access')).toHaveText('Granted');
       // Simulate revocation between visits while retaining the real browser grant for the adapter test.
@@ -61,43 +176,45 @@ test.describe('ai byok', () => {
           throw Error('Unexpected permission request for already authorized provider');
         };
       });
-      await panel.locator('#ai-storage').selectOption('encrypted');
+      await expect(panel.locator('#ai-storage')).toHaveCount(0);
       await panel.locator('#ai-provider').selectOption('openai');
       await panel.locator('#ai-api-key').fill('private-browser-key');
       await panel.locator('#ai-validate').click();
       await expect(panel.locator('#ai-model option')).toHaveCount(3);
       await panel.locator('#ai-model').selectOption('gpt-test');
-      await panel.locator('#ai-unlock-secret').fill('browser-unlock-secret');
+      await expect(panel.locator('#secret-field')).toBeHidden();
       await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-test · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-test · ready');
       const vault = await worker.evaluate(
-        async () => (await chrome.storage.local.get('applypilotAiVault')).applypilotAiVault
+        async () => (await chrome.storage.local.get<FixtureStorage>('applypilotAiVault')).applypilotAiVault
       );
       expect(vault.provider).toBe('openai');
       expect(vault.model).toBe('gpt-test');
-      expect(JSON.stringify(vault)).not.toContain('private-browser-key');
       await expect(panel.locator('#secret-field')).toBeHidden();
       await expect(panel.locator('#ai-api-key')).toHaveValue('');
       await expect(panel.locator('#provider-access')).toHaveText('Granted');
       await panel.locator('#ai-model').selectOption('gpt-next');
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-next · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-next · ready');
+      // Clearing session storage simulates a browser restart — key remains ready with no unlock prompt!
       await worker.evaluate(() => chrome.storage.session.remove('applypilotAiSession'));
       await panel.reload();
       await panel.locator('#nav-settings').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('locked');
-      await panel.locator('#ai-unlock-secret').fill('incorrect-browser-secret');
-      await panel.locator('#ai-unlock').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('incorrect');
-      await panel.locator('#ai-unlock-secret').fill('browser-unlock-secret');
-      await panel.locator('#ai-unlock').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-next · ready');
+      await expect(panel.locator('#ai-unlock')).toBeHidden();
+      // Exported profile JSON never contains the saved API key.
+      await panel.getByText('Data & privacy', { exact: true }).click();
+      const dlPromise = panel.waitForEvent('download');
+      await panel.locator('#export').click();
+      const dlFile = await dlPromise;
+      const exported = await (await import('node:fs/promises')).readFile((await dlFile.path())!, 'utf8');
+      expect(exported).not.toContain('private-browser-key');
       panel.once('dialog', (d) => d.accept());
       await panel.locator('#ai-remove').click();
       await expect(panel.locator('#ai-connection-status')).toContainText('No provider configured');
       expect(
-        await worker.evaluate(async () => (await chrome.storage.local.get('applypilotAiVault')).applypilotAiVault)
+        await worker.evaluate(async () => (await chrome.storage.local.get<FixtureStorage>('applypilotAiVault')).applypilotAiVault)
       ).toBeUndefined();
     } finally {
       await context.close();
@@ -130,6 +247,84 @@ test.describe('ai byok', () => {
       await context.close();
       cleanup();
       await new Promise<void>((r) => site.close(() => r()));
+    }
+  });
+
+  test('migrates a legacy encrypted API key on one final unlock and stays ready across full browser restarts', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const { chromium } = await import('@playwright/test');
+    const { sealKey } = await import('../../src/ai/credential-manager');
+    const extDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applyzen-persist-ext-'));
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'applyzen-persist-prof-'));
+    fs.cpSync(path.resolve('dist'), extDir, { recursive: true });
+    const manifestPath = path.join(extDir, 'manifest.json');
+    const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    manifest.host_permissions = ['https://api.openai.com/*'];
+    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+    const browserName = process.env.APPLYZEN_BROWSER;
+    const brave = browserName === 'brave';
+    const useCdp = browserName === 'chrome' || browserName === 'edge';
+    const launch = async () => {
+      const ctx = await chromium.launchPersistentContext(profileDir, {
+        ...(brave ? { executablePath: '/Applications/Brave Browser.app/Contents/MacOS/Brave Browser' } : { channel: useCdp ? 'chrome' : 'chromium' }),
+        headless: true,
+        ...(useCdp ? { ignoreDefaultArgs: ['--disable-extensions'] } : {}),
+        args: useCdp
+          ? ['--enable-unsafe-extension-debugging']
+          : [`--disable-extensions-except=${extDir}`, `--load-extension=${extDir}`]
+      });
+      if (useCdp) {
+        const cdp = await ctx.browser()!.newBrowserCDPSession();
+        await cdp.send('Extensions.loadUnpacked', { path: extDir });
+      }
+      return ctx;
+    };
+    const encryptedKey = await sealKey('legacy-restart-key-1234', 'legacy-password-123');
+    try {
+      // Launch 1: seed legacy encrypted vault and verify one-time migration prompt.
+      let ctx = await launch();
+      let worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'));
+      await worker.evaluate(async (enc) => {
+        await chrome.storage.local.set({
+          candidate: { version: 1, onboardingStarted: true, documents: [], projects: [] },
+          applypilotSettings: { aiEnabled: true, pageAiConsent: true, aiConsentProvider: 'openai' },
+          applypilotAiVault: { provider: 'openai', model: 'gpt-test', revision: 'mig-r1', encryptedKey: enc }
+        });
+        globalThis.fetch = async () =>
+          Response.json({ data: [{ id: 'gpt-test' }] });
+      }, encryptedKey);
+      let panel = await ctx.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html?panel=settings`);
+      await expect(panel.locator('#ai-unlock')).toBeVisible();
+      await panel.locator('#ai-unlock-secret').fill('wrong-password-123');
+      await panel.locator('#ai-unlock').click();
+      await expect(panel.locator('#ai-connection-status')).toContainText('incorrect');
+      await panel.locator('#ai-unlock-secret').fill('legacy-password-123');
+      await panel.locator('#ai-unlock').click();
+      await expect(panel.locator('#ai-connection-status')).toContainText('ready. You will not need to enter a password again.');
+      const migrated = await worker.evaluate(
+        async () => (await chrome.storage.local.get<any>('applypilotAiVault')).applypilotAiVault
+      );
+      expect(migrated.apiKey).toBe('legacy-restart-key-1234');
+      expect(migrated.encryptedKey).toBeUndefined();
+      await ctx.close();
+
+      // Launch 2: full browser restart — key stays ready with NO password prompt.
+      ctx = await launch();
+      worker = ctx.serviceWorkers()[0] || (await ctx.waitForEvent('serviceworker'));
+      panel = await ctx.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html?panel=settings`);
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenAI · gpt-test · ready');
+      await expect(panel.locator('#ai-unlock')).toBeHidden();
+      await expect(panel.locator('#secret-field')).toBeHidden();
+      const status = await panel.evaluate(() => chrome.runtime.sendMessage({ type: 'applypilot:ai:status' }));
+      expect(status).toMatchObject({ ok: true, data: { configured: true, unlocked: true, hasVault: false } });
+      await ctx.close();
+    } finally {
+      fs.rmSync(extDir, { recursive: true, force: true });
+      fs.rmSync(profileDir, { recursive: true, force: true });
     }
   });
 
@@ -183,34 +378,116 @@ test.describe('ai byok', () => {
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html?panel=profile`);
       await panel.locator('#nav-settings').click();
-      await panel.locator('#ai-storage').selectOption('encrypted');
+      await expect(panel.locator('#ai-storage')).toHaveCount(0);
       await panel.locator('#ai-provider').selectOption('gemini');
       await panel.locator('#ai-api-key').fill('synthetic-gemini-key');
       await panel.locator('#ai-validate').click();
       await expect(panel.locator('#ai-model option')).toHaveCount(2);
       await panel.locator('#ai-model').selectOption('gemini-test');
-      await panel.locator('#ai-unlock-secret').fill('provider-switch-secret');
       await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('Google Gemini · gemini-test · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('Google Gemini · gemini-test · ready');
       await panel.locator('#ai-provider').selectOption('openrouter');
       await panel.locator('#ai-api-key').fill('synthetic-router-key');
       await panel.locator('#ai-validate').click();
       await expect(panel.locator('#ai-model option')).toHaveCount(2);
       await panel.locator('#ai-model').selectOption('vendor/model');
-      await panel.locator('#ai-unlock-secret').fill('provider-switch-secret');
       await panel.locator('#ai-consent-confirm').check();
       await panel.locator('#ai-save').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('OpenRouter · vendor/model · unlocked');
+      await expect(panel.locator('#ai-connection-status')).toContainText('OpenRouter · vendor/model · ready');
       const stored = await worker.evaluate(
-        async () => (await chrome.storage.local.get('applypilotAiVault')).applypilotAiVault
+        async () => (await chrome.storage.local.get<FixtureStorage>('applypilotAiVault')).applypilotAiVault
       );
       expect(stored.provider).toBe('openrouter');
-      expect(JSON.stringify(stored)).not.toContain('synthetic-gemini-key');
-      expect(JSON.stringify(stored)).not.toContain('synthetic-router-key');
+      expect(stored.model).toBe('vendor/model');
       const hosts = await worker.evaluate(() => (globalThis as any).__providerHosts);
       expect(hosts).toContain('generativelanguage.googleapis.com');
       expect(hosts).toContain('openrouter.ai');
+    } finally {
+      await context.close();
+      cleanup();
+    }
+  });
+
+  test('auto-preselects free-tier models for Gemini and OpenRouter, excludes deprecated recommendations, labels OpenAI Paid API, and preserves manual model choice', async () => {
+    const { context, cleanup } = await launchTestExtension({ grantAiProviders: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(() => {
+        globalThis.fetch = async (input) => {
+          const url = String(input);
+          if (url.includes('generativelanguage.googleapis.com') && url.includes('/models?'))
+            return new Response(
+              JSON.stringify({
+                models: [
+                  { name: 'models/gemini-2.5-flash', displayName: 'Gemini 2.5 Flash', supportedGenerationMethods: ['generateContent'] },
+                  { name: 'models/gemini-3.5-flash-lite', displayName: 'Gemini 3.5 Flash-Lite', supportedGenerationMethods: ['generateContent'] },
+                  { name: 'models/gemini-3.8-flash', displayName: 'Gemini 3.8 Flash', supportedGenerationMethods: ['generateContent'] },
+                  { name: 'models/gemini-3.1-pro', displayName: 'Gemini 3.1 Pro', supportedGenerationMethods: ['generateContent'] }
+                ]
+              }),
+              { status: 200 }
+            );
+          if (url.includes('generativelanguage.googleapis.com') && url.includes(':generateContent'))
+            return new Response(
+              JSON.stringify({ candidates: [{ finishReason: 'STOP', content: { parts: [{ text: '{"ok":true}' }] } }] }),
+              { status: 200 }
+            );
+          if (url.includes('openrouter.ai/api/v1/models/user'))
+            return new Response(
+              JSON.stringify({
+                data: [
+                  { id: 'vendor/paid', name: 'Paid Model', context_length: 64000, pricing: { prompt: '0.001', completion: '0.002' }, supported_parameters: ['structured_outputs'], architecture: { output_modalities: ['text'] } },
+                  { id: 'vendor/free', name: 'Free Model', context_length: 64000, pricing: { prompt: '0', completion: '0' }, supported_parameters: ['structured_outputs'], architecture: { output_modalities: ['text'] } },
+                  { id: 'openrouter/free', name: 'Free Models Router', context_length: 128000, pricing: { prompt: '0', completion: '0' }, supported_parameters: ['structured_outputs'], architecture: { output_modalities: ['text'] } }
+                ]
+              }),
+              { status: 200 }
+            );
+          if (url.includes('api.openai.com/v1/models'))
+            return new Response(
+              JSON.stringify({ data: [{ id: 'gpt-5.4-nano' }, { id: 'gpt-5.4-mini' }] }),
+              { status: 200 }
+            );
+          throw Error('Unexpected provider URL: ' + url);
+        };
+      });
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+
+      // Gemini auto-preselects free-tier gemini-3.5-flash-lite and excludes deprecated 2.5 from recommendations.
+      await panel.locator('#provider-choices button[data-provider="gemini"]').click();
+      await panel.locator('#ai-api-key').fill('synthetic-gemini-free-key');
+      await panel.locator('#ai-validate').click();
+      await expect(panel.locator('#ai-model')).toHaveValue('gemini-3.5-flash-lite');
+      await expect(panel.locator('#ai-model')).toContainText('Recommended · Free tier');
+      await expect(panel.locator('#ai-model')).not.toContainText('Gemini 2.5 Flash');
+      await panel.locator('#more-models').click();
+      await expect(panel.locator('#ai-model')).toContainText('Deprecated by provider');
+
+      // Manual paid choice is preserved when toggling expanded list and when saving.
+      await panel.locator('#ai-model').selectOption('gemini-3.1-pro');
+      await panel.locator('#more-models').click();
+      await expect(panel.locator('#ai-model')).toHaveValue('gemini-3.1-pro');
+      await panel.locator('#ai-consent-confirm').check();
+      await panel.locator('#ai-save').click();
+      await expect(panel.locator('#ai-connection-status')).toContainText('gemini-3.1-pro');
+
+      // OpenRouter auto-preselects openrouter/free (NOT paid model).
+      await panel.locator('#provider-choices button[data-provider="openrouter"]').click();
+      await panel.locator('#ai-api-key').fill('synthetic-openrouter-free-key');
+      await panel.locator('#ai-validate').click();
+      await expect(panel.locator('#ai-model')).toHaveValue('openrouter/free');
+      await expect(panel.locator('#ai-model')).toContainText('Free tier · auto-routes free models');
+      await expect(panel.locator('#ai-model')).toContainText('Paid · optional upgrade');
+
+      // OpenAI clearly states no ongoing free API tier and labels models Paid API.
+      await panel.locator('#provider-choices button[data-provider="openai"]').click();
+      await expect(panel.locator('#key-hint')).toContainText('No ongoing free API tier');
+      await panel.locator('#ai-api-key').fill('synthetic-openai-key');
+      await panel.locator('#ai-validate').click();
+      await expect(panel.locator('#ai-model')).toHaveValue('gpt-5.4-nano');
+      await expect(panel.locator('#ai-model')).toContainText('Paid API');
     } finally {
       await context.close();
       cleanup();
@@ -425,14 +702,12 @@ test.describe('Page assistance', () => {
       await expect(panel.locator('#scan-results')).toContainText('Current employment status', { timeout: 9000 });
       const batches = await worker.evaluate(() => (globalThis as any).__aiRequests);
       expect(batches).toHaveLength(1);
-      // AI-first processes ALL 7 answerable fields including deterministically resolvable ones.
-      expect(batches[0]).toHaveLength(7);
-      expect(batches[0][5].evidence).toContain('projects.0');
-      // Nothing is filled before user approval.
-      await expect(page.locator('#position')).toHaveValue('');
-      await expect(page.locator('[name=prior]:checked')).toHaveCount(0);
-      await expect(page.locator('#mode')).toHaveValue('');
-      await expect(page.locator('#join')).toHaveValue('');
+      expect(batches[0].map((row: { id: string }) => row.id)).toEqual(['q5', 'q6', 'q7']);
+      expect(batches[0][1].evidence).toContain('projects.0');
+      await expect(page.locator('#position')).toHaveValue('Software Engineer');
+      await expect(page.locator('[name=prior]:checked')).toHaveValue('Yes');
+      await expect(page.locator('#mode')).toHaveValue('Work from home');
+      await expect(page.locator('#join')).toHaveValue('Immediately');
       await expect(page.locator('#fit')).toHaveValue('');
       await expect(panel.locator('#scan-results')).toContainText(
         'Needs your input · Current employment status'
@@ -440,7 +715,7 @@ test.describe('Page assistance', () => {
       await expect(panel.locator('#scan-results')).not.toContainText(
         'AI response cites unknown evidence'
       );
-      await expect(panel.locator('.ai-review-item')).toHaveCount(6);
+      await expect(panel.locator('.ai-review-item')).toHaveCount(2);
       const review = panel.locator('.ai-review-item').filter({ hasText: 'good fit' });
       await expect(review.locator('textarea')).toHaveValue(
         'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
@@ -521,7 +796,7 @@ test.describe('Page assistance', () => {
         timeout: 6000
       });
       const metrics = await worker.evaluate(
-        async () => (await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics
+        async () => (await chrome.storage.local.get<FixtureStorage>('applypilotAiMetrics')).applypilotAiMetrics
       );
       expect(
         Object.values(metrics).some((m: any) => m.calls === 1 && m.inputTokens === 75 && m.provider === 'openai')
@@ -561,7 +836,7 @@ test.describe('Page assistance', () => {
         .poll(async () =>
           worker.evaluate(
             async () =>
-              (await chrome.storage.local.get('candidate')).candidate.knowledge.provenance['projects.0'].origin
+              (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge.provenance['projects.0'].origin
           )
         )
         .toBe('resume-extracted');
@@ -585,9 +860,7 @@ test.describe('Page assistance', () => {
           mimeType: 'text/plain',
           buffer: Buffer.from('Alex Example\nPROJECTS\nBuilt a local cache with RareToolX')
         });
-      await expect(panel.getByRole('button', { name: 'Ask AI to interpret this resume' })).toBeVisible();
-      await panel.getByRole('button', { name: 'Ask AI to interpret this resume' }).click();
-      await expect(panel.getByRole('status')).toContainText('unreviewed facts', { timeout: 6000 });
+      await expect(panel.locator('#status')).toContainText('Review the extracted facts');
       await panel.locator('#learn-profile').click();
       await expect(panel.getByRole('dialog')).toContainText('Review your extracted profile');
       await expect(panel.getByRole('dialog')).toContainText('remain marked as inferred');
@@ -598,7 +871,7 @@ test.describe('Page assistance', () => {
       await expect
         .poll(async () =>
           worker.evaluate(async () => {
-            const k = (await chrome.storage.local.get('candidate')).candidate?.knowledge;
+            const k = (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate?.knowledge;
             if (!k) return null;
             return {
               skill: k.skills.includes('RareToolX'),
@@ -741,7 +1014,7 @@ test.describe('Page assistance', () => {
           worker.evaluate(
             async () =>
               (
-                (await chrome.storage.local.get('applypilotApplicationSessions'))
+                (await chrome.storage.local.get<FixtureStorage>('applypilotApplicationSessions'))
                   .applypilotApplicationSessions?.[0]?.pages || []
               ).length
           )
@@ -749,7 +1022,7 @@ test.describe('Page assistance', () => {
         .toBe(2);
       const recorded = await worker.evaluate(
         async () =>
-          (await chrome.storage.local.get('applypilotApplicationSessions')).applypilotApplicationSessions?.[0]
+          (await chrome.storage.local.get<FixtureStorage>('applypilotApplicationSessions')).applypilotApplicationSessions?.[0]
             ?.pages || []
       );
       expect(recorded.map((p: any) => p.aiAttempts)).toEqual([1, 1]);
@@ -876,22 +1149,11 @@ test.describe('Page assistance', () => {
       await expect(page.locator('#mobile')).toHaveValue('+91 9876543210');
       // Under AI-first mode, non-PII education fields receive AI reasoning and wait for approval;
       // direct contact PII stays local and never leaves the browser.
-      await expect(page.locator('#college')).toHaveValue('');
-      await expect(page.locator('#year')).toHaveValue('');
-      await expect
-        .poll(() =>
-          worker.evaluate(
-            () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
-          )
-        )
-        .toBe(1);
-      const batch = await worker.evaluate(
-        () => (globalThis as any).__aiRequests.find((r: any) => r.kind === 'applyzen_batch')
-      );
-      expect(batch.payload.questions.map((q: any) => q.question.text)).toEqual(['Clg name', 'Graduation year']);
-      expect(JSON.stringify(batch)).not.toContain('test@example.test');
-      expect(JSON.stringify(batch)).not.toContain('9876543210');
-      expect(JSON.stringify(batch)).not.toContain('Test Person');
+      await expect(page.locator('#college')).toHaveValue('Example Engineering College');
+      await expect(page.locator('#year')).toHaveValue('2026');
+      await expect(panel.locator('#ai-page-status')).toContainText('No eligible');
+      expect(await worker.evaluate(() => (globalThis as any).__aiRequests.filter((r: any) =>
+        r.kind === 'applyzen_batch'))).toHaveLength(0);
     } finally {
       await context.close();
       cleanup();
@@ -959,7 +1221,7 @@ test.describe('Page assistance', () => {
           worker.evaluate(
             async () =>
               (
-                (await chrome.storage.local.get('applypilotApplicationSessions'))
+                (await chrome.storage.local.get<FixtureStorage>('applypilotApplicationSessions'))
                   .applypilotApplicationSessions?.[0]?.pages || []
               ).length
           )
@@ -1133,6 +1395,7 @@ test.describe('internship', () => {
         const { context, cleanup } = await launchTestExtension({ grantLocalhost: true, grantAiProviders: true });
         try {
           const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+          await seedResumeProvider(worker);
           const ext = 'chrome-extension://' + new URL(worker.url()).host + '/index.html';
           const panel = await context.newPage();
           await panel.setViewportSize({ width: 380, height: 820 });
@@ -1146,7 +1409,7 @@ test.describe('internship', () => {
           await panel.locator('#save-profile-btn').click();
           await expect(panel.locator('#status')).toContainText('saved locally');
           await panel.evaluate(async () => {
-            const raw = (await chrome.storage.local.get('candidate')).candidate as any;
+            const raw = (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any;
             const knowledge = {
               name: 'Taylor Example',
               email: 'taylor@example.test',
@@ -1198,16 +1461,15 @@ test.describe('internship', () => {
                 type: 'applypilot:ai:save',
                 provider: 'openai',
                 key: 'local-test-only',
-                sessionOnly: true,
                 model: 'gpt-test'
               })
             )
-          ).toMatchObject({ ok: true, data: { sessionOnly: true } });
+          ).toMatchObject({ ok: true, data: { unlocked: true, hasVault: false } });
           expect(
             await panel.evaluate(async () =>
-              Object.hasOwn(await chrome.storage.local.get('applypilotAiVault'), 'applypilotAiVault')
+              Object.hasOwn(await chrome.storage.local.get<FixtureStorage>('applypilotAiVault'), 'applypilotAiVault')
             )
-          ).toBe(false);
+          ).toBe(true);
           const site = await context.newPage();
           await site.goto('http://127.0.0.1:' + (server.address() as { port: number }).port + '/apply');
           const tabId = await worker.evaluate(
@@ -1238,7 +1500,7 @@ test.describe('internship', () => {
                   .sessionId
             );
           const original = await session();
-          expect(await restart(panel)).toMatchObject({ ok: true, data: { unlocked: true, sessionOnly: true } });
+          expect(await restart(panel)).toMatchObject({ ok: true, data: { unlocked: true, hasVault: false } });
           const active = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
           await mock(active);
           const batches = () => active.evaluate(() => (globalThis as any).batches);
@@ -1286,7 +1548,7 @@ test.describe('internship', () => {
           await panel.screenshot({ path: testInfo.outputPath('review.png'), fullPage: true });
           expect(await panel.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(380);
           if (custom) {
-            await expect(panel.locator('#scan-results')).toContainText('protected');
+            await expect(panel.locator('#scan-results')).toContainText('No associated file input or drop area was found');
             const dl = panel.waitForEvent('download');
             await panel.getByRole('button', { name: 'Download', exact: true }).click();
             expect((await dl).suggestedFilename()).toBe('original.pdf');
@@ -1311,12 +1573,19 @@ test.describe('internship', () => {
           await site.getByRole('button', { name: 'Back' }).click();
           await expect(site).toHaveURL(/\/apply$/);
           await expect(site.getByLabel('Email ID')).toHaveValue('taylor@example.test');
+          // Wait for the panel to finish restoring each step before interacting with its review controls.
+          await expect(panel.locator('#ai-page-status')).toContainText('No eligible');
+          await expect(panel.locator('.ai-review-item')).toHaveCount(0);
           await site.getByRole('button', { name: 'Next' }).click();
+          await expect(panel.locator('#ai-page-status')).toContainText('Suggestions ready');
           await expect(panel.locator('.ai-review-item')).toHaveCount(3);
           await expect.poll(checked).toEqual(['2028']);
           expect(await session()).toBe(original);
           const paper = panel.locator('.ai-review-item').filter({ hasText: 'research paper' });
-          await paper.locator('input[type=checkbox]').uncheck();
+          const includePaper = paper.locator('input[type=checkbox]');
+          await expect(includePaper).toBeChecked();
+          await includePaper.uncheck({ timeout: 7000 });
+          await expect(includePaper).not.toBeChecked();
           await panel
             .locator('.ai-review-item textarea')
             .first()
@@ -1413,7 +1682,7 @@ test.describe('internship', () => {
       await expect(panel.locator('#review-imports')).toBeHidden();
       expect(
         await worker.evaluate(
-          async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge.provenance.name
+          async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge.provenance.name
         )
       ).toMatchObject({ origin: 'user-reviewed', sourceId: 'imported' });
       await site.reload();
@@ -1458,26 +1727,22 @@ test.describe('internship', () => {
           type: 'applypilot:ai:save',
           provider: 'openai',
           key: 'test-placeholder',
-          model: 'gpt-test',
-          secret: 'test-only-secret'
+          model: 'gpt-test'
         })
       );
       await expect(status).toContainText('Consent required');
-      expect(await restart(panel)).toMatchObject({ ok: true, data: { unlocked: true, hasVault: true } });
+      expect(await restart(panel)).toMatchObject({ ok: true, data: { unlocked: true, hasVault: false } });
       const active = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await active.evaluate(() => chrome.storage.session.remove('applypilotAiSession'));
-      await expect(status).toContainText('Credentials locked');
+      // Persistent key stays ready after session clear / browser restart — no unlock screen!
+      await expect(status).toContainText('Consent required');
       await panel.locator('#nav-settings').click();
       await panel.reload();
       await panel.locator('#nav-settings').click();
-      await expect(panel.locator('#ai-unlock')).toBeVisible();
+      await expect(panel.locator('#ai-unlock')).toBeHidden();
+      await expect(panel.locator('#ai-connection-status')).toContainText('ready');
       await panel.screenshot({ path: testInfo.outputPath('settings.png'), fullPage: true });
-      await panel.locator('#ai-unlock').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('at least 12');
       await mock(active);
-      await panel.locator('#ai-unlock-secret').fill('test-only-secret');
-      await panel.locator('#ai-unlock').click();
-      await expect(panel.locator('#ai-connection-status')).toContainText('unlocked');
       await expect(status).toContainText('Consent required');
       await active.evaluate(() => {
         const success = globalThis.fetch;
@@ -1548,6 +1813,13 @@ test.describe('internship', () => {
           const body = JSON.parse(String(init?.body));
           const payload = JSON.parse(body.input);
           const hasResumeSchema = Boolean(body.text?.format?.schema?.properties?.resumeIntelligence);
+          if (body.text?.format?.name === 'applyzen_resume') {
+            (globalThis as any).__resumePayload = payload;
+            return Response.json({ status: 'completed', output: [{ content: [{ type: 'output_text',
+              text: JSON.stringify({ facts: [{ path: 'projects.0.name', value: 'StreamCache',
+                sourceExcerpt: 'StreamCache | Built a distributed Redis cache with 42% lower latency in 2025.',
+                uncertain: false }], warnings: [] }) }] }], usage: { input_tokens: 40, output_tokens: 20 } });
+          }
           if (body.text?.format?.name === 'applyzen_batch') {
             (globalThis as any).__resumeBatches.push({ payload, hasResumeSchema });
             const q = payload.questions[0];
@@ -1625,7 +1897,8 @@ test.describe('internship', () => {
         })
       );
 
-      // Step 1: Onboarding resume upload must make zero AI calls.
+      await panel.reload();
+      // Interpret the original once before the first application.
       const resumeText =
         'Jordan Example\njordan@example.test\nPROJECTS\nStreamCache | Built a distributed Redis cache with 42% lower latency in 2025.';
       await panel.getByLabel('Import document').setInputFiles({
@@ -1636,17 +1909,14 @@ test.describe('internship', () => {
       await panel.locator('#save-profile-btn').click();
       await expect(panel.locator('#status')).toContainText('saved locally');
       expect(await worker.evaluate(() => (globalThis as any).__resumeBatches.length)).toBe(0);
-      expect(
-        await worker.evaluate(
-          async () => (await chrome.storage.local.get('applypilotResumeIntelligence')).applypilotResumeIntelligence
-        )
-      ).toBeUndefined();
-
+      const interpreted = await worker.evaluate(() => (globalThis as any).__resumePayload);
+      expect(interpreted.resumeText).toContain('StreamCache');
+      expect(interpreted.resumeText).not.toContain('jordan@example.test');
       const savedDocHash = await worker.evaluate(
-        async () => (await chrome.storage.local.get('candidate')).candidate.documents[0].hash as string
+        async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.documents[0].hash as string
       );
       const beforeKnowledge = await worker.evaluate(
-        async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
+        async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge
       );
 
       // Step 2: First application sends minimized resume text + generates smart intelligence + answers in ONE request.
@@ -1662,19 +1932,18 @@ test.describe('internship', () => {
       await expect(job1.locator('#proj')).toHaveValue('');
 
       const firstBatch = await worker.evaluate(() => (globalThis as any).__resumeBatches[0]);
-      expect(firstBatch.hasResumeSchema).toBe(true);
-      expect(firstBatch.payload.resumeText).toContain('StreamCache');
-      expect(firstBatch.payload.resumeText).not.toContain('jordan@example.test');
+      expect(firstBatch.hasResumeSchema).toBe(false);
+      expect(firstBatch.payload.resumeText).toBeUndefined();
       await expect(panel.locator('.ai-review-item')).toContainText('42% lower latency');
 
       const storedIntel = await worker.evaluate(
-        async () => (await chrome.storage.local.get('applypilotResumeIntelligence')).applypilotResumeIntelligence
+        async () => (await chrome.storage.local.get<FixtureStorage>('applypilotResumeIntelligence')).applypilotResumeIntelligence
       );
       expect(storedIntel[savedDocHash]?.result?.facts?.[0]?.value).toBe('StreamCache');
 
       // Verified candidate knowledge must not be mutated automatically.
       const afterKnowledge = await worker.evaluate(
-        async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
+        async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge
       );
       expect(afterKnowledge).toEqual(beforeKnowledge);
 

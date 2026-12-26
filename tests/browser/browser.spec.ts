@@ -1,4 +1,4 @@
-import { launchTestExtension } from './ext-helper';
+import { type FixtureStorage, launchTestExtension, seedResumeProvider } from './ext-helper';
 import path from 'node:path';
 import { chromium, expect, test } from '@playwright/test';
 import http from 'node:http';
@@ -14,6 +14,7 @@ test.describe('extension', () => {
     try {
       let worker = context.serviceWorkers()[0];
       if (!worker) worker = await context.waitForEvent('serviceworker');
+      await seedResumeProvider(worker);
       const id = new URL(worker.url()).host;
       const page = await context.newPage();
       await page.goto(`chrome-extension://${id}/index.html`);
@@ -47,9 +48,10 @@ test.describe('extension', () => {
       await page.getByText('Data & privacy', { exact: true }).click();
       page.on('dialog', (d) => d.accept());
       await page.getByText('Delete all data', { exact: true }).click();
-      await expect(page.locator('#upload-section')).toBeVisible();
+      await expect(page.locator('#status')).toContainText('All local candidate data deleted');
+      await expect(page.locator('#settings-section')).toBeVisible();
       await page.reload();
-      await expect(page.locator('#upload-section')).toBeVisible();
+      await expect(page.locator('#settings-section')).toBeVisible();
     } finally {
       await context.close();
     }
@@ -59,6 +61,7 @@ test.describe('extension', () => {
     const { context, cleanup } = await launchTestExtension();
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const page = await context.newPage();
       await page.setViewportSize({ width: 380, height: 780 });
       await page.goto('chrome-extension://' + new URL(worker.url()).host + '/index.html');
@@ -83,8 +86,8 @@ test.describe('extension', () => {
       await expect(review).toContainText('Professional links');
       await expect(review.locator('input[type="checkbox"]')).toHaveCount(0);
       expect(
-        await worker.evaluate(async () => (await chrome.storage.local.get('candidate')).candidate)
-      ).toBeUndefined();
+        await worker.evaluate(async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate)
+      ).toMatchObject({ documents: [expect.objectContaining({ pendingReview: true })], knowledge: { name: '' } });
       await review.getByRole('button', { name: 'Go back and edit' }).click();
       await page.getByLabel('Full name', { exact: true }).fill('Alex Lee');
       await page.locator('#learn-profile').click();
@@ -92,7 +95,7 @@ test.describe('extension', () => {
       await review.getByRole('button', { name: 'Confirm and continue' }).click();
       await expect(page.locator('#status')).toContainText('saved locally');
       const profile = await worker.evaluate(
-        async () => (await chrome.storage.local.get('candidate')).candidate.knowledge
+        async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge
       );
       expect(profile.name).toBe('Alex Lee');
       expect(profile.provenance.email.origin).toBe('user-reviewed');
@@ -140,6 +143,7 @@ test.describe('extension', () => {
     try {
       let worker = context.serviceWorkers()[0];
       if (!worker) worker = await context.waitForEvent('serviceworker');
+      await seedResumeProvider(worker);
       const page = await context.newPage();
       await page.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       for (const [name, buffer, expected, link] of [
@@ -154,11 +158,11 @@ test.describe('extension', () => {
         await page.locator('#save-profile-btn').click();
         await expect(page.getByRole('status')).toContainText('saved locally');
         const saved = await worker.evaluate(async (filename) => {
-          const { candidate } = await chrome.storage.local.get('candidate');
-          return candidate.documents.find((document: { name: string }) => document.name === filename);
+          const { candidate } = await chrome.storage.local.get<FixtureStorage>('candidate');
+          return candidate.documents.find(document => document.name === filename);
         }, name);
-        expect(saved.normalizedText).toContain(expected);
-        expect(saved.links).toContain(link);
+        expect(saved?.normalizedText).toContain(expected);
+        expect(saved?.links).toContain(link);
       }
       await page.locator('#upload-step').evaluate((el: HTMLElement) => el.click());
       await page
@@ -191,12 +195,14 @@ test.describe('extension', () => {
     try {
       let worker = context.serviceWorkers()[0];
       if (!worker) worker = await context.waitForEvent('serviceworker');
+      await seedResumeProvider(worker);
       const url = `chrome-extension://${new URL(worker.url()).host}/index.html`;
       let page = await context.newPage();
       await page.goto(url);
       await page.getByText('Continue without resume', { exact: true }).click();
       await page.locator('#save-profile-btn').click();
       await expect(page.getByRole('status')).toContainText('saved locally');
+      await page.locator('#open-profile-btn').click();
       await page.locator('[data-section="skills"]').locator('> summary').click();
       await page.getByLabel('Search Skills', { exact: true }).fill('Rea');
       await page.getByRole('button', { name: 'React', exact: true }).click();
@@ -292,6 +298,7 @@ test.describe('extension', () => {
     });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const page = await context.newPage();
       await page.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await expect(page.getByRole('heading', { name: 'Start with your resume' })).toBeVisible();
@@ -309,6 +316,7 @@ test.describe('extension', () => {
       await expect(page.locator('#profile')).toContainText('2 skills');
       await page.locator('[name=name]').fill('Corrected Name');
       await page.locator('#save-profile-btn').click();
+      await page.locator('#open-profile-btn').click();
       await expect(page.getByRole('heading', { name: 'Your profile', exact: true })).toBeVisible();
       await page.locator('#knowledge-step').evaluate((el: HTMLElement) => el.click());
       await expect(page.getByLabel('Repository URL', { exact: true })).toHaveValue(
@@ -346,7 +354,7 @@ test.describe('extension', () => {
       await page.getByText('Data & privacy', { exact: true }).click();
       page.on('dialog', (d) => d.accept());
       await page.getByRole('button', { name: 'Delete all data', exact: true }).click();
-      await expect(page.locator('#upload-section')).toBeVisible();
+      await expect(page.getByRole('status')).toContainText('All local candidate data deleted');
       expect(
         await page.evaluate(async () => {
           const db = await new Promise<IDBDatabase>((resolve, reject) => {
@@ -425,6 +433,7 @@ test.describe('extension', () => {
     });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const page = await context.newPage();
       await page.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       const start = Date.now();
@@ -444,9 +453,10 @@ test.describe('extension', () => {
         .click();
       await expect(page.getByLabel('Institution', { exact: true })).toBeVisible();
       await page.locator('#save-profile-btn').click();
+      await page.locator('#open-profile-btn').click();
       await expect(page.getByRole('heading', { name: 'Your profile', exact: true })).toBeVisible();
       const k = await worker.evaluate(
-        async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge
+        async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge
       );
       const checks = [
         k.education[0].institution === 'Example University',
@@ -530,6 +540,7 @@ test.describe('extension', () => {
     });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const page = await context.newPage();
       await page.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await page
@@ -542,8 +553,9 @@ test.describe('extension', () => {
       await expect(page.locator('#save-profile-btn')).toBeVisible();
       await page.locator('#save-profile-btn').click();
       await expect(page.getByRole('status')).toContainText('saved locally');
+      await page.locator('#open-profile-btn').click();
       const k = await worker.evaluate(
-        async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge
+        async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge
       );
       expect(k.skills).toEqual(
         expect.arrayContaining(['Data Structures & Algorithms', 'DBMS', 'TypeScript', 'C++'])
@@ -572,7 +584,7 @@ test.describe('extension', () => {
       await page.locator('#save-profile-btn').click();
       await expect(page.getByRole('status')).toContainText('saved locally');
       const updated = await worker.evaluate(
-        async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge
+        async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge
       );
       expect(updated.achievements[0].type).toBe('Award');
       expect(updated.provenance['achievements.0'].origin).toBe('user-reviewed');
@@ -599,6 +611,7 @@ test.describe('extension', () => {
     const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const mockPage = await context.newPage();
       await mockPage.goto(mockUrl);
       // Zero auto-injection or popup on load.
@@ -843,7 +856,7 @@ test.describe('extension', () => {
       await ext.reload();
       await expect(ext.locator('#scan-results')).toContainText('Full name', { timeout: 5000 });
       await worker.evaluate(async () => {
-        const { candidate } = (await chrome.storage.local.get('candidate')) as any;
+        const { candidate } = (await chrome.storage.local.get<FixtureStorage>('candidate')) as any;
         candidate.knowledge.name = 'Updated Person';
         await chrome.storage.local.set({ candidate });
       });
@@ -939,12 +952,15 @@ test.describe('extension', () => {
       await ext.locator('#completed-section > summary').click();
       await expect(ext.locator('#completed-section')).toContainText('Jabalpur');
       const before = await worker.evaluate(
-        async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge
+        async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge
       );
       expect(before.legacy?.location).toBeUndefined();
-      await ext.getByLabel('Willing to relocate', { exact: true }).check();
+      await ext.getByRole('button', { name: 'Willing to relocate', exact: true }).click();
+      await expect(page.locator('#relocate')).toBeFocused();
+      await page.locator('#relocate').check();
       await expect(page.locator('#relocate')).toBeChecked({ timeout: 5000 });
-      await ext.getByLabel('Why this company?', { exact: true }).fill('The role matches my goals.');
+      await ext.getByRole('button', { name: 'Why this company?', exact: true }).click();
+      await page.locator('#why').fill('The role matches my goals.');
       await expect(page.locator('#why')).toHaveValue('The role matches my goals.', { timeout: 5000 });
       await page.reload();
       await expect(ext.locator('#rescan-btn')).toBeVisible();
@@ -1024,7 +1040,8 @@ test.describe('extension', () => {
       await expect(panel.locator('#scan-results')).toContainText('City');
       await site.waitForTimeout(600);
       await expect(site.getByLabel('City', { exact: true })).toHaveValue('');
-      await panel.getByLabel('Tell us more', { exact: true }).fill('One-off answer');
+      await panel.getByRole('button', { name: 'Tell us more' }).click();
+      await site.getByLabel('Tell us more', { exact: true }).fill('One-off answer');
       await expect(site.getByLabel('Tell us more', { exact: true })).toHaveValue('One-off answer', {
         timeout: 5000
       });
@@ -1050,6 +1067,7 @@ test.describe('Responsive light interface', () => {
     const { context, cleanup } = await launchTestExtension({ brave: true, grantLocalhost: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedResumeProvider(worker);
       const panel = await context.newPage();
       await panel.setViewportSize({ width: 420, height: 760 });
       await panel.emulateMedia({ colorScheme: 'dark' });

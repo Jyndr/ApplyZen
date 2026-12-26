@@ -1,5 +1,13 @@
 import type { State } from '../../features/profile/candidate-model';
 import { knowledgeEntries, prepareAnswerContext, retrieve, type ReuseScope } from './retrieval';
+
+/** Validation error for an individual learning entry (distinct from storage failures). */
+export class LearningValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'LearningValidationError';
+  }
+}
 export type ApplicationContext = {
   identity: string;
   session: string;
@@ -147,18 +155,18 @@ export function createMemory(
 ): Memory {
   const required = restriction(question);
   if (required && scope !== 'application' && scope !== required)
-    throw Error(`This question must remain ${required}-specific or application-specific.`);
+    throw new LearningValidationError(`This question must remain ${required}-specific or application-specific.`);
   const context = scopeContext(scope, app, project);
   if (scope === 'project' && !questionMeaning(question).includes(context))
-    throw Error('Include the project name in the question before saving a project-specific answer.');
-  if (!context) throw Error(`Enter the ${scope} context before saving.`);
+    throw new LearningValidationError('Include the project name in the question before saving a project-specific answer.');
+  if (!context) throw new LearningValidationError(`Enter the ${scope} context before saving.`);
   if (
     (scope === 'preference' || questionMeaning(question) === 'availability') &&
     (!expiresAt || Date.parse(expiresAt) <= Date.now())
   )
-    throw Error('Preferences require a future review date.');
+    throw new LearningValidationError('Preferences require a future review date.');
   if (expiresAt && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= Date.now()))
-    throw Error('Choose a future review date.');
+    throw new LearningValidationError('Choose a future review date.');
   const sources = Object.fromEntries(
     retrieve(question, knowledgeEntries(state, state.documents.find((d) => d.hash === app.resumeHash)?.id))
       .filter((e) => e.approved)

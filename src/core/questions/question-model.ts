@@ -156,6 +156,7 @@ export interface UniversalQuestion {
   strategies: ExtractionStrategy[];
   evidence: string[];
   certainty: ExtractionCertainty;
+  uploadStage?: import('../answers/answer-resolver').UploadStage;
   answerState: 'empty' | 'has-value' | 'unknown';
   currentValue?: string;
   autofillStatus: AutofillCompatibility;
@@ -211,6 +212,7 @@ export interface UniversalExtractionResult {
   submissionOutcome?: SubmissionOutcome;
   diagnostics: ExtractionDiagnostics;
   optionalContext?: {
+    prohibitsAi?: boolean;
     portalLabel: string;
     jobTitle: string;
     company: string;

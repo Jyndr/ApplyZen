@@ -1,3 +1,4 @@
+import { isAcademicIdentifier } from '../../core/questions/application-facts';
 import { inferDefaultScope, questionMeaning, type ApplicationContext } from '../../core/answers/answer-memory';
 import type { ReuseScope } from '../../core/answers/retrieval';
 import type { UniversalQuestion } from '../../core/questions/question-model';
@@ -38,10 +39,10 @@ export class LearningSession {
   private learned = new Map<string, LearnedAnswer>();
   private aiMeta = new Map<string, ObservedAiMeta>();
 
-  recordGeneratedAnswer(questionText: string, generatedAnswer: string, evidenceIds: string[] = []) {
+  recordGeneratedAnswer(questionText: string, generatedAnswer: string, evidenceIds: string[] = [], targetKey?: string) {
     const clean = norm(generatedAnswer);
     if (!clean) return;
-    this.aiMeta.set(questionMeaning(questionText), {
+    this.aiMeta.set(targetKey || questionMeaning(questionText), {
       generatedAnswer: clean,
       evidenceIds: [...evidenceIds]
     });
@@ -56,13 +57,14 @@ export class LearningSession {
       if (
         !q.controlKey ||
         q.isConsent ||
+        isAcademicIdentifier(q.originalText) ||
         q.questionType === 'file' ||
         q.questionType === 'unknown' ||
         PRIVATE_RE.test(q.originalText + ' ' + q.controlType + ' ' + q.normalizedText)
       )
         continue;
       const meaning = questionMeaning(q.originalText);
-      const key = meaning + '|' + q.questionType + '|' + (context.company || '').toLowerCase();
+      const key = JSON.stringify([context.identity, q.frameId, q.sectionContext, q.controlKey, meaning]);
       const value = norm(q.currentValue || '');
       const previous = this.seen.get(key);
       this.seen.set(key, value);
@@ -72,7 +74,7 @@ export class LearningSession {
         continue;
       }
       const old = this.learned.get(key);
-      const ai = this.aiMeta.get(meaning);
+      const ai = this.aiMeta.get(q.controlKey) || this.aiMeta.get(meaning);
       const generatedAnswer = old?.generatedAnswer ?? ai?.generatedAnswer;
       const evidenceIds = old?.evidenceIds ?? ai?.evidenceIds;
       const userEdited = generatedAnswer !== undefined ? norm(generatedAnswer) !== value : false;

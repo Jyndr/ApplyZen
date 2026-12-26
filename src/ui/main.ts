@@ -1,13 +1,14 @@
-import { aiRemove, aiStatus } from '../ai/client';
+import { recordUsage } from '../storage/provider-usage';
+import { aiRemove, aiStatus, type AiStatus } from '../ai/client';
 import {
   deleteResumeIntelligenceIfUnused,
   mergeResumeSuggestions,
-  needsAiResumeInterpretation,
+  getResumeIntelligence,
   requestResumeInterpretation,
-  saveResumeIntelligence,
-  type ResumeResult
+  saveResumeIntelligence
 } from '../ai/resume-interpretation';
-import { extract } from '../extraction/resume/document-reader';
+import { providerDisplayName } from '../ai/types';
+import { extract, readDocumentBytes } from '../extraction/resume/document-reader';
 import { recognize } from '../extraction/resume/resume-parser';
 import { blankKnowledge, knowledgeSchema, mergeKnowledge } from '../features/profile/candidate-knowledge';
 import { emptyState, projectPrompt, reportSchema, type Source } from '../features/profile/candidate-model';
@@ -19,7 +20,6 @@ import {
   getOriginal,
   saveOriginal
 } from '../storage/original-files';
-import { loadSettings } from '../storage/settings-repository';
 import { mountAccessSettings } from './access-settings';
 import { mountScanner } from './application/application-controller';
 import { $ } from './elements';
@@ -33,7 +33,7 @@ import './styles/forms.css';
 import './styles/profile.css';
 import './styles/settings.css';
 import './styles/workspace.css';
-import { ICON_COLLAPSE, ICON_MINIMIZE, ICON_RESTORE, workspaceMarkup } from './workspace-markup';
+import { ICON_COLLAPSE, ICON_MINIMIZE, workspaceMarkup } from './workspace-markup';
 
 if (import.meta.env.MODE === 'diagnostics') void import('./styles/diagnostics.css');
 
@@ -49,11 +49,20 @@ app.innerHTML = workspaceMarkup;
 if (isExpandedView) app.classList.add('is-expanded');
 
 let state = await load();
-if (!state.onboardingStarted && (state.documents.length || state.knowledge?.name || state.knowledge?.email))
+if (!state.onboardingStarted && (state.documents.some((d) => !d.pendingReview) || state.knowledge?.name || state.knowledge?.email))
   state.onboardingStarted = true;
 let pending: Source | undefined;
-let pendingFile: File | undefined;
-let pendingResumeResult: { hash: string; sourceId: string; result: ResumeResult } | undefined;
+let connection: AiStatus | undefined;
+let setupProvider = !state.onboardingStarted;
+let firstRun = !state.onboardingStarted;
+
+function updateProgress(index: number) {
+  $('setup-progress').hidden = !firstRun;
+  $('setup-progress').querySelectorAll('li').forEach((item, i) => {
+    if (i === index) item.setAttribute('aria-current', 'step');
+    else item.removeAttribute('aria-current');
+  });
+}
 let processing = false;
 let saving = false;
 let readProfile: ReturnType<typeof editor>;
@@ -75,6 +84,16 @@ function action(id: string, fn: () => Promise<void> | void) {
 }
 
 function show(step: string) {
+  if (!state.onboardingStarted && !connection?.unlocked && step !== 'profile') step = 'settings';
+  if (!state.onboardingStarted && step === 'profile' && !connection?.unlocked && !pending) step = 'settings';
+  setupProvider = step === 'settings' && !state.onboardingStarted;
+  $('settings-section').classList.toggle('setup-provider', setupProvider);
+  $('settings-title').textContent = setupProvider ? 'Connect your AI provider' : 'AI Intelligence & Settings';
+  $('setup-continue').hidden = !setupProvider;
+  $('open-profile-btn').hidden = !state.onboardingStarted;
+  $('nav-settings').hidden = setupProvider;
+  if (state.onboardingStarted && step !== 'ready') firstRun = false;
+  updateProgress(step === 'ready' ? 4 : step === 'profile' ? 3 : step === 'upload' ? 1 : 0);
   if (step !== currentStep) {
     $('status').textContent = '';
     window.scrollTo(0, 0);
@@ -88,7 +107,7 @@ function show(step: string) {
   }
   $('nav-settings').setAttribute('aria-pressed', String(step === 'settings'));
 
-  for (const id of ['upload', 'profile', 'preferences', 'knowledge', 'detect', 'settings', 'history']) {
+  for (const id of ['upload', 'profile', 'preferences', 'knowledge', 'detect', 'settings', 'history', 'ready']) {
     $(id + '-section').hidden = id !== step;
   }
   const profileBtn = $('open-profile-btn');
@@ -121,7 +140,7 @@ function show(step: string) {
   }
   app.classList.toggle(
     'is-onboarding',
-    !state.onboardingStarted && (step === 'upload' || step === 'profile')
+    firstRun
   );
   updateMinimizedSummary();
 }
@@ -235,7 +254,8 @@ function render(draft = state.knowledge || blankKnowledge()) {
       try {
         if (
           Object.values(state.evidence).includes(doc.id) ||
-          Object.values(state.knowledge?.provenance || {}).some((e) => e.sourceId === doc.id)
+          Object.values(state.knowledge?.provenance || {}).some((e) =>
+            e.sourceId === doc.id || e.otherSources?.some(other => other.sourceId === doc.id))
         ) {
           status('Remove or edit profile facts referencing this source first.');
           return;
@@ -251,6 +271,12 @@ function render(draft = state.knowledge || blankKnowledge()) {
         status(String(e));
       }
     };
+    if (doc.pendingReview || doc.interpretationFailed) {
+      const resume = document.createElement('button');
+      resume.textContent = doc.interpretationFailed ? 'Retry extraction' : 'Continue review';
+      resume.onclick = () => void importFile(doc);
+      row.append(resume);
+    }
     row.append(original, del);
     body.append(row);
     if (import.meta.env.MODE === 'diagnostics') {
@@ -345,33 +371,11 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
       knowledge,
       onboardingStarted: true,
       profile: { ...state.profile, name: knowledge.name, email: knowledge.email, phone: knowledge.phone },
-      documents: pending ? [...state.documents, pending] : state.documents
+      documents: state.documents.map((doc) => doc.id === pending?.id ? { ...doc, pendingReview: false } : doc)
     };
-    if (pending && pendingFile) await saveOriginal(pending.id, pendingFile);
-    try {
-      await save(next);
-    } catch (e) {
-      if (pending) await deleteOriginal(pending.id);
-      throw e;
-    }
-    const savedDoc = pending;
-    const savedResumeIntel =
-      savedDoc && pendingResumeResult?.hash === savedDoc.hash && pendingResumeResult.sourceId === savedDoc.id
-        ? pendingResumeResult
-        : undefined;
+    await save(next);
     state = next;
     pending = undefined;
-    pendingFile = undefined;
-    pendingResumeResult = undefined;
-    if (savedResumeIntel) {
-      await saveResumeIntelligence({
-        version: 1,
-        hash: savedResumeIntel.hash,
-        sourceId: savedResumeIntel.sourceId,
-        result: savedResumeIntel.result,
-        createdAt: new Date().toISOString()
-      }).catch(() => {});
-    }
     $('review').replaceChildren();
     render();
     if (advance) {
@@ -381,13 +385,7 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
         show('profile');
       }
     }
-    if (!wasOnboarded) {
-      const aiCfg = await aiStatus().catch(() => undefined);
-      if (!aiCfg?.configured) {
-        status('Profile saved locally. Next: add your API key in AI Intelligence to enable AI autofill.');
-        return;
-      }
-    }
+    if (!wasOnboarded) { firstRun = true; show('ready'); }
     status('Profile saved locally. You can edit it at any time.');
   } finally {
     saving = false;
@@ -421,8 +419,15 @@ action('profile-details-step', () => {
   if (processing) return;
   show('profile');
 });
-action('skip-resume', () => {
-  if (!processing) show('profile');
+action('setup-continue', async () => {
+  connection = await aiStatus();
+  if (connection.unlocked) show('upload');
+});
+action('skip-resume', () => { if (connection?.unlocked) show('profile'); });
+action('start-assistant', () => {
+  firstRun = false;
+  show('detect');
+  void scanner.scan();
 });
 action('skip-preferences', () => show('knowledge'));
 action('save-notes', async () => {
@@ -442,7 +447,7 @@ for (const evt of ['dragleave', 'drop'])
     dropzone.classList.remove('is-dragging');
   });
 
-async function importFile(file: File) {
+async function importFile(file: File | Source) {
   const input = $<HTMLInputElement>('document');
   if (processing || saving) {
     status('Wait for the current operation to finish before importing another resume.');
@@ -458,21 +463,103 @@ async function importFile(file: File) {
   processing = true;
   input.disabled = true;
   $('processing').hidden = false;
-  status('Extracting locally…');
+  updateProgress(2);
+  status('Reading the original resume…');
   try {
-    const source = await extract(file);
-    const existing = state.documents.find((d) => d.hash === source.hash);
-    if (existing) {
-      await saveOriginal(existing.id, file);
+    const active = await aiStatus();
+    if (!active.unlocked || !active.provider || active.revision !== connection?.revision) {
+      connection = active;
+      show('settings');
+      status('Connect or unlock your provider before importing a resume.');
+      return;
+    }
+    const bytes = file instanceof File ? await readDocumentBytes(file) : undefined;
+    const existing = state.documents.find(doc => doc.hash === (file instanceof File ? bytes!.hash : file.hash));
+    const source = existing || (file instanceof File ? { ...await extract(file, bytes), pendingReview: true } : file);
+    if (file instanceof File && (!existing || !(await getOriginal(source.id)))) await saveOriginal(source.id, file);
+    if (existing && !existing.pendingReview && !existing.interpretationFailed &&
+        await getResumeIntelligence(existing.hash, existing.normalizedText || existing.text)) {
+      await recordUsage('resume:' + existing.hash, { extractionHits: 1 });
       show('profile');
       status('Duplicate document. Original file preserved and saved profile unchanged.');
       return;
     }
+    if (!existing) {
+      const next = { ...state, documents: [...state.documents, source] };
+      await save(next);
+      state = next;
+    }
     const parsed = recognize(source.normalizedText || source.text, source.links, source.id);
-    const merged = mergeKnowledge(readProfile(), parsed.knowledge);
+    for (const evidence of Object.values(parsed.knowledge.provenance)) {
+      evidence.method = 'parser';
+      evidence.sourceHash = source.hash;
+      evidence.explicit ??= !!evidence.excerpt && (
+        (source.normalizedText || source.text).includes(evidence.excerpt) || source.links.includes(evidence.excerpt)
+      );
+      evidence.uncertain ??= !evidence.explicit;
+    }
+    const base = readProfile();
+    const merged = mergeKnowledge(base, parsed.knowledge);
+    let explanation = '';
+    try {
+      const intel = await navigator.locks.request('applyzen-resume-' + source.hash, async () => {
+        const cached = await getResumeIntelligence(source.hash, source.normalizedText || source.text);
+        if (cached) {
+          await recordUsage('resume:' + source.hash, { extractionHits: 1 });
+          return cached;
+        }
+        status('Interpreting resume with ' + providerDisplayName(active.provider) + '…');
+        const response = await requestResumeInterpretation(source, active.revision);
+        const record = { version: 1 as const, hash: source.hash, sourceId: source.id,
+          result: response.result, provider: active.provider, model: active.model, revision: active.revision,
+          truncated: response.truncated, createdAt: new Date().toISOString() };
+        await saveResumeIntelligence(record);
+        return record;
+      });
+      const interpreted = mergeResumeSuggestions(blankKnowledge(), intel.result, source);
+      // Model row indices are local to this document. Merge into the saved profile only after grouping.
+      const fallback = structuredClone(parsed.knowledge);
+      // Each parser numbers records independently. Only supplement whole missing sections.
+      for (const section of ['education', 'experience', 'projects', 'achievements'] as const)
+        if (interpreted[section].length) fallback[section] = [];
+      const draft = mergeKnowledge(interpreted, fallback);
+      // Preserve deterministic parser provenance on exact-matching identity/location scalars so
+      // general profile confirmation promotes them instead of leaving them trapped as ai-generated.
+      const normEq = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
+      for (const key of ['name', 'firstName', 'lastName', 'email', 'phone'] as const) {
+        const fbVal = fallback[key] || '';
+        const fbEv = fallback.provenance[key];
+        if (fbVal && fbEv?.origin === 'resume-extracted' && normEq(draft.knowledge[key] || '', fbVal)) {
+          draft.knowledge.provenance[key] = fbEv;
+        }
+      }
+      for (const part of ['country', 'state', 'city', 'postalCode', 'street'] as const) {
+        const fbVal = fallback.location[part];
+        const fbEv = fallback.provenance[`location.${part}`] || fallback.provenance.location;
+        if (fbVal && fbEv?.origin === 'resume-extracted' && normEq(draft.knowledge.location[part], fbVal)) {
+          draft.knowledge.provenance[`location.${part}`] = fbEv;
+          if (draft.knowledge.provenance.location?.origin === 'ai-generated') {
+            draft.knowledge.provenance.location = fbEv;
+          }
+        }
+      }
+      const reviewed = mergeKnowledge(base, draft.knowledge);
+      merged.knowledge = reviewed.knowledge;
+      merged.conflicts.push(...draft.conflicts, ...reviewed.conflicts);
+      explanation = [intel.truncated ? 'AI reviewed the first portion of this resume.' : '',
+        ...intel.result.warnings, 'Review the extracted facts before approving them.'].filter(Boolean).join(' ');
+      source.interpretationFailed = false;
+    } catch (error) {
+      source.interpretationFailed = true;
+      explanation = (error instanceof Error ? error.message : 'AI interpretation failed.') +
+        ' Your original is saved. Retry from Resumes or review the local extraction.';
+    }
+    // Never restore a stale profile or a source deleted while the request was in flight.
+    const latest = await load();
+    if (!latest.documents.some(d => d.id === source.id)) throw Error('This resume has been removed.');
+    state = { ...latest, documents: latest.documents.map(doc => doc.id === source.id ? source : doc) };
+    await save(state);
     pending = source;
-    pendingFile = file;
-    pendingResumeResult = undefined;
     render(merged.knowledge);
     $('review').replaceChildren();
     const extractionWarnings = [...source.warnings, ...parsed.warnings];
@@ -510,66 +597,26 @@ async function importFile(file: File) {
       message.textContent = 'No readable text. Enter your details or import a searchable copy after OCR.';
       $('review').append(message);
     }
-    const { aiEnabled } = await loadSettings();
-    if (aiEnabled && needsAiResumeInterpretation(source, parsed.knowledge)) {
-      const help = document.createElement('p');
-      help.className = 'helper-text';
-      help.textContent =
-        'Optional: send this resume text to the configured AI provider to interpret unclear details. Returned facts stay unreviewed and cite exact resume excerpts.';
-      const assist = document.createElement('button');
-      assist.type = 'button';
-      assist.className = 'btn-secondary btn-sm';
-      assist.textContent = 'Ask AI to interpret this resume';
-      assist.onclick = async () => {
-        assist.disabled = true;
-        status('Interpreting resume with AI…');
-        try {
-          const { result, usage, cacheHit } = await requestResumeInterpretation(source);
-          if (import.meta.env.MODE === 'diagnostics') {
-            const metricKey = `resume:${source.hash}`;
-            const all =
-              ((await chrome.storage.local.get('applypilotAiMetrics')).applypilotAiMetrics as Record<
-                string,
-                Record<string, number | string>
-              >) || {};
-            const metric = all[metricKey] || {};
-            const config = await aiStatus();
-            if (config.configured) {
-              metric.provider = config.provider || '';
-              metric.model = config.model || '';
-            }
-            if (cacheHit) metric.cacheHits = (Number(metric.cacheHits) || 0) + 1;
-            else {
-              metric.calls = (Number(metric.calls) || 0) + 1;
-              metric.inputTokens = (Number(metric.inputTokens) || 0) + usage.inputTokens;
-              metric.outputTokens = (Number(metric.outputTokens) || 0) + usage.outputTokens;
-              metric.latencyMs = (Number(metric.latencyMs) || 0) + usage.latencyMs;
-            }
-            all[metricKey] = metric;
-            await chrome.storage.local.set({ applypilotAiMetrics: all });
-          }
-          if (pending?.id !== source.id) {
-            status('Resume context changed. AI suggestions were discarded.');
-            return;
-          }
-          pendingResumeResult = { hash: source.hash, sourceId: source.id, result };
-          render(mergeResumeSuggestions(readProfile(), result, source));
-          status(
-            `AI suggested ${result.facts.length} unreviewed facts. Review each claim and source excerpt before use.${result.warnings.length ? ' ' + result.warnings.join(' ') : ''}`
-          );
-        } catch (e) {
-          status(
-            e instanceof Error
-              ? e.message
-              : 'AI resume interpretation is unavailable. Continue reviewing locally.'
-          );
-        } finally {
-          assist.disabled = false;
-        }
+    if (source.interpretationFailed) {
+      const retry = document.createElement('button');
+      retry.type = 'button';
+      retry.textContent = 'Retry AI extraction';
+      retry.onclick = () => {
+        if (processing || saving) return;
+        // Keep corrections made during a failed pass. Unedited parser guesses must not
+        // become saved facts that would take precedence over the successful interpretation.
+        const draft = readProfile();
+        const edited = Object.entries(draft.provenance).some(([path, e]) =>
+          e.sourceId === source.id && e.origin === 'user-reviewed' &&
+          base.provenance[path]?.origin !== 'user-reviewed');
+        pending = undefined;
+        if (!edited) render(base);
+        void importFile(source);
       };
-      $('review').append(help, assist);
+      $('review').append(retry);
     }
     show('profile');
+    status(explanation);
   } catch (e) {
     status('Import failed: ' + String(e));
   } finally {
@@ -635,8 +682,8 @@ action('delete', async () => {
   await clear();
   state = emptyState();
   pending = undefined;
-  pendingFile = undefined;
-  pendingResumeResult = undefined;
+  firstRun = true;
+  connection = undefined;
   $('review').replaceChildren();
   for (const id of ['report', 'context', 'repository', 'prompt-output']) $<HTMLInputElement>(id).value = '';
   render();
@@ -782,8 +829,8 @@ const scanner = mountScanner(
   $('scanner-root'),
   {
     getKnowledge: () => (readProfile ? readProfile() : state.knowledge || blankKnowledge()),
-    getLatestDocument: () => state.documents.at(-1),
-    getDocumentsCount: () => state.documents.length,
+    getLatestDocument: () => state.documents.filter(d => !d.pendingReview).at(-1),
+    getDocumentsCount: () => state.documents.filter(d => !d.pendingReview).length,
     getPendingImportsCount: () =>
       pendingClaims(readProfile ? readProfile() : state.knowledge || blankKnowledge()).length,
     targetTabId: paramTabId,
@@ -864,7 +911,13 @@ action('nav-history', () => {
   void renderHistory();
 });
 const refreshAccess = mountAccessSettings(scanner);
-const settingsReady = initSettings(refreshAccess).catch(() =>
+const settingsReady = initSettings(refreshAccess, (next) => {
+  connection = next;
+  $<HTMLButtonElement>('setup-continue').disabled = !next.unlocked;
+  $('resume-sharing').textContent = next.unlocked
+    ? 'Choosing a file sends its readable resume text to ' + providerDisplayName(next.provider) + ' for interpretation. Email and phone details are extracted locally.'
+    : 'Connect a provider in Settings to interpret a new resume.';
+}).catch(() =>
   status('Unable to load settings. Reopen ApplyZen.')
 );
 
@@ -885,34 +938,30 @@ function setMinimized(minimized: boolean) {
   app.classList.toggle('is-minimized', minimized);
   $('minimized-bar').hidden = !minimized;
   collapse.setAttribute('aria-expanded', String(!minimized));
-  collapse.title = minimized ? 'Restore workspace' : 'Minimize workspace';
+  collapse.title = minimized ? 'Hide workspace' : 'Minimize workspace';
   collapse.setAttribute('aria-label', collapse.title);
-  collapse.innerHTML = minimized ? ICON_RESTORE : ICON_MINIMIZE;
+  collapse.innerHTML = ICON_MINIMIZE;
   if (!minimized) {
     window.scrollTo(0, preMinimizeScrollY);
   }
 }
 
 action('collapse-panel-btn', async () => {
-  if (isExpandedView && typeof chrome.sidePanel?.open === 'function') {
-    expand.click();
+  if (!app.classList.contains('is-minimized')) {
+    setMinimized(true);
     return;
   }
-  // Browser-owned panels have no current extension tab. Preserve the compact
-  // summary in standalone views and browsers without the panel close API.
-  if (!isExpandedView && typeof chrome.sidePanel?.close === 'function' && !(await chrome.tabs.getCurrent())) {
-    const { id } = await chrome.windows.getCurrent();
-    if (id !== undefined) {
-      await scanner.suspendForCollapse();
-      try {
-        await chrome.sidePanel.close({ windowId: id });
-        return;
-      } catch {
-        // Fall back to the in-panel summary if this browser cannot close it.
-      }
-    }
+  const tab = await chrome.tabs.getCurrent();
+  if (tab?.id !== undefined) {
+    await scanner.suspendForCollapse();
+    await chrome.tabs.remove(tab.id);
+    return;
   }
-  setMinimized(!app.classList.contains('is-minimized'));
+  const { id } = await chrome.windows.getCurrent();
+  if (id !== undefined && chrome.sidePanel?.close) {
+    await scanner.suspendForCollapse();
+    await chrome.sidePanel.close({ windowId: id });
+  } else window.close();
 });
 action('minimized-expand-btn', () => {
   setMinimized(false);
@@ -1013,8 +1062,9 @@ window.addEventListener('pagehide', () => {
 });
 
 render();
+await settingsReady;
 const initialDefault = !state.onboardingStarted
-  ? 'upload'
+  ? connection?.unlocked ? 'upload' : 'settings'
   : initialViewParam && allowedPanels.has(initialViewParam)
     ? initialViewParam
     : 'detect';

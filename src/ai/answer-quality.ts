@@ -1,4 +1,5 @@
 import { knownPaperLink } from './general-knowledge';
+import { questionKind } from './question-policy';
 import { profileSupport } from './profile-claims';
 import { sourceFacts, technicalSupport, type SourceFacts } from './technical-evidence';
 import { isFitQuestion, linksIn, requestsLink, withoutLinks } from './answer-context';
@@ -41,12 +42,17 @@ export function validateAnswerFormat(
 ) {
   const prompt = [question.text, question.description].join(' ');
   const urls = linksIn(value);
-  if (urls.length && !requestsLink(prompt))
+  const explicitLink = requestsLink(prompt);
+  const allowsPaperLink =
+    !!question.general &&
+    questionKind(prompt) === 'reference' &&
+    /\b(?:paper|publication)s?\b/i.test(prompt);
+  if (urls.length && !explicitLink && !allowsPaperLink)
     throw Error('AI included a link that the question did not request.');
   const allowed = new Set(references.flatMap((e) => linksIn(e.text)));
   if (urls.some((url) => !allowed.has(url) && !(question.general && knownPaperLink(prompt, url, value))))
     throw Error('AI response includes an unverified link.');
-  if (question.general && requestsLink(prompt) && /\bpapers?\b/i.test(prompt) && urls.length !== 1)
+  if (question.general && explicitLink && /\bpapers?\b/i.test(prompt) && urls.length !== 1)
     throw Error('Include one verified paper link.');
   if (question.options.length) return;
   if (

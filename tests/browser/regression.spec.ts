@@ -726,7 +726,8 @@ test('UI-01,04,13 settings spacing, keyboard controls and expanded minimize hand
       expect.soft(maxGap).toBeLessThanOrEqual(20);
     }
     await panel.click('#collapse-panel-btn');
-    await expect.poll(() => panel.evaluate(() => (window as any).openPanel)).toBe(1);
-    await expect.poll(() => panel.evaluate(() => (window as any).closedPanel)).toBe(true);
+    await expect(panel.locator('#minimized-bar')).toBeVisible();
+    await panel.click('#minimized-expand-btn');
+    await expect(panel.locator('#settings-section')).toBeVisible();
   });
 });

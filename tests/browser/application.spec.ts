@@ -1,4 +1,4 @@
-import { launchTestExtension } from './ext-helper';
+import { type FixtureStorage, launchTestExtension } from './ext-helper';
 import http from 'node:http';
 import { expect, test } from '@playwright/test';
 import { data } from '../curated/materialize';
@@ -247,7 +247,7 @@ test.describe('workflow', () => {
       await expect(panel.locator('#workspace-nav')).toBeHidden();
       await panel.locator('#collapse-panel-btn').click();
       await expect(panel.locator('#detect-section')).toBeHidden();
-      await panel.locator('#collapse-panel-btn').click();
+      await panel.locator('#minimized-expand-btn').click();
       await expect(panel.locator('#detect-section')).toBeVisible();
       // Automatic safe autofill completes immediately upon activation (zero Start Scan click!).
       await expect(site.locator('#s1-name')).toHaveValue('Asha Rao', { timeout: 6000 });
@@ -324,13 +324,17 @@ test.describe('workflow', () => {
         .locator('details', { hasText: /Optional questions/i })
         .locator('> summary')
         .click();
-      await panel.getByLabel('Preferred work mode').fill('Remote');
+      await panel.getByRole('button', { name: 'Preferred work mode' }).click();
+      await expect(site.locator('#mode-cb')).toBeFocused();
+      await site.locator('#mode-cb').click();
+      await site.getByRole('option', { name: 'Remote' }).click();
       await expect(site.locator('#mode-cb')).toHaveText('Remote', { timeout: 5000 });
 
       const optDetails2 = panel.locator('details', { hasText: /Optional questions/i });
       if ((await optDetails2.count()) && !(await optDetails2.evaluate((el) => (el as HTMLDetailsElement).open)))
         await optDetails2.locator('> summary').click();
-      await panel.getByLabel('Short note').fill('Excited to build great software.');
+      await panel.getByRole('button', { name: 'Short note' }).click();
+      await site.locator('#note-ce').fill('Excited to build great software.');
       await expect(site.locator('#note-ce')).toHaveText('Excited to build great software.', { timeout: 5000 });
 
       // Click Continue while required field is empty -> validation error MUST surface without advancing!
@@ -343,7 +347,8 @@ test.describe('workflow', () => {
       await expect(site.locator('#step-2')).toBeHidden();
 
       // Fill the invalid field and retry Continue -> advances to Step 2 and auto-scans + auto-fills Portfolio!
-      await panel.getByLabel('Why are you interested?').fill('Strong engineering culture.');
+      await panel.getByRole('button', { name: 'Why are you interested?' }).click();
+      await site.locator('#s1-why').fill('Strong engineering culture.');
       await expect(site.locator('#s1-why')).toHaveValue('Strong engineering culture.');
 
       await panel.locator('#action-primary-btn').click();
@@ -355,15 +360,15 @@ test.describe('workflow', () => {
 
       // Footer updates dynamically to Previous + Submit Application.
       await expect(panel.locator('#action-back-btn')).toHaveText('Previous');
-      await expect(panel.locator('#action-primary-btn')).toHaveText('Submit Application');
+      await expect(panel.locator('#action-primary-btn')).toHaveText('Submit Application on website');
 
       // Clicking Submit Application opens confirmation drawer — MUST NOT submit yet!
       await panel.locator('#action-primary-btn').click();
-      await expect(panel.locator('#confirm-submit-btn')).toBeVisible();
+      await expect(panel.locator('#confirm-submit-btn')).toHaveCount(0);
       await expect(site.locator('#step-done')).toBeHidden();
 
       // User explicitly confirms submission -> verifies confirmation text & reference number APP-2026-9841!
-      await panel.locator('#confirm-submit-btn').click();
+      await site.getByRole('button', { name: 'Submit Application', exact: true }).click();
       await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully', {
         timeout: 6000
       });
@@ -371,7 +376,7 @@ test.describe('workflow', () => {
 
       // Compact local application history recorded (no passwords/raw HTML).
       const history = await worker.evaluate(
-        async () => (await chrome.storage.local.get('applypilotHistory')).applypilotHistory
+        async () => (await chrome.storage.local.get<FixtureStorage>('applypilotHistory')).applypilotHistory
       );
       expect(history).toHaveLength(1);
       expect(history[0].referenceNumber).toBe('APP-2026-9841');
@@ -401,7 +406,7 @@ test.describe('workflow', () => {
 
       await expect(site.locator('#n')).toHaveValue('Asha Rao', { timeout: 6000 });
       await panel.locator('#action-primary-btn').click();
-      await panel.locator('#confirm-submit-btn').click();
+      await site.getByRole('button', { name: 'Submit', exact: true }).click();
       await expect(panel.locator('#unconfirmed-card')).toContainText('Submission status unconfirmed', {
         timeout: 6000
       });
@@ -445,9 +450,9 @@ test.describe('workflow', () => {
       await panel.locator('#action-primary-btn').click();
       await expect(site.locator('#fr-email')).toHaveValue('asha.rao@example.test', { timeout: 6000 });
       await expect(panel.locator('#action-back-btn')).toHaveText('Précédent');
-      await expect(panel.locator('#action-primary-btn')).toHaveText('Soumettre la candidature');
+      await expect(panel.locator('#action-primary-btn')).toHaveText('Soumettre la candidature on website');
       await panel.locator('#action-primary-btn').click();
-      await panel.locator('#confirm-submit-btn').click();
+      await site.getByRole('button', { name: 'Soumettre la candidature', exact: true }).click();
       await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully', {
         timeout: 6000
       });
@@ -496,14 +501,62 @@ test.describe('learning', () => {
       await expect(panel.locator('#submitted-card')).toContainText('Would you like ApplyZen to remember', {
         timeout: 8000
       });
-      await panel.getByRole('button', { name: 'Remember selected answers' }).click();
+      await panel.getByRole('button', { name: 'Yes, remember' }).click();
+      await expect(panel.locator('#submitted-card')).toHaveCount(0);
+      await expect(panel.locator('#start-scan-btn')).toBeVisible();
+      await expect(panel.locator('#status')).toContainText('Answers saved successfully.');
       const approved = await worker.evaluate(
-        async () => (await chrome.storage.local.get('approvedAnswers')).approvedAnswers
+        async () => (await chrome.storage.local.get<FixtureStorage>('approvedAnswers')).approvedAnswers
       );
       expect(Object.values(approved).some((a: any) => a.value === 'https://example.test/resume')).toBe(true);
       await site.goto(base + '/two');
       await panel.reload();
       await expect(site.locator('#resume')).toHaveValue('https://example.test/resume', { timeout: 8000 });
+    } finally {
+      await context.close();
+      cleanup();
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  test('declining learning review returns to dashboard without saving unapproved answers', async () => {
+    const server = http.createServer((_req, res) => {
+      res.setHeader('content-type', 'text/html');
+      res.end(
+        '<h1>Engineer at First</h1><form id="form"><label>Portfolio URL<input id="portfolio" type="url"></label><button type="submit">Submit application</button></form><script>document.querySelector("#form").onsubmit=e=>{e.preventDefault();document.body.innerHTML="<main><h1>Application submitted</h1><p>Thank you for applying</p></main>"}</script>'
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(async () =>
+        chrome.storage.local.set({
+          candidate: {
+            version: 1,
+            onboardingStarted: true,
+            knowledge: { name: 'Test User' },
+            documents: [],
+            projects: []
+          }
+        })
+      );
+      const site = await context.newPage();
+      await site.goto(base);
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+      await expect(panel.locator('#scan-results')).toContainText('Portfolio URL');
+      await site.locator('#portfolio').fill('https://decline.example.test');
+      await site.getByRole('button', { name: 'Submit application' }).click();
+      await expect(panel.locator('#submitted-card')).toBeVisible({ timeout: 8000 });
+      await panel.getByRole('button', { name: 'Skip learning' }).click();
+      await expect(panel.locator('#submitted-card')).toHaveCount(0);
+      await expect(panel.locator('#start-scan-btn')).toBeVisible();
+      const approved = await worker.evaluate(
+        async () => (await chrome.storage.local.get<FixtureStorage>('approvedAnswers')).approvedAnswers || {}
+      );
+      expect(Object.values(approved)).toHaveLength(0);
     } finally {
       await context.close();
       cleanup();
@@ -716,7 +769,9 @@ test.describe('release fixes', () => {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
       await seed(worker);
       await worker.evaluate(async () => {
-        const { candidate } = await chrome.storage.local.get('candidate');
+        const { candidate } = await chrome.storage.local.get<{
+          candidate: { documents: Array<{ id: string; name: string; size: number }> };
+        }>('candidate');
         candidate.documents.push(
           { id: 'missing', name: 'missing.pdf', size: 10 },
           { id: 'large', name: 'large.pdf', size: 1000 }
@@ -738,7 +793,7 @@ test.describe('release fixes', () => {
       expect(await site.locator('#cv').evaluate((input: HTMLInputElement) => input.files?.[0]?.text())).toBe(
         'PDFRESUME'
       );
-      await expect(panel.locator('#completed-section')).toContainText('Mira_Backend.pdf');
+      await expect(panel.locator('.ui-resume-card')).toContainText('Mira_Backend.pdf · Waiting for website confirmation');
       await panel.locator('#nav-settings').click();
       await expect(panel.locator('#site-access')).toHaveText('Granted');
       await expect(panel.locator('#site-request')).toBeHidden();
@@ -812,7 +867,7 @@ test.describe('release fixes', () => {
       await expect(panel.locator('#scan-results')).toContainText('What is your expected date of joining?');
       await site.locator('#date').fill('2027-01-01');
       await expect(panel.locator('#scan-results')).toContainText('1 left');
-      await expect(panel.locator('#scan-results')).toContainText('Required · Upload using the page file dialog');
+      await expect(panel.locator('#scan-results')).toContainText('Required · No associated file input or drop area was found. Open the website upload control.');
       await expect(panel.getByRole('button', { name: 'Attach resume' })).toBeVisible();
       await expect(panel.getByRole('button', { name: 'Download' })).toBeVisible();
     } finally {
@@ -884,7 +939,7 @@ test.describe('release fixes', () => {
       await site.goto(srv.url);
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-      await panel.getByRole('button', { name: 'Attach resume' }).click();
+
       await expect(site.locator('.uploaded-file')).toHaveText('Mira_Backend.pdf');
     } finally {
       await context.close();
@@ -964,7 +1019,8 @@ test.describe('Scoped answer reuse', () => {
 
       // Auto-sync persists with conservative default scope (no per-card scope dropdowns or Fill clicks in consumer UI).
       const q = 'Describe distributed systems experience';
-      await panel.getByLabel(q, { exact: true }).fill('I tested replication and recovery.');
+      await panel.getByRole('button', { name: q, exact: true }).click();
+      await page.locator('#answer').fill('I tested replication and recovery.');
       await expect(page.locator('#answer')).toHaveValue('I tested replication and recovery.', { timeout: 5000 });
       await expect(panel.locator('#scan-results')).not.toContainText('Reuse scope');
 
@@ -973,9 +1029,10 @@ test.describe('Scoped answer reuse', () => {
       await expect(page.locator('#name')).toHaveValue('Test Person', { timeout: 6000 });
       await expect(panel.locator('#start-scan-btn')).toHaveCount(0);
 
-      await panel.getByLabel('Why this company?', { exact: true }).fill('Acme matches my interests.');
+      await panel.getByRole('button', { name: 'Why this company?', exact: true }).click();
+      await page.locator('#company-answer').fill('Acme matches my interests.');
       await expect(page.locator('#company-answer')).toHaveValue('Acme matches my interests.', { timeout: 5000 });
-      await expect(panel.getByRole('status')).toContainText('Filled Why this company?');
+      await expect(panel.locator('#completed-section')).toContainText('Acme matches my interests.');
 
       // Same-URL identity change causes content script to reject stale fills.
       const old = await worker.evaluate(async (url) => {
@@ -1005,7 +1062,7 @@ test.describe('Scoped answer reuse', () => {
       );
       expect(staleFill.ok).toBe(false);
       await expect(page.locator('#company-answer')).toHaveValue('');
-      await expect(panel.getByLabel('Why this company?', { exact: true })).toHaveValue('');
+      await expect(panel.getByRole('button', { name: 'Why this company?', exact: true })).toBeVisible();
 
       // Settings → Advanced answer memory only stores explicitly approved post-submission answers (never unreviewed inline drafts).
       await panel.locator('#open-profile-btn').click();
@@ -1188,7 +1245,8 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await panel.setViewportSize({ width: 380, height: 760 });
       await panel.goto(extUrl);
       await expect(site.locator('#n')).toHaveValue('Asha Rao', { timeout: 6000 });
-      await panel.getByLabel('Why join?').fill('Building reliable developer tools');
+      await panel.getByRole('button', { name: 'Why join?' }).click();
+      await site.getByLabel('Why join?').fill('Building reliable developer tools');
       await panel.locator('#collapse-panel-btn').click();
       await expect(panel.locator('#minimized-bar')).toBeVisible();
       await expect(panel.locator('#minimized-status-pill')).toHaveText('Active');
@@ -1197,7 +1255,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await panel.screenshot({ path: '/tmp/applyzen-review-minimized-active.png' });
       await panel.locator('#minimized-expand-btn').click();
       await expect(panel.locator('#detect-section')).toBeVisible();
-      await expect(panel.getByLabel('Why join?')).toHaveValue('Building reliable developer tools');
+      await expect(site.getByLabel('Why join?')).toHaveValue('Building reliable developer tools');
 
       // 4) Sync edits from full-window back to reopened side panel with same session.
       const tabId = await worker.evaluate(
@@ -1205,10 +1263,10 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
         srv.url
       );
       await full.goto(`${extUrl}?view=full&tabId=${tabId}&activate=1`);
-      await expect(full.getByLabel('Why join?')).toHaveValue('Building reliable developer tools', {
+      await expect(full.locator('#completed-section')).toContainText('Building reliable developer tools', {
         timeout: 6000
       });
-      await full.getByLabel('Why join?').fill('Edited in full window');
+      await site.getByLabel('Why join?').fill('Edited in full window');
       await expect(site.locator('#why')).toHaveValue('Edited in full window', { timeout: 5000 });
       await panel.reload();
       await expect(panel.locator('#completed-section > summary')).toContainText('Completed fields (2)', {
@@ -1253,7 +1311,8 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
 
       // Step 1 auto-fills and saves draft answer.
       await expect(site.locator('#name')).toHaveValue('Asha Rao', { timeout: 6000 });
-      await panel.getByLabel('Cover note').fill('Remembered across back navigation');
+      await panel.getByRole('button', { name: 'Cover note' }).click();
+      await site.locator('#cover').fill('Remembered across back navigation');
       await expect(site.locator('#cover')).toHaveValue('Remembered across back navigation', { timeout: 5000 });
 
       // Click an unconventional <a> navigation link -> auto-detects step 2 + delayed render (zero manual Scan click!).
@@ -1347,7 +1406,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
           });
           await pageWait(350);
           const history = await worker.evaluate(
-            async () => (await chrome.storage.local.get('applypilotHistory')).applypilotHistory
+            async () => (await chrome.storage.local.get<FixtureStorage>('applypilotHistory')).applypilotHistory
           );
           expect(history).toHaveLength(1);
         } else if (sc.name === 'negated-not-verified') {
@@ -1450,6 +1509,286 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully', {
         timeout: 8000
       });
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
+  test('autofills basic identity from confirmed resume-imported full name, derives country/calling code, suggests WhatsApp, and remembers user entry post-submit', async () => {
+    const srv = await startAppServer((req, res) => {
+      if (req.url?.startsWith('/done')) {
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+        res.end('<h1>Thank you for applying!</h1><p>Your application has been submitted.</p>');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(`
+        <!doctype html>
+        <h1>Software Engineer Application</h1>
+        <form action="/done" method="get">
+          <label for="fn">First name *</label><input id="fn" required>
+          <label for="ln">Last name *</label><input id="ln" required>
+          <label for="full">Applicant Name</label><input id="full">
+          <label for="em">Email address *</label><input id="em" type="email" required>
+          <label for="co">Country / Region *</label>
+          <select id="co" required><option value="">Select</option><option>United States of America</option><option>IND</option></select>
+          <label for="cc">Country Code *</label>
+          <select id="cc" required><option value="">Select</option><option>US (+1)</option><option>IN (+91)</option></select>
+          <label for="ph">Mobile / WhatsApp number *</label><input id="ph" type="tel" required>
+          <label for="wa">WhatsApp number</label><input id="wa" type="tel">
+          <button type="submit">Submit application</button>
+        </form>
+      `);
+    });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await worker.evaluate(async () => {
+        await chrome.storage.local.set({
+          candidate: {
+            version: 1,
+            onboardingStarted: true,
+            profile: { name: 'Jayendra Patel', email: 'jayendra@example.test', phone: '9876543210' },
+            knowledge: {
+              name: 'Jayendra Patel',
+              email: 'jayendra@example.test',
+              phone: '9876543210',
+              location: { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' },
+              links: [],
+              skills: [],
+              education: [],
+              experience: [],
+              projects: [],
+              achievements: [],
+              preferences: {},
+              provenance: {
+                name: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'Jayendra Patel' },
+                email: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'jayendra@example.test' },
+                phone: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: '9876543210' },
+                location: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'Jabalpur, India' },
+                'location.country': { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'India' }
+              },
+              legacy: {}
+            },
+            documents: [],
+            projects: [],
+            evidence: {}
+          }
+        });
+      });
+      const site = await context.newPage();
+      await site.goto(srv.url + '/apply');
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+
+      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await expect(site.locator('#ln')).toHaveValue('Patel');
+      await expect(site.locator('#full')).toHaveValue('Jayendra Patel');
+      await expect(site.locator('#em')).toHaveValue('jayendra@example.test');
+      await expect(site.locator('#co')).toHaveValue('IND');
+      await expect(site.locator('#cc')).toHaveValue('IN (+91)');
+      await expect(site.locator('#ph')).toHaveValue('9876543210');
+      await expect(site.locator('#wa')).toHaveValue('');
+      await expect(panel.locator('body')).not.toContainText('Check your name in Profile before filling');
+
+      // User confirms/enters WhatsApp number matching their phone, submits, and saves it via Yes, remember.
+      await site.locator('#wa').fill('9876543210');
+      await site.locator('#wa').blur();
+      await pageWait(400);
+      await site.locator('button[type="submit"]').click();
+      await expect(panel.locator('#submitted-card')).toContainText('Application submitted successfully', {
+        timeout: 8000
+      });
+      await expect(panel.locator('#submitted-card')).toContainText('WhatsApp number');
+      await expect(panel.locator('#submitted-card')).not.toContainText('Country / Region');
+      await expect(panel.locator('#submitted-card')).not.toContainText('Country Code');
+      await panel.getByRole('button', { name: 'Yes, remember' }).click();
+      await expect(panel.locator('#submitted-card')).toBeHidden({ timeout: 6000 });
+      await expect(panel.locator('#start-scan-btn')).toBeVisible({ timeout: 6000 });
+      await expect(panel.locator('#status')).toContainText('Answers saved successfully.');
+      const savedAnswers = await worker.evaluate(
+        async () => (await chrome.storage.local.get('approvedAnswers')).approvedAnswers
+      );
+      expect(JSON.stringify(savedAnswers)).toContain('WhatsApp number');
+      expect(JSON.stringify(savedAnswers)).toContain('9876543210');
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
+  test('Yes, remember saves new answers, skips conflicts without overwriting, ignores equivalent formatting, exits immediately, and handles no-new / storage failure cleanly', async () => {
+    const srv = await startAppServer((req, res) => {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      if (req.url?.startsWith('/done')) {
+        res.end('<h1>Application submitted</h1><p>Thank you for applying.</p>');
+        return;
+      }
+      if (req.url?.startsWith('/same')) {
+        res.end(`
+          <!doctype html>
+          <h1>Backend Engineer Application</h1>
+          <form action="/done" method="get">
+            <label for="fn">First name</label><input id="fn">
+            <label for="ln">Last name</label><input id="ln">
+            <label for="ph">Phone number</label><input id="ph" type="tel">
+            <button type="submit">Submit application</button>
+          </form>
+        `);
+        return;
+      }
+      res.end(`
+        <!doctype html>
+        <h1>Software Engineer Application</h1>
+        <form action="/done" method="get">
+          <label for="fn">First name</label><input id="fn">
+          <label for="ln">Last name</label><input id="ln">
+          <label for="ph">Phone number</label><input id="ph" type="tel">
+          <label for="city">Current city</label><input id="city">
+          <label for="port">Portfolio URL</label><input id="port" type="url">
+          <button type="submit">Submit application</button>
+        </form>
+      `);
+    });
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      const seed = async () =>
+        worker.evaluate(async () => {
+          await chrome.storage.local.set({
+            approvedAnswers: {},
+            candidate: {
+              version: 1,
+              onboardingStarted: true,
+              profile: { name: 'Jayendra Patel', email: 'jayendra@example.test', phone: '+91 9876543210' },
+              knowledge: {
+                name: 'Jayendra Patel',
+                email: 'jayendra@example.test',
+                phone: '+91 9876543210',
+                location: { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' },
+                links: [],
+                skills: [],
+                education: [],
+                experience: [],
+                projects: [],
+                achievements: [],
+                preferences: {},
+                provenance: {
+                  name: { origin: 'user-reviewed', sourceId: 'doc-1' },
+                  email: { origin: 'user-reviewed', sourceId: 'doc-1' },
+                  phone: { origin: 'user-reviewed', sourceId: 'doc-1' },
+                  location: { origin: 'user-reviewed', sourceId: 'doc-1' },
+                  'location.city': { origin: 'user-reviewed', sourceId: 'doc-1' },
+                  'location.country': { origin: 'user-reviewed', sourceId: 'doc-1' }
+                },
+                legacy: {}
+              },
+              documents: [],
+              projects: [],
+              evidence: {}
+            }
+          });
+        });
+
+      await seed();
+      const site = await context.newPage();
+      await site.goto(srv.url + '/mixed');
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await expect(site.locator('#ln')).toHaveValue('Patel');
+      await expect(site.locator('#ph')).toHaveValue('+91 9876543210');
+      await expect(site.locator('#city')).toHaveValue('Jabalpur');
+
+      // Enter equivalent case/formatting variants (must NOT conflict), a genuine conflict (city), and a new answer (portfolio).
+      await site.locator('#fn').fill('JAYENDRA');
+      await site.locator('#ln').fill('PATEL');
+      await site.locator('#ph').fill('98765-43210');
+      await site.locator('#city').fill('Mumbai');
+      await site.locator('#port').fill('https://jayendra.example.test');
+      await site.locator('#port').blur();
+      await pageWait(450);
+      await site.locator('button[type="submit"]').click();
+
+      const card = panel.locator('#submitted-card');
+      await expect(card).toContainText('Application submitted successfully', { timeout: 8000 });
+      await expect(card).toContainText('Portfolio URL');
+      await expect(card).toContainText('Current city');
+      await expect(card).toContainText('Different from saved information');
+      await expect(card).not.toContainText('First name');
+      await expect(card).not.toContainText('Last name');
+      await expect(card).not.toContainText('Phone number');
+      await expect(card.getByRole('button', { name: 'Return to dashboard' })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Yes, remember' })).toBeVisible();
+      await expect(card.getByRole('button', { name: 'Skip learning' })).toBeVisible();
+
+      // Even if user checks the conflict row without clicking Replace saved value, existing city stays intact.
+      await card.getByLabel('Remember Current city').check();
+      await card.getByRole('button', { name: 'Yes, remember' }).click();
+
+      await expect(card).toBeHidden({ timeout: 5000 });
+      await expect(panel.locator('#start-scan-btn')).toBeVisible({ timeout: 5000 });
+      await expect(panel.locator('#status')).toContainText('Answers saved.');
+
+      // Ensure completed application / learning screen does not reopen after async updates.
+      await pageWait(800);
+      await expect(card).toBeHidden();
+      await expect(panel.locator('#start-scan-btn')).toBeVisible();
+
+      const afterMixed = await worker.evaluate(async () => ({
+        approved: (await chrome.storage.local.get('approvedAnswers')).approvedAnswers,
+        city: (await chrome.storage.local.get('candidate')).candidate.knowledge.location.city,
+        sessionMeta: (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta
+      }));
+      expect(JSON.stringify(afterMixed.approved)).toContain('https://jayendra.example.test');
+      expect(afterMixed.city).toBe('Jabalpur');
+      expect(afterMixed.sessionMeta).toBeUndefined();
+
+      // Scenario 2: Equivalent-only edits produce NO learning prompt at all.
+      await site.goto(srv.url + '/same');
+      await panel.locator('#start-scan-btn').click();
+      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await site.locator('#fn').fill('JAYENDRA');
+      await site.locator('#ln').fill('PATEL');
+      await site.locator('#ph').fill('98765-43210');
+      await site.locator('#ph').blur();
+      await pageWait(450);
+      await site.locator('button[type="submit"]').click();
+      await expect(card).toContainText('Application submitted successfully', { timeout: 8000 });
+      await expect(card.getByRole('button', { name: 'Yes, remember' })).toHaveCount(0);
+      await expect(card.getByRole('button', { name: 'Skip learning' })).toHaveCount(0);
+      await card.getByRole('button', { name: 'Return to dashboard' }).click();
+      await expect(panel.locator('#start-scan-btn')).toBeVisible({ timeout: 5000 });
+
+      // Scenario 3: Actual storage failure displays error and does NOT falsely claim success.
+      await worker.evaluate(async () => chrome.storage.local.set({ approvedAnswers: {} }));
+      await site.goto(srv.url + '/mixed');
+      await panel.locator('#start-scan-btn').click();
+      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await site.locator('#port').fill('https://fail.example.test');
+      await site.locator('#port').blur();
+      await pageWait(450);
+      await site.locator('button[type="submit"]').click();
+      await expect(card).toContainText('Portfolio URL', { timeout: 8000 });
+      await panel.evaluate(() => {
+        const orig = chrome.storage.local.set.bind(chrome.storage.local);
+        (window as any).__origSet = orig;
+        chrome.storage.local.set = () => Promise.reject(new Error('Simulated quota exceeded'));
+      });
+      await card.getByRole('button', { name: 'Yes, remember' }).click();
+      await expect(card.getByRole('alert')).toContainText('Simulated quota exceeded', { timeout: 5000 });
+      await expect(panel.locator('#status')).not.toContainText('Answers saved successfully');
+      await expect(card).toBeVisible();
+      await panel.evaluate(() => {
+        chrome.storage.local.set = (window as any).__origSet;
+      });
+      await card.getByRole('button', { name: 'Yes, remember' }).click();
+      await expect(card).toBeHidden({ timeout: 5000 });
+      await expect(panel.locator('#start-scan-btn')).toBeVisible({ timeout: 5000 });
+      await expect(panel.locator('#status')).toContainText('Answers saved successfully.');
     } finally {
       await context.close();
       cleanup();

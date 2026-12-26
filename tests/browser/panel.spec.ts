@@ -95,6 +95,8 @@ test('UI-04,14 actual panel handoff and close, palette contrast', async () => {
           (await chrome.runtime.getContexts({ contextTypes: [chrome.runtime.ContextType.SIDE_PANEL] })).length
       );
     await p.getByRole('button', { name: 'Minimize workspace' }).click();
+    await expect(p.locator('#minimized-bar')).toBeVisible();
+    await p.locator('#open-full-view').click();
     await expect.poll(() => p.isClosed()).toBe(true);
     await expect.poll(count).toBe(1);
     // Chromium exposes the browser-owned panel as a separate DevTools target outside context.pages().
@@ -111,7 +113,7 @@ test('UI-04,14 actual panel handoff and close, palette contrast', async () => {
           expression: `(async()=>{
       for(let i=0;i<100;i++){
         const control=document.querySelector('#app[data-screen] #collapse-panel-btn');
-        if(control && control.getClientRects().length){control.click();return;}
+        if(control && control.getClientRects().length){control.click();await new Promise(r=>setTimeout(r,100));if(!document.querySelector('#app.is-minimized'))throw Error('Missing compact summary');control.click();return;}
         await new Promise(r=>setTimeout(r,25));
       }
       throw Error('Panel control unavailable');

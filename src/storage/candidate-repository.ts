@@ -21,6 +21,7 @@ export async function load(): Promise<State> {
   const fallback = emptyState();
   const state: State = {
     version: 1,
+    updatedAt: raw.updatedAt,
     onboardingStarted: !!raw.onboardingStarted,
     additionalNotes: typeof raw.additionalNotes === 'string' ? raw.additionalNotes : '',
     profile: { ...fallback.profile, ...(raw.profile || {}) },

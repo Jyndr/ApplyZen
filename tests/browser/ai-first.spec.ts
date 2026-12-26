@@ -98,36 +98,39 @@ function sampleState() {
   };
 }
 
-test('BYOK-only settings show honest status, remove optional AI toggles, disclose provider sharing, and require a key', async () => {
+test('simplified AI settings show honest status, keep auto-AI toggle on by default, disclose provider sharing, and require a key', async () => {
   await withRoute(jobUrl, '<h1>Engineer</h1><form><label>Why hire you?<textarea></textarea></label></form>', async (site, worker, extUrl) => {
     await worker.evaluate(async (candidate) => chrome.storage.local.set({ candidate }), sampleState());
     const panel = await site.context().newPage();
     await panel.goto(extUrl);
-    // Missing API key MUST show the honest BYOK setup card in the assistant!
+    // Missing API key MUST show the honest setup card in the assistant!
     await expect(panel.locator('#ai-setup-required')).toBeVisible({ timeout: 8000 });
     await expect(panel.locator('#ai-setup-required')).toContainText('API key required');
     await panel.locator('#open-ai-setup-btn').click();
 
-    // No redundant optional core-AI toggles remain in Settings!
+    // No redundant optional core-AI toggles remain in Settings; auto-AI toggle defaults ON.
     await expect(panel.locator('#setting-ai')).toHaveCount(0);
     await expect(panel.locator('#setting-page-ai')).toHaveCount(0);
     await expect(panel.locator('#setting-autofill')).toHaveCount(0);
-    await expect(panel.locator('#setting-autofill-ai')).toHaveCount(0);
+    await expect(panel.locator('#setting-auto-ai')).toBeChecked();
 
-    await expect(panel.locator('#ai-connection-status')).toContainText('BYOK only');
-    await expect(panel.locator('#ai-provider-disclosure')).toContainText('no built-in free AI service');
+    await expect(panel.locator('#ai-connection-status')).toContainText('Add your own API key');
+    await expect(panel.locator('#ai-provider-disclosure')).toContainText('does not include a built-in AI service');
     await expect(panel.locator('#knowledge-index-status')).toContainText('Indexed locally');
     await expect(panel.locator('#advanced-diagnostics-wrap')).toHaveCount(0);
-    // Ordinary settings view does not expose internal RAG/embedding/prompt jargon.
+    // Ordinary settings view does not expose internal RAG/embedding/crypto jargon.
     await expect(panel.locator('#ai-configuration')).not.toContainText('embedding');
     await expect(panel.locator('#ai-configuration')).not.toContainText('ranking weights');
+    await expect(panel.locator('#settings-section')).not.toContainText('PBKDF2');
 
     await panel.locator('#ai-provider').selectOption('gemini');
+    await expect(panel.locator('#key-link')).toHaveAttribute('href', 'https://aistudio.google.com/apikey');
+    await expect(panel.locator('#key-link')).toHaveAttribute('target', '_blank');
     await expect(panel.locator('#ai-provider-disclosure')).toContainText('Google Gemini');
-    await expect(panel.locator('#ai-configuration')).toContainText('1. Provider');
-    await expect(panel.locator('#ai-configuration')).toContainText('2. Test connection');
-    await expect(panel.locator('#ai-configuration')).toContainText('3. Model');
-    await expect(panel.locator('#settings-section')).toContainText('PBKDF2 + AES-GCM');
+    await expect(panel.locator('#ai-configuration')).toContainText('Provider');
+    await expect(panel.locator('#storage-hint')).toContainText('Your API key is saved on this browser. You only need to enter it once.');
+    await expect(panel.locator('#secret-field')).toBeHidden();
+    await expect(panel.locator('#ai-storage')).toHaveCount(0);
   });
 });
 
@@ -169,7 +172,7 @@ test('compact resume extraction confirmation preserves AI-inferred status separa
   });
 });
 
-test('AI-first sends deterministically resolvable fields + descriptive + dropdowns to AI, holds for approval, flags unknown postal code, and detects website rejection', async () => {
+test('AI sends unresolved descriptive and dropdown questions, holds for approval, flags unknown postal code, and detects website rejection', async () => {
   await withRoute(
     jobUrl,
     `<h1>Software Engineer at StackCart</h1>
@@ -298,12 +301,12 @@ test('AI-first sends deterministically resolvable fields + descriptive + dropdow
       const panel = await site.context().newPage();
       await panel.goto(extUrl);
 
-      // 4 AI-first suggestions MUST wait for user approval before filling!
+      // Local facts fill before review of the two generated answers.
       const cards = panel.locator('.ai-review-item');
-      await expect(cards).toHaveCount(4, { timeout: 9000 });
-      await expect(site.locator('#pos')).toHaveValue('');
+      await expect(cards).toHaveCount(2, { timeout: 9000 });
+      await expect(site.locator('#pos')).toHaveValue('Software Engineer');
       await expect(site.locator('#deg')).toHaveValue('');
-      await expect(site.locator('#mode')).toHaveValue('');
+      await expect(site.locator('#mode')).toHaveValue('Work from home');
       await expect(site.locator('#fit')).toHaveValue('');
 
       // Direct PII email stays local (handled deterministically) and raw email never sent to AI!
@@ -449,7 +452,10 @@ test('confirmed submission saves edited AI learned answer and Hybrid RAG retriev
 
     // Change scope to "technical" so the learned answer is reusable across companies
     await panel.locator('#submitted-card select').selectOption('technical');
-    await panel.getByRole('button', { name: 'Remember selected answers' }).click();
+    await panel.getByRole('button', { name: 'Yes, remember' }).click();
+    await expect(panel.locator('#submitted-card')).toHaveCount(0);
+    await expect(panel.locator('#start-scan-btn')).toBeVisible();
+    await expect(panel.locator('#status')).toContainText('Answers saved successfully.');
 
     // Open second application at BetaCorp — Hybrid RAG must retrieve the edited learned answer semantically!
     await site.goto(job2Url);
@@ -465,7 +471,7 @@ test('confirmed submission saves edited AI learned answer and Hybrid RAG retriev
   }
 });
 
-test('default fill-first workflow auto-fills safe AI answers and semantic dropdowns, keeps unknown/consent blank, and supports live editing in consolidated review', async () => {
+test('website choice unlocks a fit draft for review and native edits survive reopening', async () => {
   await withRoute(
     jobUrl,
     `<h1>Software Engineering Intern at StackCart</h1>
@@ -496,7 +502,7 @@ test('default fill-first workflow auto-fills safe AI answers and semantic dropdo
           candidate,
           applypilotSettings: {
             autoFillEnabled: true,
-            // autoFillAiAnswers omitted -> defaults to true (fill first, review afterwards!)
+            autoFillAiAnswers: false,
             developerMode: true,
             aiEnabled: true,
             aiFirst: true,
@@ -512,8 +518,10 @@ test('default fill-first workflow auto-fills safe AI answers and semantic dropdo
             revision: 'v-ff'
           }
         });
+        (globalThis as any).__sentQuestions = [];
         globalThis.fetch = async (_input, init) => {
           const payload = JSON.parse(JSON.parse(String(init!.body)).input);
+          (globalThis as any).__sentQuestions.push(payload.questions.map((entry: any) => entry.question.text));
           const results = payload.questions.map((entry: any) => {
             const q = entry.question;
             const evIds = [...(entry.evidenceIds || []), ...(entry.evidence || []).map((e: any) => e.id)];
@@ -576,51 +584,209 @@ test('default fill-first workflow auto-fills safe AI answers and semantic dropdo
       const panel = await site.context().newPage();
       await panel.goto(extUrl);
 
-      // ALL 3 safe answers auto-fill immediately with ZERO "Approve & fill" clicks!
-      await expect(site.locator('#pos')).toHaveValue('Software Developer', { timeout: 9000 });
-      await expect(site.locator('#deg')).toHaveValue("Bachelor's Degree (B.Tech / B.E.)");
+      // Only the candidate can choose between positions when the heading is ambiguous.
+      await expect(panel.getByRole('button', { name: 'Which position are you applying for?' })).toBeVisible();
+      await expect(site.locator('#pos')).toHaveValue('');
+      await expect(site.locator('#fit')).toHaveValue('');
+      await panel.getByRole('button', { name: 'Which position are you applying for?' }).click();
+      await expect(site.locator('#pos')).toBeFocused();
+      await site.locator('#pos').selectOption('Software Developer');
+      const fitDraft = panel.locator('.ai-review-item').filter({ hasText: 'good fit' });
+      await expect(fitDraft).toBeVisible({ timeout: 9000 });
+      await expect(site.locator('#fit')).toHaveValue('');
+      const batches = () => worker.evaluate(() => (globalThis as any).__sentQuestions as string[][]);
+      const before = (await batches()).length;
+      await fitDraft.getByRole('button', { name: 'Reject' }).click();
+      await expect(fitDraft).toHaveCount(0);
+      await site.locator('#pos').selectOption('AI Engineer');
+      await expect(fitDraft).toBeVisible({ timeout: 9000 });
+      expect((await batches()).slice(before)).toEqual([['What makes you a good fit for this role?']]);
+      await expect(site.locator('#fit')).toHaveValue('');
+      await panel.getByRole('button', { name: 'Approve selected & fill' }).click();
       await expect(site.locator('#fit')).toHaveValue(/StreamCache/);
-
-      // Unknown postal code and legal consent checkbox MUST remain untouched/blank!
+      await expect(site.locator('#deg')).toHaveValue("Bachelor's Degree (B.Tech / B.E.)");
       await expect(site.locator('#postal')).toHaveValue('');
       await expect(site.locator('#agree')).not.toBeChecked();
-
-      // Consolidated editable review section is open and shows provenance + editable fields
-      const completed = panel.locator('#completed-section');
-      await expect(completed).toHaveJSProperty('open', true);
-      await expect(completed).toContainText('Filled answers — review & edit');
-      await expect(completed).toContainText('Reasonable inference');
-      await expect(completed).toContainText('Evidence-backed');
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toHaveCount(0);
-
-      // Live-edit the auto-filled fit answer directly inside review and verify it updates the webpage!
-      const fitCard = completed.locator('.ui-filled-edit-card').filter({ hasText: 'good fit' });
-      const updated = 'I built StreamCache in Go, Redis, and Kafka to handle distributed caching cleanly.';
-      await fitCard.locator('textarea').fill(updated);
-      await expect(site.locator('#fit')).toHaveValue(updated, { timeout: 4000 });
-
-      // Reloading the side panel keeps consolidated editable review open with provenance badges & edited value.
+      const updated = 'I built StreamCache in Go, Redis, and Kafka.';
+      await site.locator('#fit').fill(updated);
       await panel.reload();
-      await expect(completed).toHaveJSProperty('open', true, { timeout: 8000 });
-      await expect(completed).toContainText('Reasonable inference');
-      await expect(completed.locator('.ui-filled-edit-card').filter({ hasText: 'good fit' }).locator('textarea')).toHaveValue(
-        updated
-      );
-
-      // Clearing an auto-filled answer clears the webpage control and persists across panel reload.
-      await completed
-        .locator('.ui-filled-edit-card')
-        .filter({ hasText: 'good fit' })
-        .getByRole('button', { name: 'Clear' })
-        .click();
-      await expect(site.locator('#fit')).toHaveValue('', { timeout: 4000 });
-      await panel.reload();
-      await expect(completed).toHaveJSProperty('open', true, { timeout: 8000 });
-      await expect(site.locator('#fit')).toHaveValue('');
-      await expect(completed.locator('.ui-filled-edit-card').filter({ hasText: 'good fit' })).toHaveCount(0);
-
+      await expect(panel.locator('#completed-section')).toContainText(updated);
+      await expect(panel.locator('#completed-section textarea')).toHaveCount(0);
+      await site.locator('#fit').fill('');
+      await expect(panel.locator('#completed-section')).not.toContainText(updated);
       // Never auto-submits!
       expect(await site.evaluate(() => (window as any).sent)).toBeUndefined();
+    }
+  );
+});
+
+test('auto-fill AI answers writes verified grounded and general answers by default, supports undo & regenerate, and does not auto-learn', async () => {
+  await withRoute(
+    jobUrl,
+    `<h1>Backend Systems Engineer at StackCart</h1>
+     <form onsubmit="window.sent=true;return false">
+       <label for="fit">Why should we hire you?</label>
+       <textarea id="fit"></textarea>
+       <label for="kafka">What is Kafka used for?</label>
+       <textarea id="kafka"></textarea>
+       <label for="paper">Share one research paper on LLMs with a link and reason.</label>
+       <textarea id="paper"></textarea>
+       <label for="legal">I certify these statements are true and authorize a background check.</label>
+       <textarea id="legal"></textarea>
+       <button type="submit">Submit application</button>
+     </form>`,
+    async (site, worker, extUrl) => {
+      await worker.evaluate(async (candidate) => {
+        await chrome.storage.local.set({
+          candidate,
+          applypilotSettings: {
+            autoFillEnabled: true,
+            aiEnabled: true,
+            aiFirst: true,
+            pageAiConsent: true
+          }
+        });
+        await chrome.storage.session.set({
+          applypilotAiSession: {
+            provider: 'openai',
+            model: 'gpt-test',
+            key: 'sk-proj-synthetic-autofill-1234',
+            sessionOnly: true,
+            revision: 'v-auto'
+          }
+        });
+        (globalThis as any).__autoCount = 0;
+        globalThis.fetch = async (_input, init) => {
+          const payload = JSON.parse(JSON.parse(String(init!.body)).input);
+          const count = ++(globalThis as any).__autoCount;
+          const results = payload.questions.map((entry: any) => {
+            const q = entry.question;
+            if (q.text.includes('Kafka')) {
+              return {
+                questionId: q.id,
+                interpretation: { intent: 'Explain Kafka', requiredInformation: ['general'], jobDependent: false, expectedFormat: 'paragraph', constraints: [] },
+                proposedAnswer: 'Kafka stores and distributes event streams to consumers.',
+                answerType: 'general-knowledge',
+                supportingEvidenceIds: [],
+                provenance: 'general-knowledge',
+                confidence: 'high',
+                inferenceExplanation: '',
+                unresolvedReason: '',
+                unsupportedClaims: [],
+                uncertainClaims: [],
+                clarificationRequired: false
+              };
+            }
+            if (q.text.includes('paper')) {
+              return {
+                questionId: q.id,
+                interpretation: { intent: 'Recommend paper', requiredInformation: ['reference'], jobDependent: false, expectedFormat: 'paragraph', constraints: [] },
+                proposedAnswer: 'Attention Is All You Need explains self-attention in Transformers. https://arxiv.org/abs/1706.03762',
+                answerType: 'general-knowledge',
+                supportingEvidenceIds: [],
+                provenance: 'general-knowledge',
+                confidence: 'high',
+                inferenceExplanation: '',
+                unresolvedReason: '',
+                unsupportedClaims: [],
+                uncertainClaims: [],
+                clarificationRequired: false
+              };
+            }
+            return {
+              questionId: q.id,
+              interpretation: { intent: 'Explain fit', requiredInformation: ['projects'], jobDependent: true, expectedFormat: 'paragraph', constraints: [] },
+              proposedAnswer:
+                count > 1
+                  ? 'My StreamCache project combines Redis caching and Kafka queues for backend workloads.'
+                  : 'I built StreamCache using Redis, Kafka, and PostgreSQL for backend services.',
+              answerType: 'contextual-narrative',
+              supportingEvidenceIds: ['projects.0'],
+              provenance: 'evidence-backed',
+              confidence: 'high',
+              inferenceExplanation: '',
+              unresolvedReason: '',
+              unsupportedClaims: [],
+              uncertainClaims: [],
+              clarificationRequired: false
+            };
+          });
+          return Response.json({
+            status: 'completed',
+            output: [{ content: [{ type: 'output_text', text: JSON.stringify({ results }) }] }],
+            usage: { input_tokens: 150, output_tokens: 80 }
+          });
+        };
+      }, sampleState());
+
+      const panel = await site.context().newPage();
+      await panel.goto(extUrl);
+
+      // Evidence-backed fit answer and general technical answer auto-fill directly.
+      await expect(site.locator('#fit')).toHaveValue(/StreamCache/, { timeout: 9000 });
+      await expect(site.locator('#kafka')).toHaveValue(/event streams/);
+      // Paper reference stays for human review; legal certification stays empty.
+      await expect(site.locator('#paper')).toHaveValue('');
+      await expect(site.locator('#legal')).toHaveValue('');
+      await expect(panel.locator('.ai-review-item').filter({ hasText: 'research paper' })).toBeVisible();
+
+      const completed = panel.locator('#completed-section');
+      await expect(completed).toContainText('Completed fields (2)');
+      await expect(completed).toContainText('AI-generated · Review');
+
+      // Expand the fit completed row to inspect collapsed evidence, undo & regenerate.
+      const fitRow = completed.locator('.ui-done-row').filter({ hasText: 'Why should we hire you?' });
+      await fitRow.locator('> summary').click();
+      await expect(fitRow).toContainText('Supporting evidence');
+      await fitRow.getByRole('button', { name: 'Regenerate' }).click();
+      await expect(site.locator('#fit')).toHaveValue(/combines Redis caching/, { timeout: 9000 });
+
+      // Undo removes the generated answer cleanly.
+      const fitRowAfter = completed.locator('.ui-done-row').filter({ hasText: 'Why should we hire you?' });
+      await fitRowAfter.locator('> summary').click();
+      await fitRowAfter.getByRole('button', { name: 'Undo autofill' }).click();
+      await expect(site.locator('#fit')).toHaveValue('');
+
+      // Merely auto-filling MUST NOT persist AI answers as verified candidate memory.
+      const learned = await worker.evaluate(async () => (await chrome.storage.local.get('approvedAnswers')).approvedAnswers);
+      expect(learned || {}).toEqual({});
+      expect(await site.evaluate(() => (window as any).sent)).toBeUndefined();
+    }
+  );
+});
+
+test('page rules prohibiting AI prevent automatic AI requests and generation', async () => {
+  await withRoute(
+    jobUrl,
+    `<h1>Engineer</h1><p>Do not use AI-generated answers on this application.</p>
+     <form><label for="fit">Why should we hire you?</label><textarea id="fit"></textarea></form>`,
+    async (site, worker, extUrl) => {
+      await worker.evaluate(async (candidate) => {
+        await chrome.storage.local.set({
+          candidate,
+          applypilotSettings: { autoFillEnabled: true, aiEnabled: true, aiFirst: true, pageAiConsent: true }
+        });
+        await chrome.storage.session.set({
+          applypilotAiSession: {
+            provider: 'openai',
+            model: 'gpt-test',
+            key: 'sk-proj-synthetic-noai-1234',
+            sessionOnly: true,
+            revision: 'v-noai'
+          }
+        });
+        (globalThis as any).__noAiCalls = 0;
+        globalThis.fetch = async () => {
+          (globalThis as any).__noAiCalls++;
+          throw Error('Must not call AI when prohibited by page');
+        };
+      }, sampleState());
+      const panel = await site.context().newPage();
+      await panel.goto(extUrl);
+      await expect(panel.locator('#ai-page-status')).toContainText('No eligible answerable questions', { timeout: 6000 });
+      await panel.waitForTimeout(600);
+      expect(await worker.evaluate(() => (globalThis as any).__noAiCalls)).toBe(0);
+      await expect(site.locator('#fit')).toHaveValue('');
     }
   );
 });

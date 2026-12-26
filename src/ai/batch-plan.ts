@@ -5,9 +5,9 @@ import type { AiRequest, BatchAiResponse, AiResult } from './answer-assistance';
 export async function runPageBatches(
   requests: AiRequest[],
   send: (chunk: AiRequest[]) => Promise<BatchAiResponse>,
-  budget?: { maxQuestions?: number; maxChars?: number }
+  budget?: { maxQuestions?: number; maxChars?: number; maxOutputTokens?: number }
 ) {
-  const maxQuestions = Math.max(1, Math.min(30, budget?.maxQuestions ?? 30));
+  const maxQuestions = Math.max(1, Math.min(30, budget?.maxQuestions ?? 30, Math.floor((budget?.maxOutputTokens ?? 21000) / 700)));
   const maxChars = Math.max(4000, Math.min(120000, budget?.maxChars ?? 120000));
   const representatives = new Map<string, AiRequest>();
   const ids = requests.map((r) => {
@@ -35,7 +35,19 @@ export async function runPageBatches(
     results: []
   };
   for (const chunk of chunks) {
-    const part = await send(chunk);
+    let part: BatchAiResponse;
+    try {
+      part = await send(chunk);
+    } catch (error) {
+      if (error instanceof Error && /provider changed/i.test(error.message)) throw error;
+      const reason = error instanceof Error ? error.message.slice(0, 200) : 'Provider request failed.';
+      merged.partialFailure = reason;
+      for (const request of chunk) byId.set(request.question.id, {
+        questionId: request.question.id, proposedAnswer: '', validationError: reason
+      });
+      if (/quota|limit reached|credential|consent|disabled|unlock/i.test(reason)) break;
+      continue;
+    }
     merged.calls += part.calls;
     merged.cacheHits += part.cacheHits;
     for (const key of ['inputTokens', 'outputTokens', 'latencyMs'] as const)
@@ -50,7 +62,7 @@ export async function runPageBatches(
     const id = ids[i];
     if (merged.supplementalEvidence?.[id])
       merged.supplementalEvidence[r.question.id] = merged.supplementalEvidence[id];
-    return { ...byId.get(id)!, questionId: r.question.id };
+    return { ...(byId.get(id) || { proposedAnswer: '' as const, validationError: 'Generation deferred. Retry when the provider is available.' }), questionId: r.question.id };
   });
   return merged;
 }

@@ -172,7 +172,7 @@ export interface LocalVectorIndex {
   termFreqs: Map<string, Map<string, number>>;
 }
 
-const indexCache = new Map<string, LocalVectorIndex>();
+const indexCache = new Map<string, { index: LocalVectorIndex; documents: string }>();
 const MAX_CACHED_INDICES = 12;
 
 export function clearEmbeddingCache() {
@@ -187,7 +187,8 @@ export function buildOrGetVectorIndex(
   documents: Array<{ id: string; text: string }>
 ): { index: LocalVectorIndex; cacheHit: boolean } {
   const cached = indexCache.get(version);
-  if (cached) return { index: cached, cacheHit: true };
+  const content = JSON.stringify(documents.map(doc => [doc.id, doc.text]));
+  if (cached?.documents === content) return { index: cached.index, cacheHit: true };
 
   const docCount = documents.length || 1;
   const df = new Map<string, number>();
@@ -232,7 +233,7 @@ export function buildOrGetVectorIndex(
     docCount,
     termFreqs
   };
-  indexCache.set(version, index);
+  indexCache.set(version, { documents: content, index });
   if (indexCache.size > MAX_CACHED_INDICES) {
     indexCache.delete(indexCache.keys().next().value!);
   }

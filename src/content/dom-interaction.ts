@@ -1,6 +1,6 @@
 import type { FillPayloadItem, FillResultItem } from '../core/answers/answer-resolver';
 import { classifyField, type RawFieldDescriptor } from '../core/questions/field-classifier';
-import { attachDropzone, attachNativeFile, uploadReceipt } from './file-attachment';
+import { attachDropzone, attachNativeFile, uploadHost, uploadReceipt } from './file-attachment';
 import {
   applyWidgetFill,
   ariaOptionText,
@@ -218,12 +218,10 @@ export async function applyFill(
     }
     if (
       item.file &&
-      (first instanceof HTMLButtonElement || first.getAttribute('role') === 'button') &&
-      UPLOAD_TRIGGER_BUTTON_RE.test(first.textContent || first.getAttribute('aria-label') || '')
+      (first.matches('[data-dropzone], .dropzone, [ondrop]') ||
+        (first.matches('button, [role=button]') && UPLOAD_TRIGGER_BUTTON_RE.test(first.textContent || first.getAttribute('aria-label') || '')))
     ) {
-      const host = first.closest(
-        '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, fieldset'
-      );
+      const host = uploadHost(first);
       if (uploadReceipt(host)) {
         results.push({
           key: item.key,
@@ -242,33 +240,28 @@ export async function applyFill(
         });
         continue;
       }
-      (first as HTMLElement).click();
-      await new Promise((resolve) => setTimeout(resolve, 180));
-      const inputs = Array.from((host || doc).querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(
-        (el) => el.isConnected
-      );
-      const dialog = doc.querySelector('[role="dialog"], dialog[open]');
-      if (dialog)
-        inputs.push(
-          ...Array.from(dialog.querySelectorAll<HTMLInputElement>('input[type="file"]')).filter(
-            (el) => el.isConnected && !inputs.includes(el)
-          )
-        );
-      if (inputs.length === 1) results.push({ key: item.key, ...(await attachNativeFile(inputs[0], item)) });
-      else {
-        const zone =
-          first.closest('[data-dropzone], .dropzone, [ondrop]') ||
-          host?.querySelector('[data-dropzone], .dropzone, [ondrop]');
-        if (zone) results.push({ key: item.key, ...(await attachDropzone(zone, item, host)) });
-        else
-          results.push({
-            key: item.key,
-            ok: false,
-            uploadStage: 'manual-required',
-            reason:
-              'Use the opened file picker to choose the saved resume. ApplyZen cannot access this protected picker.'
-          });
+      const linked = first.getAttribute('aria-controls')?.split(/\s+/).map(id => doc.getElementById(id)) || [];
+      const inputs = new Set<HTMLInputElement>();
+      for (const root of [host, ...linked]) {
+        if (root instanceof HTMLInputElement && root.type === 'file') inputs.add(root);
+        for (const input of root?.querySelectorAll<HTMLInputElement>('input[type=file]') || []) inputs.add(input);
       }
+      const zone = first.closest('[data-dropzone], .dropzone, [ondrop]') || host?.querySelector('[data-dropzone], .dropzone, [ondrop]');
+      if (!inputs.size && !zone && item.openUploadControl && first instanceof HTMLElement) {
+        const previous = new Set(doc.querySelectorAll('[role=dialog], dialog[open]'));
+        first.click();
+        await new Promise(resolve => setTimeout(resolve, 200));
+        const dialogs = [...doc.querySelectorAll('[role=dialog], dialog[open]')].filter(d => !previous.has(d));
+        for (const root of [host, ...dialogs]) {
+          for (const input of root?.querySelectorAll<HTMLInputElement>('input[type=file]') || []) inputs.add(input);
+        }
+      }
+      if (inputs.size === 1) results.push({ key: item.key, ...(await attachNativeFile([...inputs][0], item)) });
+      else if (!inputs.size && zone) results.push({ key: item.key, ...(await attachDropzone(zone, item, host)) });
+      else results.push({ key: item.key, ok: false, uploadStage: 'manual-required',
+        reason: inputs.size ? 'Multiple file inputs match. Choose the resume on the website.'
+          : item.openUploadControl ? 'Use the website picker to select the downloaded resume.'
+          : 'No associated file input or drop area was found. Open the website upload control.' });
       continue;
     }
     const live = classifyField({
@@ -617,7 +610,7 @@ export async function applyFill(
               );
         accepted &&= valueApplied;
       } else if (el.type === 'file') {
-        valueApplied = el.files?.[0]?.name === item.file?.name;
+        valueApplied = el.files?.[0]?.name === item.file?.name || !!uploadReceipt(uploadHost(el), item.file?.name);
         accepted &&= valueApplied;
       } else {
         valueApplied = el.value === item.value;
@@ -625,9 +618,7 @@ export async function applyFill(
         accepted &&= valueApplied && constraintsSatisfied;
       }
     } else if (item.file && el) {
-      const host = el.closest(
-        '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, fieldset'
-      );
+      const host = uploadHost(el);
       valueApplied = !!(
         host?.querySelector<HTMLInputElement>('input[type="file"]')?.files?.[0] ||
         uploadReceipt(host, item.file.name)

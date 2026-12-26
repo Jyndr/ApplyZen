@@ -1,4 +1,6 @@
+import { isAcademicIdentifier } from '../core/questions/application-facts';
 import { papers } from './general-knowledge';
+import { questionKind } from './question-policy';
 import { requestsLink } from './answer-context';
 import { z } from 'zod';
 import { evidenceScope, focusedText, needsResumeContext } from './answer-context';
@@ -68,7 +70,7 @@ const requestSchema = z
     jobRequirements: z.string().max(1500).optional()
   })
   .strict();
-const resumeRequestSchema = z.object({ sourceId: text(200), text: text(10000) }).strict();
+const resumeRequestSchema = z.object({ sourceId: text(200), text: text(10000), revision: text(128) }).strict();
 const batchResumeSchema = z
   .object({
     sourceId: text(200),
@@ -86,7 +88,7 @@ function checkedRequest(raw: unknown, aiFirst = false): AiRequest {
     : LEGACY_SENSITIVE_RE.test(fullQuestion);
   if (
     JSON.stringify(request).length > 15000 ||
-    blocked ||
+    blocked || isAcademicIdentifier(fullQuestion) ||
     new Set(request.evidence.map((e) => e.id)).size !== request.evidence.length
   )
     throw Error('AI request is invalid or sensitive.');
@@ -113,13 +115,14 @@ async function checkAppQuota(applicationId: string, limit: number): Promise<bool
   return (raw[applicationId]?.count || 0) < limit;
 }
 
-async function recordAppQuotaUse(applicationId: string): Promise<void> {
+async function changeAppReservation(applicationId: string, limit: number, change: 1 | -1): Promise<void> {
   const work = appQuotaQueue.then(async () => {
     const raw =
       ((await chrome.storage.local.get(APP_QUOTA_KEY))[APP_QUOTA_KEY] as
         | Record<string, { count: number; updatedAt: number }>
         | undefined) || {};
-    raw[applicationId] = { count: (raw[applicationId]?.count || 0) + 1, updatedAt: Date.now() };
+    if (change === 1 && (raw[applicationId]?.count || 0) >= limit) throw Error('AI request limit (' + limit + ') reached for this application.');
+    raw[applicationId] = { count: Math.max(0, (raw[applicationId]?.count || 0) + change), updatedAt: Date.now() };
     const keys = Object.keys(raw);
     if (keys.length > MAX_TRACKED_APPS) {
       keys
@@ -131,6 +134,16 @@ async function recordAppQuotaUse(applicationId: string): Promise<void> {
   });
   appQuotaQueue = work.catch(() => {});
   await work;
+}
+
+async function generateForApplication(request: Parameters<typeof generateAi>[0], identity: string, limit: number, revision?: string) {
+  await changeAppReservation(identity, limit, 1);
+  try {
+    return await generateAi(request, identity, 1, revision);
+  } catch (error) {
+    await changeAppReservation(identity, limit, -1);
+    throw error;
+  }
 }
 
 export function compactBatchInput(
@@ -190,10 +203,11 @@ export function compactBatchInput(
     };
   });
   return {
-    ...(requests.some(
-      (r) => r.question.general && requestsLink([r.question.text, r.question.description].join(' '))
-    )
-      ? { references: Object.fromEntries(papers) }
+    ...(requests.some((r) => {
+      const prompt = [r.question.text, r.question.description].join(' ');
+      return r.question.general && (requestsLink(prompt) || questionKind(prompt) === 'reference');
+    })
+      ? { references: Object.fromEntries(papers), referenceAuthors: { 'https://arxiv.org/abs/1706.03762': 'Ashish Vaswani and colleagues', 'https://arxiv.org/abs/1810.04805': 'Jacob Devlin and colleagues' } }
       : {}),
     ...(sharedJobReq ? { jobRequirements: sharedJobReq } : {}),
     ...(sharedEvidence.length ? { evidence: sharedEvidence } : {}),
@@ -209,7 +223,7 @@ export async function assist(raw: unknown) {
     throw Error(
       `AI request limit (${maxPerApp}) reached for this application. Continue manually or adjust the limit in Settings.`
     );
-  const generated = await generateAi(
+  const generated = await generateForApplication(
     {
       instructions: answerInstructions,
       input: {
@@ -222,9 +236,8 @@ export async function assist(raw: unknown) {
       schemaName: 'applyzen_assistance',
       maxOutputTokens: 700
     },
-    request.applicationIdentity
+    request.applicationIdentity, maxPerApp
   );
-  await recordAppQuotaUse(request.applicationIdentity);
   return {
     result: validateAiResult(generated.value, request),
     usage: generated.usage,
@@ -244,7 +257,8 @@ async function runAssistBatch(raw: unknown) {
       requests: z.array(z.unknown()).min(1).max(30),
       resume: batchResumeSchema.optional(),
       aiFirst: z.boolean().optional(),
-      appRole: z.string().max(300).optional()
+      appRole: z.string().max(300).optional(),
+      revision: text(128).optional()
     })
     .strict()
     .parse(raw);
@@ -287,8 +301,13 @@ async function runAssistBatch(raw: unknown) {
       `AI request limit (${maxPerApp}) reached for this application. Continue manually or adjust the limit in Settings.`
     );
 
-  const generated = await generateAi(
+  let calls = 0;
+  const beforePost = async () => {
+    calls++;
+  };
+  const generated = await generateForApplication(
     {
+      beforePost,
       instructions: aiFirst
         ? resumeBootstrap
           ? aiFirstBatchWithResumeInstructions
@@ -314,9 +333,8 @@ async function runAssistBatch(raw: unknown) {
         ? Math.min(12000, Math.max(3200, requests.length * 700 + 1800))
         : Math.min(12000, Math.max(2400, requests.length * 700))
     },
-    parsed.applicationIdentity
+    parsed.applicationIdentity, maxPerApp, parsed.revision
   );
-  await recordAppQuotaUse(parsed.applicationIdentity);
 
   const rawObject =
     generated.value && typeof generated.value === 'object' && !Array.isArray(generated.value)
@@ -504,18 +522,18 @@ async function runAssistBatch(raw: unknown) {
           correctionHint: retryEntries[idx].retryHint
         }))
       };
-      const retried = await generateAi(
+      const retried = await generateForApplication(
         {
+          beforePost,
           instructions: retryInstructions,
           input: retryInputWithHints,
           schema: aiFirstBatchSchema,
           schemaName: 'applyzen_batch_retry',
           maxOutputTokens: Math.min(8000, Math.max(1200, retryEntries.length * 600))
         },
-        parsed.applicationIdentity
+        parsed.applicationIdentity, maxPerApp, generated.revision
       );
-      await recordAppQuotaUse(parsed.applicationIdentity);
-      totalUsage = {
+          totalUsage = {
         inputTokens: totalUsage.inputTokens + retried.usage.inputTokens,
         outputTokens: totalUsage.outputTokens + retried.usage.outputTokens,
         latencyMs: totalUsage.latencyMs + retried.usage.latencyMs
@@ -584,6 +602,7 @@ async function runAssistBatch(raw: unknown) {
     ...(Object.keys(supplementalEvidence).length ? { supplementalEvidence } : {}),
     ...(resumeIntelligenceSaved ? { resumeIntelligenceSaved: true } : {}),
     ...(resumeIntelligenceWarning ? { resumeIntelligenceWarning } : {}),
+    calls,
     usage: totalUsage,
     provider: generated.provider,
     model: generated.model,
@@ -609,24 +628,86 @@ export async function assistBatch(raw: unknown) {
   return runAssistBatch(raw);
 }
 
+function resumeValidationMessage(error: unknown): string {
+  if (error instanceof z.ZodError) {
+    const first = error.issues[0];
+    const path = first?.path?.join('.') || 'response';
+    return `Resume output format mismatch at ${path}. Return valid JSON with facts[] (path, non-empty value, verbatim sourceExcerpt, uncertain) and warnings[].`;
+  }
+  return error instanceof Error && error.message
+    ? redactSecrets(error.message).slice(0, 300)
+    : 'Resume extraction did not pass validation.';
+}
+
 export async function interpretResume(raw: unknown) {
-  const request = resumeRequestSchema.parse(raw);
-  const generated = await generateAi(
+  let request: z.infer<typeof resumeRequestSchema>;
+  try {
+    request = resumeRequestSchema.parse(raw);
+  } catch {
+    throw Error('This resume request is invalid or too large. Please try importing the file again.');
+  }
+  const source = { id: request.sourceId, text: request.text, normalizedText: request.text } as Source;
+  let generated = await generateAi(
     {
       instructions: resumeInstructions,
       input: { resumeText: request.text },
       schema: resumeSchema,
       schemaName: 'applyzen_resume',
-      maxOutputTokens: 1800
+      maxOutputTokens: 10000
     },
-    `resume:${request.sourceId}`
+    `resume:${request.sourceId}`,
+    1,
+    request.revision
   );
-  const source = { id: request.sourceId, text: request.text, normalizedText: request.text } as Source;
-  return {
-    result: validateResumeResult(generated.value, source),
-    usage: generated.usage,
-    provider: generated.provider,
-    model: generated.model,
-    revision: generated.revision
-  };
+  let totalUsage = { ...generated.usage };
+  try {
+    return {
+      result: validateResumeResult(generated.value, source),
+      usage: totalUsage,
+      provider: generated.provider,
+      model: generated.model,
+      revision: generated.revision
+    };
+  } catch (firstError) {
+    const hint = resumeValidationMessage(firstError);
+    // One bounded correction retry so minor formatting/placeholder slips recover without weakening validation.
+    try {
+      const retried = await generateAi(
+        {
+          instructions:
+            resumeInstructions +
+            ' CORRECTION PASS: Fix the previous validation issue. Do not include email, phone, or [omitted] placeholders. Copy every sourceExcerpt verbatim from resumeText and keep each value inside its excerpt.',
+          input: { resumeText: request.text, correctionHint: hint },
+          schema: resumeSchema,
+          schemaName: 'applyzen_resume_retry',
+          maxOutputTokens: 10000
+        },
+        `resume:${request.sourceId}`,
+        1,
+        generated.revision
+      );
+      totalUsage = {
+        inputTokens: totalUsage.inputTokens + retried.usage.inputTokens,
+        outputTokens: totalUsage.outputTokens + retried.usage.outputTokens,
+        latencyMs: totalUsage.latencyMs + retried.usage.latencyMs
+      };
+      return {
+        result: validateResumeResult(retried.value, source),
+        usage: totalUsage,
+        provider: retried.provider,
+        model: retried.model,
+        revision: retried.revision
+      };
+    } catch (retryError) {
+      if (retryError instanceof Error && retryError.name === 'ProviderError') throw retryError;
+      if (retryError instanceof z.ZodError) {
+        throw Error('The AI response did not match the expected resume format. Retry or try another model in Settings.');
+      }
+      throw Error(
+        retryError instanceof Error && retryError.message
+          ? redactSecrets(retryError.message)
+          : 'The AI response could not be validated. Retry or try another model in Settings.'
+      );
+    }
+  }
 }

@@ -35,6 +35,8 @@ export const reportSchema = z
 export type Report = z.infer<typeof reportSchema>;
 export type Profile = z.infer<typeof profileSchema>;
 export type Source = {
+  pendingReview?: boolean;
+  interpretationFailed?: boolean;
   id: string;
   size?: number;
   type?: string;

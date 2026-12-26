@@ -1,3 +1,4 @@
+import { resolveNameParts } from '../../core/answers/candidate-identity';
 import {
   achievementTypes,
   entryFields,
@@ -11,6 +12,7 @@ import { chips, field } from './form-fields';
 const titles: Record<string, string> = {
   startYear: 'Start year',
   graduationYear: 'Graduation year',
+  status: 'Enrollment status (in progress or completed)',
   grade: 'CGPA or equivalent',
   employmentType: 'Employment type',
   startDate: 'Start date',
@@ -31,9 +33,10 @@ const linkTypes = [
 ];
 export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false) {
   const k = structuredClone(knowledge);
-  function mark(path: string) {
+  function mark(path: string, confirming = false) {
     const old = k.provenance[path];
     k.provenance[path] = { ...old, origin: old?.sourceId ? 'user-reviewed' : 'user-provided' };
+    if (!confirming) delete k.provenance[path].otherSources;
   }
   // Editing one field must not approve the rest of an imported record.
   function markPart(path: string, row: Entry, part: string) {
@@ -82,8 +85,9 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       },
       type
     );
+  const derivedName = resolveNameParts(k);
   {
-    field(
+    const firstInput = field(
       basicsBody,
       'First name',
       k.firstName || '',
@@ -93,7 +97,7 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       },
       'text'
     );
-    field(
+    const lastInput = field(
       basicsBody,
       'Last name',
       k.lastName || '',
@@ -103,6 +107,10 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       },
       'text'
     );
+    if (!k.firstName && !k.lastName && !derivedName.uncertain && derivedName.firstName && derivedName.lastName) {
+      firstInput.placeholder = derivedName.firstName;
+      lastInput.placeholder = derivedName.lastName;
+    }
   }
   function section(title: string) {
     const d = document.createElement('details');
@@ -668,5 +676,48 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       if (event.target instanceof Element && event.target.closest('button')) refreshSummaries();
     });
   });
+  const evidence = document.createElement('details');
+  const heading = document.createElement('summary');
+  heading.textContent = 'Sources and individual approvals';
+  evidence.append(heading);
+  const entries = document.createElement('div');
+  entries.className = 'section-body';
+  evidence.append(entries);
+  evidence.ontoggle = () => {
+    if (!evidence.open) return;
+    entries.replaceChildren();
+    for (const [path, fact] of Object.entries(k.provenance)) {
+      if (!fact.sourceId) continue;
+      const value: unknown = path.split('.').reduce((value: unknown, part) =>
+        value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, k);
+      if (typeof value !== 'string' || !value) continue;
+      const row = document.createElement('div');
+      const title = document.createElement('strong');
+      title.textContent = path + ' · ' + value;
+      const excerpt = document.createElement('p');
+      excerpt.className = 'helper-text';
+      excerpt.textContent = (fact.method === 'ai' ? 'AI · ' : '') + (fact.uncertain ? 'Uncertain interpretation · ' : '') + (fact.excerpt || 'Check the original file.');
+      row.append(title, excerpt);
+      if (fact.origin === 'ai-generated' || fact.origin === 'resume-extracted') {
+        const approve = document.createElement('button');
+        approve.type = 'button';
+        approve.className = 'btn-secondary btn-sm';
+        approve.textContent = 'Confirm this fact';
+        approve.onclick = () => {
+          mark(path, true);
+          const parentPath = path.split('.').slice(0, -1).join('.');
+          const children = Object.entries(k.provenance).filter(([key]) => key.startsWith(parentPath + '.'));
+          if (k.provenance[parentPath] && children.length && children.every(([, e]) =>
+            e.origin === 'user-reviewed' || e.origin === 'user-provided')) mark(parentPath, true);
+          approve.disabled = true;
+          approve.textContent = 'Confirmed · save profile';
+          refreshSummaries();
+        };
+        row.append(approve);
+      }
+      entries.append(row);
+    }
+  };
+  if (Object.values(k.provenance).some(e => e?.sourceId)) parent.append(evidence);
   return () => k;
 }

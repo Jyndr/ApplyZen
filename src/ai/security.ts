@@ -43,8 +43,8 @@ export function redactSensitiveData(input: string): string {
     .replace(/\b(?:\d[ -]?){13,19}\b/g, (m) =>
       m.replace(/\D/g, '').length >= 13 ? '[card omitted]' : m
     )
-    .replace(/\b\d{4}-\d{2}-\d{2}\b|\+?\d[\d\s().-]{8,}\d/g, (m) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(m) ? m : '[phone omitted]'
+    .replace(/\b\d{4}(?:-\d{2}-\d{2}|[ \t]*[-–—][ \t]*\d{4})\b|\+?\d[\d \t().-]{8,}\d/g, (m) =>
+      /^\d{4}(?:-\d{2}-\d{2}|\s*[-–—]\s*\d{4})$/.test(m) ? m : '[phone omitted]'
     );
 }
 

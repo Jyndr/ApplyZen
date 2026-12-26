@@ -34,7 +34,8 @@ export function hasVisibleUploadWrapper(el: Element, win: Window): boolean {
     if (trigger) wrapper = el.parentElement;
   }
   if (!wrapper || wrapper.querySelectorAll('input[type="file"]').length !== 1) return false;
-  if (el.hidden) return false;
+  if (el.hidden && !Array.from(el.labels || []).some(label => label.getClientRects().length) &&
+      !wrapper.querySelector('button,[role=button],[data-dropzone]') && !wrapper.matches('[data-dropzone],.dropzone')) return false;
   let cur: Element | null = wrapper;
   while (cur) {
     if (cur instanceof HTMLElement) {
@@ -416,7 +417,7 @@ export function discoverWidgets(
   // 5. Generic manual file-picker question cards ("Add file" / "Upload resume" button with no native <input type="file">)
   for (const card of querySelectorAllDeep(
     doc,
-    '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group'
+    '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, [data-dropzone], .dropzone, [ondrop]'
   )) {
     if (
       card.querySelector('input, textarea, select, [role="radiogroup"], [role="checkbox"], [role="listbox"]')
@@ -425,25 +426,26 @@ export function discoverWidgets(
     const btn = Array.from(card.querySelectorAll('[role="button"], button')).find(
       (b) => isVisibleFn(b, win) && UPLOAD_TRIGGER_BUTTON_RE.test(clean(b.textContent || b.getAttribute('aria-label')))
     );
-    if (!btn) continue;
+    const target = btn || (card.matches('[data-dropzone], .dropzone, [ondrop]') && isVisibleFn(card, win) ? card : undefined);
+    if (!target || claimedElements.has(target)) continue;
     const form = card.closest('form');
     const formIndex = form ? forms.indexOf(form) : -1;
     const heading = cleanQuestionHeading(
       card.querySelector('[role="heading"], label, h3, h4, strong')?.textContent
     );
-    const btnText = clean(btn.textContent || btn.getAttribute('aria-label'));
+    const btnText = clean(target.textContent || target.getAttribute('aria-label'));
     const label = heading || btnText || 'File upload';
-    claimedElements.add(btn);
+    claimedElements.add(target);
     widgets.push({
-      element: btn,
-      targets: [btn],
-      tag: btn.tagName.toLowerCase(),
+      element: target,
+      targets: [target],
+      tag: target.tagName.toLowerCase(),
       type: 'file',
       role: 'button',
       label,
       labelSource: heading ? 'aria-labelledby' : 'attribute',
       name: '',
-      id: btn.id || '',
+      id: target.id || '',
       required:
         !!card.querySelector('[aria-label*="Required"], .vnumgf') ||
         /\*\s*$/.test(card.querySelector('[role="heading"],label,h3,h4,strong')?.textContent || ''),

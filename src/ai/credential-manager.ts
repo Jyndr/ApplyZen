@@ -1,11 +1,21 @@
 import type { ProviderId } from './types';
 
-export type StoredAiConfig = {
-  provider: ProviderId;
-  model: string;
-  revision: string;
-  encryptedKey: { salt: string; iv: string; ciphertext: string };
-};
+export type StoredEncryptedKey = { salt: string; iv: string; ciphertext: string };
+export type StoredAiConfig =
+  | {
+      provider: ProviderId;
+      model: string;
+      revision: string;
+      apiKey: string;
+      encryptedKey?: never;
+    }
+  | {
+      provider: ProviderId;
+      model: string;
+      revision: string;
+      encryptedKey: StoredEncryptedKey;
+      apiKey?: never;
+    };
 const encoder = new TextEncoder(),
   decoder = new TextDecoder();
 const b64 = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes));
@@ -29,7 +39,7 @@ export async function sealKey(key: string, secret: string) {
   );
   return { salt: b64(salt), iv: b64(iv), ciphertext: b64(cipher) };
 }
-export async function openKey(encrypted: StoredAiConfig['encryptedKey'], secret: string) {
+export async function openKey(encrypted: StoredEncryptedKey, secret: string) {
   if (typeof secret !== 'string' || secret.length < 12)
     throw Error('Enter the unlock secret you chose when saving this key (at least 12 characters).');
   try {

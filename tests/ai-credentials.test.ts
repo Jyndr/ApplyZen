@@ -18,9 +18,10 @@ it('encrypts a key with a user secret and rejects incorrect unlocks', async () =
   await expect(openKey(encrypted, 'wrong-password-123')).rejects.toThrow(/incorrect/);
   await expect(sealKey('key', 'short')).rejects.toThrow(/12 characters/);
 });
-it('stores one encrypted provider, supports model changes and removal, and blocks disabled use', async () => {
+it('stores one persistent provider key without a password, migrates legacy encrypted keys once, supports model changes/removal, and blocks disabled use', async () => {
   const data: Record<string, unknown> = { applypilotSettings: { aiEnabled: true } };
   const local = {
+    setAccessLevel: vi.fn(),
     get: vi.fn(async (key: string) => ({ [key]: data[key] })),
     set: vi.fn(async (values: Record<string, unknown>) => {
       Object.assign(data, values);
@@ -52,13 +53,25 @@ it('stores one encrypted provider, supports model changes and removal, and block
   vi.mocked(providerFor).mockReturnValue(provider as never);
   try {
     await removeAiConfig();
-    expect(await saveAiConfig('gemini', 'gemini-test', 'private-test-key', 'long-unlock-secret')).toMatchObject({
+    expect(await saveAiConfig('gemini', 'gemini-test', 'private-test-key')).toMatchObject({
       configured: true,
       provider: 'gemini',
       model: 'gemini-test',
-      unlocked: true
+      unlocked: true,
+      hasVault: false,
+      sessionOnly: false
     });
-    expect(JSON.stringify(data.applypilotAiVault)).not.toContain('private-test-key');
+    expect(local.setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+    expect(session.setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
+    // Clearing session storage simulates a browser restart — key remains ready immediately.
+    await session.remove('applypilotAiSession');
+    expect(await aiStatus()).toMatchObject({
+      configured: true,
+      unlocked: true,
+      model: 'gemini-test',
+      hasVault: false,
+      sessionOnly: false
+    });
     expect(
       await generateAi(
         { instructions: 'test', input: {}, schema: {}, schemaName: 'test', maxOutputTokens: 10 },
@@ -76,19 +89,25 @@ it('stores one encrypted provider, supports model changes and removal, and block
         'application'
       )
     ).rejects.toThrow(/quota/);
-    expect(await changeAiModel('gemini-next')).toMatchObject({ model: 'gemini-next' });
-    expect(await unlockAi('long-unlock-secret')).toMatchObject({ unlocked: true });
-    const originalVault = structuredClone(data.applypilotAiVault);
-    await saveAiConfig('gemini', 'gemini-test', 'temporary-test-key', '', true);
-    expect(await aiStatus()).toMatchObject({ unlocked: true, sessionOnly: true, hasVault: true });
-    expect(data.applypilotAiVault).toEqual(originalVault);
-    expect(JSON.stringify(data)).not.toContain('temporary-test-key');
-    expect(session.setAccessLevel).toHaveBeenCalledWith({ accessLevel: 'TRUSTED_CONTEXTS' });
-    await session.remove('applypilotAiSession');
-    expect(await aiStatus()).toMatchObject({ unlocked: false, model: 'gemini-next' });
+    expect(await changeAiModel('gemini-next')).toMatchObject({ model: 'gemini-next', unlocked: true, hasVault: false });
+
+    // Legacy encrypted key requires one final unlock, then migrates to persistent storage.
+    const encryptedKey = await sealKey('legacy-migrated-key', 'long-unlock-secret');
+    data.applypilotAiVault = { provider: 'gemini', model: 'gemini-next', revision: 'legacy-r1', encryptedKey };
+    expect(await aiStatus()).toMatchObject({ configured: true, unlocked: false, hasVault: true, model: 'gemini-next' });
     await expect(unlockAi('wrong-password-123')).rejects.toThrow(/incorrect/);
-    expect(await aiStatus()).toMatchObject({ configured: true, unlocked: false });
-    await unlockAi('long-unlock-secret');
+    expect(await aiStatus()).toMatchObject({ configured: true, unlocked: false, hasVault: true });
+    expect(await unlockAi('long-unlock-secret')).toMatchObject({
+      configured: true,
+      unlocked: true,
+      hasVault: false,
+      model: 'gemini-next'
+    });
+    expect((data.applypilotAiVault as { apiKey?: string; encryptedKey?: unknown }).apiKey).toBe('legacy-migrated-key');
+    expect((data.applypilotAiVault as { encryptedKey?: unknown }).encryptedKey).toBeUndefined();
+    await session.remove('applypilotAiSession');
+    expect(await aiStatus()).toMatchObject({ configured: true, unlocked: true, hasVault: false });
+
     data.applypilotSettings = { aiEnabled: false };
     await expect(
       generateAi(

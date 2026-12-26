@@ -6,11 +6,11 @@ export function normalizeMaxAiRequests(value: unknown): number {
 }
 export interface ApplyZenSettings {
   autoFillEnabled: boolean;
-  /** Fill validated safe AI answers (evidence-backed and grounded inferences) automatically, then review & edit. */
+  /** Automatically write validated answers to eligible empty website fields. */
   autoFillAiAnswers?: boolean;
   developerMode: boolean;
   aiEnabled: boolean;
-  /** AI-first mode sends all answerable fields (including deterministically resolvable ones) through Hybrid RAG + AI. */
+  /** Use the hybrid page planner for unresolved questions after local resolution. */
   aiFirst?: boolean;
   pageAiConsent?: boolean;
   aiConsentProvider?: 'gemini' | 'openai' | 'openrouter';

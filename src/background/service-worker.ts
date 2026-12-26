@@ -178,8 +178,13 @@ chrome.tabs.onUpdated.addListener(async (tabId, info, tab) => {
 });
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
+  const isTrustedUi =
+    typeof sender.url === 'string' &&
+    sender.url.startsWith(`chrome-extension://${chrome.runtime.id}/`) &&
+    sender.url.includes('/index.html');
   if (msg?.type === 'applypilot:session-badge') {
-    const tabId = msg.tabId ?? sender.tab?.id;
+    if (!isTrustedUi) return false;
+    const tabId = msg.tabId;
     if (typeof tabId !== 'number') return false;
     const count = Number(msg.count) || 0;
     if (msg.active && count > 0) {
@@ -195,7 +200,8 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     }
   }
   if (msg?.type === 'applypilot:expect-step-nav') {
-    const tabId = Number(msg.tabId ?? sender.tab?.id);
+    if (!isTrustedUi) return false;
+    const tabId = Number(msg.tabId);
     if (!Number.isFinite(tabId) || typeof msg.origin !== 'string' || !msg.origin) return false;
     pendingNavByTab.set(tabId, {
       tabId,
@@ -208,12 +214,13 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (
     msg?.type === 'applypilot:website-submit' &&
     sender.tab?.id !== undefined &&
-    typeof msg.origin === 'string'
+    typeof msg.origin === 'string' &&
+    originOf(sender.url) === originOf(msg.origin)
   ) {
     pendingNavByTab.set(sender.tab.id, {
       tabId: sender.tab.id,
       sessionId: String(msg.sessionId || ''),
-      origin: msg.origin,
+      origin: originOf(msg.origin),
       isFinalSubmission: true,
       expiresAt: Date.now() + 30_000
     });
@@ -222,17 +229,18 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     msg?.type === 'applypilot:website-step-nav' &&
     sender.tab?.id !== undefined &&
     typeof msg.origin === 'string' &&
-    sender.url?.startsWith(msg.origin)
+    originOf(sender.url) === originOf(msg.origin)
   ) {
     pendingNavByTab.set(sender.tab.id, {
       tabId: sender.tab.id,
       sessionId: String(msg.sessionId || ''),
-      origin: msg.origin,
+      origin: originOf(msg.origin),
       isFinalSubmission: false,
       expiresAt: Date.now() + 30_000
     });
   }
   if (msg?.type === 'applypilot:clear-step-nav') {
+    if (!isTrustedUi) return false;
     const tabId = Number(msg.tabId);
     if (Number.isFinite(tabId)) pendingNavByTab.delete(tabId);
   }

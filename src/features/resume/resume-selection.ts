@@ -138,7 +138,7 @@ export function compatibleResumes(
   requirements: UploadRequirements,
   context?: ResumeRelevanceContext
 ) {
-  const newestFirst = [...documents].reverse().filter((doc) => !incompatibility(doc, requirements));
+  const newestFirst = [...documents].reverse().filter((doc) => !doc.pendingReview && !incompatibility(doc, requirements));
   if (newestFirst.length <= 1 || (!context?.jobTitle && !context?.jobDescription)) return newestFirst;
   return newestFirst
     .map((doc, idx) => ({

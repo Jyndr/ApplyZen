@@ -80,3 +80,58 @@ git diff --check
 ```
 
 For a focused golden rerun, use `AP_MEASURE=1 npx vitest run tests/golden.test.ts`. This writes `benchmark-results/golden.json` with question outcomes, the prompt, local timings and o200k_base estimates. The provider response is scripted. No key or network access is needed. The estimates exclude provider framing and should never be used as billing telemetry. The two checked-in snapshots include only synthetic prompts, counts and evaluation results. For a comparison with another revision, use a separate checkout with the same dependency versions and copy the same two files, `tests/candidate-a.ts` and `tests/golden.test.ts`, into that checkout. A failed assertion still writes the comparison artifact if the pipeline completes.
+
+## Transformation baseline
+
+The local backup branch `backup/pre-intelligence-9c4d8dd` points to the production source before the onboarding and website-handoff changes. The production and diagnostics builds succeeded. All 213 Vitest cases and all 213 browser cases including generated forms passed. The baseline uses the existing Gemini, OpenAI and OpenRouter worker adapters, local profile and answer storage, IndexedDB originals and local hybrid retrieval. The previous first-run route allowed upload before provider configuration. Resume interpretation was optional, and the application assistant could write AI answers before review. Provider tests use synthetic responses.
+
+### Final verification
+
+The production build, diagnostics build and strict TypeScript check of the changed tests passed. Vitest passed 219 of 219 tests. The final Playwright run passed 215 of 215 cases, including 100 generated forms, in 4.5 minutes with two workers and zero retries. The deletion and protected-upload cases also passed five consecutive runs apiece after the fixes. The deletion test waits for the asynchronous deletion confirmation. The protected-upload regression waits for each page and checks that selected drafts, their field targets and the original provider call survive navigation.
+
+### Resume intelligence and local resolution
+
+The production and diagnostics builds passed with nonfatal Rollup warnings about Zod annotations. The 219 Vitest cases include split batch failures, context-dependent retrieval, exact name and date evidence, and independent resume versions. The browser fixture in `providers.spec.ts` exercises the actual worker with synthetic model listing, key rejection, a structured probe, an invalid citation, retry, individual approval, identical bytes under a new filename, changed bytes and an IndexedDB byte comparison. These checks establish workflow behavior on synthetic materials. They do not estimate accuracy on real resumes.
+
+| Local comparison | Backup | Updated |
+| --- | ---: | ---: |
+| Supported golden drafts accepted | 70/70 | 70/70 |
+| Unknown personal questions kept local | 14/14 | 14/14 |
+| Generation requests over five golden pages | 4 | 4 |
+| Estimated golden input / output tokens | 5,051 / 5,768 | 5,051 / 5,768 |
+| Median local golden page time with scripted responses | 17.81 ms | 18.00 ms |
+| Questions sent from the mixed 11-field page | 6 | 3 |
+| Estimated mixed-page input tokens | 1,633 | 1,377 |
+| Synthetic intent catalogue correct | 19,820/20,000 | 20,000/20,000 |
+
+The final golden rerun took 18.00 ms median locally. An earlier run took 17.00 ms. Neither includes network time.
+
+The mixed-page comparison uses the first local-resolution fixture in `tests/ai-first.test.ts`, with the same fields, reviewed profile and job context on both revisions. The estimate uses o200k_base on the instructions, serialized compact batch and answer schema. Local planning and serialization took 2.72 ms median on the backup and 1.64 ms on the updated code over 500 interleaved runs per revision after 50 warmups. Browser tests were also running. These local timings vary with system load. Live-provider latency, billed tokens, quota behavior and writing quality remain unmeasured. No live test key was configured.
+
+The seeded million-case classifier run identified 900,135 intents correctly and recorded zero unsafe proposals under its limited oracle. The separate scripted answer set passed 150/150. The curated question runner recorded 33 correct proposals and 40 correct abstentions. Its materializer now carries the fixture’s explicit enrollment status into candidate education rows. Expected answers are unchanged. The other 427 scenarios lack executable checks in that runner. They are excluded from the pass count.
+
+For browser checks the extension helper supports `APPLYZEN_BROWSER=chrome`, `brave` and `edge` in isolated profiles. Chrome stable and Edge load the temporary unpacked extension through a browser CDP session. Edge uses the installed Playwright channel or the executable selected by `APPLYZEN_EDGE_EXECUTABLE`. Brave uses the macOS application executable. The helper only grants additional test hosts in the temporary copy. Running a suite that launches its own browser directly does not switch that suite’s executable.
+
+Chrome stable 159.0.8154.113, Brave (macOS bundle 157.1.99.57) and Edge 159.0.4402.72 each passed 20 focused cases across three runs of 11, 7 and 2. Coverage includes BYOK onboarding, extraction recovery, draft regeneration after a changed role, batching, local-only resolution, approval and reuse, React, Vue, Angular, Next.js, multi-step navigation, accessible frames, per-tab resume selection, uploads, minimize and maximize. The last two cases restore a batch after a service-worker restart and Back/Next navigation across a native form and an ARIA single-page form. Each case verifies that the provider was called once. Edge ran from a temporary copy of Microsoft’s signed macOS package.
+
+```sh
+for browser in chrome brave edge
+do
+  APPLYZEN_BROWSER=$browser npx playwright test tests/browser/providers.spec.ts tests/browser/ai-first.spec.ts tests/browser/regression.spec.ts tests/browser/next.spec.ts -g "first run validates|website choice|same-URL steps|10 unresolved|BYOK settings|Angular framework|React framework|Vue framework|Next.js server|confirmed submission saves|verified contact" --workers=2 --timeout=50000 --reporter=line
+  APPLYZEN_BROWSER=$browser npx playwright test tests/browser/providers.spec.ts -g "internship workflow" --workers=1 --reporter=line
+  APPLYZEN_BROWSER=$browser npx playwright test tests/browser/regression.spec.ts tests/browser/application.spec.ts -g "cross-origin frame grant|settings spacing|approved mixed form|per-tab selected resume|minimize works with and without|automatic navigation across native|automatic resume upload selects" --workers=2 --reporter=line
+done
+```
+
+
+## Public release preparation run (2026-12-26)
+
+All AI provider calls in this run used mocked/scripted responses and synthetic profiles; live provider billing, latency, availability, and writing quality were not tested because no live API keys were configured.
+
+- **Unit & integration (`npm test`):** `225 / 225` passed across `11` files (including `tests/ai-policy.test.ts`, `tests/golden.test.ts`, and `tests/integrity.test.ts`).
+- **Builds (`npm run build && npm run build:diagnostics`):** passed with `tsc --noEmit` clean (nonfatal Rollup Zod comment warnings only). `dist/` scan found no API keys, synthetic fixture data, old product names, or diagnostics-only metrics/UI.
+- **Playwright standard suite (`npx playwright test --workers=2 --reporter=line`):** `115` passed, `100` opt-in generated skipped, `2` failed initially (`browser.spec.ts:292` async deletion race; `providers.spec.ts:1224` stale `"protected"` wording check). After fixing those two test assertions, re-running them passed `2 / 2` (`8.0s`).
+- **Playwright generated forms (`GENERATED_FORMS=1 npx playwright test tests/browser/matrix.spec.ts -g generated --workers=2 --reporter=line`):** `100 / 100` passed (`1.9m`).
+- **Focused Chrome (`APPLYZEN_BROWSER=chrome`):** `6 / 6` passed (`18.2s`) covering simplified AI settings, auto-fill/undo/regenerate/no-auto-learn, `prohibitsAi` page rules, DOCX/hidden resume upload, native cross-document workflow, and visible AI gates/worker restart/retry.
+- **Focused Brave (`APPLYZEN_BROWSER=brave`):** `6 / 6` passed (`17.1s`) on the same 6 compatibility checks.
+- **Diff hygiene (`git diff --check`):** clean.

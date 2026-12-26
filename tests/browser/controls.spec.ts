@@ -465,7 +465,9 @@ test.describe('compatibility', () => {
       await expect(page.locator('[role="checkbox"]')).toHaveAttribute('aria-checked', 'true');
       await expect(page.locator('#gf-listbox [role="option"][aria-selected="true"]')).toHaveText('Immediate');
 
-      await panel.getByLabel('Why do you want to join?', { exact: true }).fill('I enjoy backend engineering.');
+      await panel.getByRole('button', { name: 'Why do you want to join?' }).click();
+      await expect(page.locator('#gf-why')).toBeFocused();
+      await page.locator('#gf-why').fill('I enjoy backend engineering.');
       await expect(page.locator('#gf-why')).toHaveValue('I enjoy backend engineering.');
 
       await page.locator('#gf-next').click();
@@ -787,10 +789,11 @@ test.describe('Select2 and international contact fields', () => {
       await expect(websiteOnly).toContainText('Create password');
 
       // Dependent dropdown auto-syncs immediately after choosing parent Source Category.
-      await panel.getByLabel('Source Category').selectOption('Job Board');
+      await panel.getByRole('button', { name: 'Source Category' }).click();
+      await page.locator('#src-cat').selectOption('Job Board');
       await expect(page.locator('#src-cat')).toHaveValue('Job Board', { timeout: 5000 });
-      await expect(panel.getByLabel('How did you hear about us?').locator('option')).toContainText([
-        'Choose an option',
+      await expect(page.getByLabel('How did you hear about us?').locator('option')).toContainText([
+        'Select an option',
         'LinkedIn',
         'Indeed'
       ]);
@@ -965,32 +968,25 @@ test.describe('bidirectional', () => {
       await completed.locator('> summary').click();
       await expect(completed).toContainText('existing@example.test');
       await expect(completed).toContainText('Bachelor of Science');
-      await expect(completed).toContainText('taylor-cv.pdf');
+      await expect(panel.locator('.ui-resume-card')).toContainText('taylor-cv.pdf');
 
       // 3. Checkbox group inside plain DIV renders as ONE logical question with real checkboxes & limits
       const optDetails = panel.locator('details', { hasText: /Optional questions/i });
       if (await optDetails.count()) await optDetails.locator('> summary').click();
-      const tracksGroup = panel.getByRole('group', { name: 'Preferred tracks' });
-      await expect(tracksGroup).toBeVisible();
-      await expect(tracksGroup.locator('input[type="checkbox"]')).toHaveCount(3);
-      await expect(panel.locator('.ui-q-card', { hasText: 'Preferred tracks' })).toContainText('Select 1–2');
-
-      // 4. Single checkbox renders as real checkbox (NOT Yes/No <select>)
-      const singleCb = panel.getByLabel('Send status updates');
-      await expect(singleCb).toHaveAttribute('type', 'checkbox');
-
-      // 5. Side panel -> Website sync for checkbox-group & maxSelect enforcement
-      await tracksGroup.getByLabel('Backend').check();
-      await expect(site.locator('.q-plain input[value="Backend"]')).toBeChecked({ timeout: 5000 });
-      await tracksGroup.getByLabel('Frontend').check();
-      await expect(site.locator('.q-plain input[value="Frontend"]')).toBeChecked({ timeout: 5000 });
+      const tracksGroup = panel.locator('.ui-q-card', { hasText: 'Preferred tracks' });
+      await expect(tracksGroup).toContainText('Select 1–2');
+      await expect(tracksGroup.locator('input')).toHaveCount(0);
+      await tracksGroup.getByRole('button', { name: 'Preferred tracks' }).click();
+      await expect(site.locator('.q-plain input[value="Backend"]')).toBeFocused();
+      await site.locator('.q-plain input[value="Backend"]').check();
+      await site.locator('.q-plain input[value="Frontend"]').check();
       // Now it moves to Completed fields with real selected values
       if (!(await completed.evaluate((el) => (el as HTMLDetailsElement).open)))
         await completed.locator('> summary').click();
       await expect(completed).toContainText('Backend, Frontend');
 
       // 6. Website -> Side panel manual fill removes question from unresolved without manual Rescan
-      await expect(panel.getByLabel('Short headline')).toBeVisible();
+      await expect(panel.getByRole('button', { name: 'Short headline' })).toBeVisible();
       await site.locator('#headline').fill('Systems Engineer');
       await expect(panel.locator('.ui-q-card', { hasText: 'Short headline' })).toHaveCount(0, { timeout: 5000 });
       if (!(await completed.evaluate((el) => (el as HTMLDetailsElement).open)))
@@ -999,13 +995,13 @@ test.describe('bidirectional', () => {
 
       // 7. Clearing answer on website immediately returns question to unresolved section
       await site.locator('#headline').fill('');
-      await expect(panel.getByLabel('Short headline')).toBeVisible({ timeout: 5000 });
+      await expect(panel.getByRole('button', { name: 'Short headline' })).toBeVisible({ timeout: 5000 });
 
       // 8. Conditional question appears when radio selected on website and disappears when hidden
       await site.locator('input[name="eq"][value="Yes"]').check();
-      await expect(panel.getByLabel('Equipment needed')).toBeVisible({ timeout: 5000 });
+      await expect(panel.getByRole('button', { name: 'Equipment needed' })).toBeVisible({ timeout: 5000 });
       await site.locator('input[name="eq"][value="No"]').check();
-      await expect(panel.getByLabel('Equipment needed')).toHaveCount(0, { timeout: 5000 });
+      await expect(panel.getByRole('button', { name: 'Equipment needed' })).toHaveCount(0, { timeout: 5000 });
 
       // 9. Unsupported control stays unanswered (no bad fill)
       await expect(site.locator('[role="listbox"] [aria-selected="true"]')).toHaveCount(0);

@@ -15,6 +15,8 @@ export const openrouterProvider: AiProvider = {
       data?: {
         id?: unknown;
         name?: unknown;
+        context_length?: number;
+        pricing?: { prompt?: string; completion?: string };
         supported_parameters?: unknown;
         architecture?: { output_modalities?: unknown };
       }[];
@@ -31,6 +33,9 @@ export const openrouterProvider: AiProvider = {
       )
       .map((m) => ({
         id: assertModelId(m.id as string),
+        ...(Number.isFinite(m.context_length) ? { contextLength: m.context_length } : {}),
+        ...(m.pricing?.prompt?.trim() && Number(m.pricing.prompt) >= 0 ? { promptPrice: Number(m.pricing.prompt) } : {}),
+        ...(m.pricing?.completion?.trim() && Number(m.pricing.completion) >= 0 ? { outputPrice: Number(m.pricing.completion) } : {}),
         name: typeof m.name === 'string' ? m.name : (m.id as string)
       }))
       .sort((a, b) => a.name.localeCompare(b.name));
@@ -51,7 +56,7 @@ export const openrouterProvider: AiProvider = {
       },
       provider: { require_parameters: true },
       max_tokens: request.maxOutputTokens
-    })) as {
+    }, request.beforePost)) as {
       choices?: { finish_reason?: string; message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };
@@ -61,6 +66,7 @@ export const openrouterProvider: AiProvider = {
     if (!choice.message?.content) throw new ProviderError('response', 'OpenRouter returned no structured answer.');
     return {
       value: jsonValue(choice.message.content),
+      ...(typeof raw.usage?.prompt_tokens !== 'number' || typeof raw.usage?.completion_tokens !== 'number' ? { usageUnavailable: true } : {}),
       usage: {
         inputTokens: nonnegative(raw.usage?.prompt_tokens),
         outputTokens: nonnegative(raw.usage?.completion_tokens),

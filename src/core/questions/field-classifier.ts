@@ -1,4 +1,4 @@
-import { applicationFact } from './application-facts';
+import { applicationFact, isAcademicIdentifier } from './application-facts';
 import type { WidgetAdapter } from '../questions/widget-model';
 
 export type FieldStatus = 'recognized' | 'ambiguous' | 'unsupported' | 'ignored';
@@ -260,7 +260,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     {
       field: 'fullName',
       pattern:
-        /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|legal\s+name|nombre\s+completo|^name$)\b/i,
+        /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|applicant\s+name|legal\s+name|nombre\s+completo|^name$)\b/i,
       confidence: 'high',
       label: 'full name alias'
     },
@@ -304,13 +304,13 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
       confidence: 'medium',
       label: 'city alias'
     },
+    { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
     {
       field: 'state',
       pattern: /\b(?:state|state\s*\/\s*province|province|region)\b/i,
       confidence: 'medium',
       label: 'state/province alias'
     },
-    { field: 'country', pattern: /\bcountry\b/i, confidence: 'medium', label: 'country alias' },
     {
       field: 'location',
       pattern: /\b(?:location|where\s+are\s+you\s+based|work\s+mode|remote|on[\s-]?site|hybrid)\b/i,
@@ -326,7 +326,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     },
     {
       field: 'specialization',
-      pattern: /\b(?:field of study|major(?:\s*\/\s*department)?|department|speciali[sz]ation|branch|stream)\b/i,
+      pattern: /\b(?:field of study|major(?=$|\s*(?:[.?*:/,(]|of study\b|field\b|subject\b|or\b))|department|speciali[sz]ation|branch|stream)\b/i,
       confidence: 'high',
       label: 'field of study'
     },
@@ -341,12 +341,6 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
       pattern: /\b(?:work experience|employment history|professional experience)\b/i,
       confidence: 'medium',
       label: 'work history'
-    },
-    {
-      field: 'country',
-      pattern: /\bcountry\s+(?:where|of)\s+(?:degree|education|graduation)\b|\bcountry\b/i,
-      confidence: 'medium',
-      label: 'country alias'
     },
     {
       field: 'institution',
@@ -470,10 +464,18 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   const defer = (reason: string): DetectedField => ({ ...raw, status: 'ambiguous', confidence: 'low', reason });
   // The profile stores primary contact and current residence only. A qualifier
   // requesting a different fact must not inherit those values through an alias.
-  if (
-    /\b(?:work|corporate|business|academic|university|alternate|alternative|secondary|backup)\b.*\b(?:e[- ]?mail|phone|telephone|mobile)\b|\bwhats\s*app\b|\b(?:mailing|permanent)\s+address\b|\bbackground\s+(?:screening|check)\b|\bcountry\s+of\s+birth\b/i.test(
+  // Combined labels like "Mobile / WhatsApp number" still refer to the primary phone.
+  const isCombinedPhoneWhatsApp =
+    /\bwhats\s*app\b/i.test(question) &&
+    /\b(?:phone|mobile|cell|contact|telephone)\b/i.test(question) &&
+    !/\b(?:alternate|alternative|secondary|backup|work|corporate|business|if\s+different|different)\b/i.test(
       question
-    )
+    );
+  if (
+    /\b(?:work|corporate|business|academic|university|alternate|alternative|secondary|backup)\b.*\b(?:e[- ]?mail|phone|telephone|mobile)\b|\b(?:mailing|permanent)\s+address\b|\bbackground\s+(?:screening|check)\b|\bcountry\s+of\s+birth\b/i.test(
+      question
+    ) ||
+    (/\bwhats\s*app\b/i.test(question) && !isCombinedPhoneWhatsApp)
   )
     return defer('Requested contact or address variant is not represented by the primary profile fact');
   if (
@@ -511,6 +513,8 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
     /\b(?:git\s*-?\s*hub|url|link|repo(?:sitory)?|demo|website|site|code\s+sample)\b/i.test(question)
   )
     return defer('Requests a specific project repository or demo URL, not a personal profile URL');
+
+  if (isAcademicIdentifier(question)) return defer('Enter your academic identifier on the website');
 
   // University information vs academic / cohort / entrance rankings, percentiles, or tiers.
   if (

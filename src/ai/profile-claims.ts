@@ -69,7 +69,7 @@ export function profileSupport(claim: string, sources: SourceFacts[]) {
       !when ||
       !sources.some(
         (e) =>
-          /^preferences\.(?:noticePeriod|startDate)$/.test(e.id) &&
+          /^(?:preferences\.(?:noticePeriod|startDate)|application:availability)$/.test(e.id) &&
           choiceKey(e.text.replace(/^[^:]+:\s*/, '')) === choiceKey(when)
       )
     )

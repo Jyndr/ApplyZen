@@ -41,7 +41,8 @@ export const geminiProvider: AiProvider = {
           responseJsonSchema: request.schema,
           maxOutputTokens: request.maxOutputTokens
         }
-      }
+      },
+      request.beforePost
     )) as {
       candidates?: {
         finishReason?: string;
@@ -69,6 +70,7 @@ export const geminiProvider: AiProvider = {
     if (!output) throw new ProviderError('response', 'Gemini returned no structured answer.');
     return {
       value: jsonValue(output),
+      ...(typeof raw.usageMetadata?.promptTokenCount !== 'number' || typeof raw.usageMetadata?.candidatesTokenCount !== 'number' ? { usageUnavailable: true } : {}),
       usage: {
         inputTokens: nonnegative(raw.usageMetadata?.promptTokenCount),
         outputTokens: nonnegative(raw.usageMetadata?.candidatesTokenCount),

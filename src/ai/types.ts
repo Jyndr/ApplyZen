@@ -1,5 +1,5 @@
 export type ProviderId = 'gemini' | 'openai' | 'openrouter';
-export type AiModel = { id: string; name: string };
+export type AiModel = { id: string; name: string; contextLength?: number; promptPrice?: number; outputPrice?: number };
 export type AiUsage = { inputTokens: number; outputTokens: number; latencyMs: number };
 export type Generation = {
   instructions: string;
@@ -7,8 +7,9 @@ export type Generation = {
   schema: Record<string, unknown>;
   schemaName: string;
   maxOutputTokens: number;
+  beforePost?: () => Promise<void>;
 };
-export type Generated = { value: unknown; usage: AiUsage };
+export type Generated = { value: unknown; usage: AiUsage; usageUnavailable?: boolean };
 export interface AiProvider {
   readonly id: ProviderId;
   listModels(key: string): Promise<AiModel[]>;

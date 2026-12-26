@@ -1,9 +1,15 @@
-import { blankKnowledge, type Knowledge } from '../profile/candidate-knowledge';
+import { blankKnowledge, type Evidence, type Knowledge } from '../profile/candidate-knowledge';
+
+export function evidenceForSource(evidence?: Evidence, sourceId?: string): Evidence | undefined {
+  if (!sourceId || !evidence?.sourceId || evidence.sourceId === sourceId) return evidence;
+  const other = evidence.otherSources?.find(entry => entry.sourceId === sourceId);
+  return other ? { ...other, origin: evidence.origin } : undefined;
+}
 
 export function sourceFilter(k?: Knowledge, sourceId?: string) {
   if (!sourceId || !k) return () => true;
   const excluded = Object.entries(k.provenance)
-    .filter(([, e]) => e?.sourceId && e.sourceId !== sourceId)
+    .filter(([, e]) => e?.sourceId && !evidenceForSource(e, sourceId))
     .map(([path]) => path);
   return (id: string) =>
     !excluded.some((path) => path === id || path.startsWith(id + '.') || id.startsWith(path + '.'));
@@ -14,7 +20,7 @@ export function sourceFilter(k?: Knowledge, sourceId?: string) {
 export function scopedKnowledge(original: Knowledge, sourceId?: string): Knowledge {
   if (!sourceId) return original;
   const foreign = Object.entries(original.provenance).filter(
-    ([, e]) => e?.sourceId && e.sourceId !== sourceId
+    ([, e]) => e?.sourceId && !evidenceForSource(e, sourceId)
   );
   if (!foreign.length) return original;
   const k = structuredClone(original);

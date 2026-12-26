@@ -5,11 +5,19 @@ export type Origin =
   | 'user-reviewed'
   | 'ai-generated'
   | 'ai-generated-and-user-approved';
-export type Evidence = { origin: Origin; sourceId?: string; excerpt?: string };
+type SourceCitation = {
+  method?: 'parser' | 'ai';
+  sourceId?: string;
+  sourceHash?: string;
+  excerpt?: string;
+  uncertain?: boolean;
+  explicit?: boolean;
+};
+export type Evidence = SourceCitation & { origin: Origin; otherSources?: SourceCitation[] };
 export type Entry = Record<string, string>;
 export const entryFields = {
-  education: ['institution', 'degree', 'specialization', 'startYear', 'graduationYear', 'grade'],
-  experience: ['company', 'role', 'employmentType', 'startDate', 'endDate', 'responsibilities'],
+  education: ['institution', 'degree', 'specialization', 'startYear', 'graduationYear', 'grade', 'status', 'details'],
+  experience: ['company', 'role', 'employmentType', 'startDate', 'endDate', 'responsibilities', 'technologies', 'achievements'],
   projects: ['name', 'description', 'technologies', 'repository', 'liveDemo', 'personalContributions'],
   achievements: ['type', 'title', 'description', 'supportingLink']
 } as const;
@@ -18,6 +26,7 @@ export const achievementTypes = [
   'Hackathon',
   'Award',
   'Certification',
+  'Publication',
   'Other'
 ] as const;
 export type Section = keyof typeof entryFields;
@@ -96,6 +105,14 @@ export function normalizeKnowledge(input?: Partial<Knowledge>): Knowledge {
   };
 }
 const text = z.string().max(50000);
+const citation = z.object({
+  sourceId: text.optional(),
+  method: z.enum(['parser', 'ai']).optional(),
+  sourceHash: text.optional(),
+  uncertain: z.boolean().optional(),
+  explicit: z.boolean().optional(),
+  excerpt: text.optional()
+});
 export const knowledgeSchema = z.object({
   name: text,
   firstName: text.optional(),
@@ -112,7 +129,7 @@ export const knowledgeSchema = z.object({
   preferences: z.record(z.string(), z.union([text, z.array(text)])),
   provenance: z.record(
     z.string(),
-    z.object({
+    citation.extend({
       origin: z.enum([
         'user-provided',
         'resume-extracted',
@@ -120,8 +137,7 @@ export const knowledgeSchema = z.object({
         'ai-generated',
         'ai-generated-and-user-approved'
       ]),
-      sourceId: text.optional(),
-      excerpt: text.optional()
+      otherSources: z.array(citation).optional()
     })
   ),
   legacy: z.record(z.string(), text)
@@ -129,32 +145,60 @@ export const knowledgeSchema = z.object({
 export function mergeKnowledge(saved: Knowledge, incoming: Knowledge) {
   const result = structuredClone(saved);
   const conflicts: string[] = [];
-  for (const field of ['name', 'email', 'phone'] as const) {
+  // The same reviewed value may occur in several resumes. Preserve all supporting
+  // references without making a second profile row or transferring approval to a different value.
+  function addSource(path: string, evidence?: Evidence) {
+    const saved = result.provenance[path];
+    if (!saved?.sourceId || !evidence?.sourceId || saved.sourceId === evidence.sourceId ||
+        saved.otherSources?.some(other => other.sourceId === evidence.sourceId)) return;
+    const { sourceId, sourceHash, method, explicit, uncertain, excerpt } = evidence;
+    (saved.otherSources ??= []).push({ sourceId, sourceHash, method, explicit, uncertain, excerpt });
+  }
+  for (const field of ['name', 'firstName', 'lastName', 'email', 'phone'] as const) {
     if (!result[field]) {
-      result[field] = incoming[field];
+      if (!incoming[field]) continue;
+      result[field] = incoming[field] || '';
       if (incoming[field]) result.provenance[field] = incoming.provenance[field];
     } else if (incoming[field] && incoming[field] !== result[field]) conflicts.push(field);
+    else if (incoming[field]) addSource(field, incoming.provenance[field]);
   }
   for (const key of Object.keys(result.location) as (keyof Knowledge['location'])[]) {
     if (!result.location[key]) {
       result.location[key] = incoming.location[key];
-      if (incoming.location[key]) result.provenance.location = incoming.provenance.location;
+      if (incoming.location[key]) {
+        const evidence = incoming.provenance['location.' + key] || incoming.provenance.location;
+        result.provenance['location.' + key] = evidence;
+        result.provenance.location ??= evidence;
+      }
     } else if (incoming.location[key] && result.location[key] !== incoming.location[key])
       conflicts.push('location.' + key);
+    else if (incoming.location[key]) {
+      addSource('location.' + key, incoming.provenance['location.' + key] || incoming.provenance.location);
+      addSource('location', incoming.provenance.location);
+    }
   }
   for (const field of ['links', 'skills', 'education', 'experience', 'projects', 'achievements'] as const) {
-    for (const item of incoming[field]) {
+    const rows = result[field] as (string | Entry)[];
+    const signature = (value: string | Entry) => typeof value === 'string'
+      ? value.toLowerCase() : JSON.stringify(value, Object.keys(value).sort());
+    const indexes = new Map(rows.map((value, i) => [signature(value), i]));
+    for (const [i, item] of incoming[field].entries()) {
       if (field === 'links' && !String((item as Entry).url || '').trim()) continue;
       if (field === 'skills' && !String(item).trim()) continue;
-      if (
-        !(result[field] as unknown[]).some(
-          (v) => JSON.stringify(v).toLowerCase() === JSON.stringify(item).toLowerCase()
-        )
-      ) {
-        (result[field] as unknown[]).push(item);
-        result.provenance[`${field}.${result[field].length - 1}`] = incoming.provenance[
-          `${field}.${incoming[field].indexOf(item as never)}`
-        ] || { origin: 'resume-extracted' };
+      const key = signature(item);
+      const prior = indexes.get(key);
+      const from = field + '.' + i;
+      const to = field + '.' + (prior ?? rows.length);
+      if (prior === undefined) {
+        indexes.set(key, rows.length);
+        rows.push(item);
+        result.provenance[to] = incoming.provenance[from] || { origin: 'resume-extracted' };
+      } else addSource(to, incoming.provenance[from]);
+      for (const [path, evidence] of Object.entries(incoming.provenance)) {
+        if (!path.startsWith(from + '.')) continue;
+        const target = to + path.slice(from.length);
+        if (prior === undefined) result.provenance[target] = evidence;
+        else addSource(target, evidence);
       }
     }
   }

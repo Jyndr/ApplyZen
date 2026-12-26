@@ -7,7 +7,6 @@ export type WorkflowPhase =
   | 'active'
   | 'navigating'
   | 'validation-failed'
-  | 'confirm-submit'
   | 'submitting'
   | 'submitted'
   | 'unconfirmed'
@@ -35,76 +34,16 @@ export function sanitizeLocation(url?: string): string {
   }
 }
 
-export function renderFooter(
-  {
-    footer,
-    sessionActive,
-    phase,
-    pendingSubmitAction,
-    submitLocked,
-    executeAction,
-    allActions,
-    cancel
-  }: {
-    footer: HTMLElement;
-    sessionActive: boolean;
-    phase: WorkflowPhase;
-    pendingSubmitAction?: ApplicationAction;
-    submitLocked: boolean;
-    executeAction: (action: ApplicationAction, confirmed: boolean) => Promise<void>;
-    allActions: ApplicationAction[];
-    cancel: () => void;
-  },
-  requiredCount: number,
-  optionalCount: number,
-  manualCount: number,
-  completedCount: number
-) {
+export function renderFooter({ footer, sessionActive, phase, executeAction, allActions }: {
+  footer: HTMLElement;
+  sessionActive: boolean;
+  phase: WorkflowPhase;
+  executeAction: (action: ApplicationAction) => Promise<void>;
+  allActions: ApplicationAction[];
+}) {
   footer.replaceChildren();
   if (!sessionActive || phase === 'submitted' || phase === 'unconfirmed' || phase === 'submission-failed') {
     footer.hidden = true;
-    return;
-  }
-
-  if (phase === 'confirm-submit' && pendingSubmitAction) {
-    footer.hidden = false;
-    const box = document.createElement('div');
-    box.className = 'ui-confirm-box';
-    const title = document.createElement('strong');
-    title.textContent = `Confirm: ${pendingSubmitAction.label}`;
-    const summary = document.createElement('p');
-    summary.className = 'ui-confirm-summary';
-    const parts = [`${completedCount} completed`];
-    if (optionalCount) parts.push(`${optionalCount} optional unanswered`);
-    if (manualCount) parts.push(`${manualCount} manual on site`);
-    summary.textContent = parts.join(' · ');
-    box.append(title, summary);
-
-    if (requiredCount > 0) {
-      const warn = document.createElement('p');
-      warn.className = 'af-error-text';
-      warn.style.margin = '4px 0 0';
-      warn.textContent = `${requiredCount} required field${requiredCount === 1 ? '' : 's'} still look incomplete.`;
-      box.append(warn);
-    }
-
-    const row = document.createElement('div');
-    row.className = 'ui-footer-row';
-    const cancelBtn = document.createElement('button');
-    cancelBtn.type = 'button';
-    cancelBtn.className = 'btn-secondary btn-sm';
-    cancelBtn.textContent = 'Cancel';
-    cancelBtn.onclick = cancel;
-    const confirmBtn = document.createElement('button');
-    confirmBtn.type = 'button';
-    confirmBtn.id = 'confirm-submit-btn';
-    confirmBtn.className = 'af-submit-btn';
-    confirmBtn.textContent = 'Confirm & Submit';
-    confirmBtn.disabled = submitLocked;
-    confirmBtn.onclick = () => void executeAction(pendingSubmitAction!, true);
-    row.append(cancelBtn, confirmBtn);
-    box.append(row);
-    footer.append(box);
     return;
   }
 
@@ -125,7 +64,7 @@ export function renderFooter(
     backBtn.className = 'btn-secondary ui-footer-back';
     backBtn.textContent = backAction.label;
     backBtn.disabled = !backAction.enabled || phase === 'navigating' || phase === 'submitting';
-    backBtn.onclick = () => void executeAction(backAction, false);
+    backBtn.onclick = () => void executeAction(backAction);
     row.append(backBtn);
   }
 
@@ -137,12 +76,12 @@ export function renderFooter(
       ? 'af-submit-btn ui-footer-primary'
       : 'af-primary-btn ui-footer-primary';
     btn.textContent =
-      phase === 'navigating' ? 'Continuing…' : phase === 'submitting' ? 'Submitting…' : primaryAction.label;
+      phase === 'navigating' ? 'Continuing…' : phase === 'submitting' ? 'Submitting…' : primaryAction.isFinalSubmission ? primaryAction.label + ' on website' : primaryAction.label;
     btn.disabled = !primaryAction.enabled || phase === 'navigating' || phase === 'submitting';
     if (!primaryAction.enabled && primaryAction.disabledReason) {
       btn.title = primaryAction.disabledReason;
     }
-    btn.onclick = () => void executeAction(primaryAction, false);
+    btn.onclick = () => void executeAction(primaryAction);
     row.append(btn);
   }
   footer.append(row);

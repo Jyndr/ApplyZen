@@ -1,3 +1,4 @@
+import { prohibitsAi } from '../../ai/question-policy';
 import {
   clearActionAndRegionLocators,
   detectSubmissionOutcome,
@@ -6,7 +7,7 @@ import {
   discoverApplicationRegions
 } from '../../content/application-actions';
 import { applicationContext } from '../../content/dom-interaction';
-import { uploadRequirements } from '../../content/file-attachment';
+import { observedUpload, uploadRequirements } from '../../content/file-attachment';
 import { discoverWidgets, optionLabel, type WidgetAdapter } from '../../content/widget-adapters';
 import { classifyField, type DetectedField, type RawFieldDescriptor } from '../../core/questions/field-classifier';
 import {
@@ -408,6 +409,7 @@ export function extractUniversalDocument(
             : detected.status === 'recognized' && detected.reason.startsWith('autocomplete="')
               ? 'clear'
               : 'unresolved',
+          ...(qType === 'file' ? { uploadStage: observedUpload(w.element) } : {}),
           answerState: ans.state,
           currentValue: ans.currentValue,
           autofillStatus: autofillCompat(qType, true, w.adapter, !!w.isCustomWidget),
@@ -744,6 +746,7 @@ export function extractUniversalDocument(
             : detected.status === 'recognized' && detected.reason.startsWith('autocomplete="')
               ? 'clear'
               : 'unresolved',
+          ...(qType === 'file' ? { uploadStage: observedUpload(el) } : {}),
           answerState: ans.state,
           currentValue: ans.currentValue,
           autofillStatus: autofillCompat(qType, true, adapter, isCustomUnadapted),
@@ -1304,6 +1307,7 @@ export function extractUniversalDocument(
     submissionOutcome,
     diagnostics,
     optionalContext: {
+      prohibitsAi: prohibitsAi(doc.body?.innerText || ''),
       portalLabel: optionalJob.portalLabel,
       jobTitle: optionalJob.jobTitle,
       company: optionalJob.company,

@@ -2,10 +2,12 @@ import { z } from 'zod';
 import {
   scopes,
   createMemory,
+  LearningValidationError,
   questionMeaning,
   type ApplicationContext,
   type StoredAnswer
 } from '../core/answers/answer-memory';
+import { answersEquivalent } from '../core/answers/candidate-identity';
 import type { ReuseScope } from '../core/answers/retrieval';
 import type { DetectedField } from '../core/questions/field-classifier';
 import { load, save } from './candidate-repository';
@@ -73,14 +75,15 @@ export async function remember(
     submittedAt?: string;
   }
 ): Promise<boolean> {
-  if (field.status === 'ignored' || field.type === 'file') throw Error('This field cannot be remembered.');
-  if (value.length > 50000) throw Error('Answer is too long.');
+  if (field.status === 'ignored' || field.type === 'file')
+    throw new LearningValidationError('This field cannot be remembered.');
+  if (value.length > 50000) throw new LearningValidationError('Answer is too long.');
   if (questionMeaning(field.label) === 'resume-url') {
     try {
       const parsed = new URL(value);
       if (!['http:', 'https:'].includes(parsed.protocol)) throw Error();
     } catch {
-      throw Error('Enter a valid public HTTP or HTTPS resume link.');
+      throw new LearningValidationError('Enter a valid public HTTP or HTTPS resume link.');
     }
   }
   const state = await load();
@@ -112,7 +115,7 @@ export async function remember(
   if (scalar[canonical]) {
     const key = scalar[canonical] as 'name' | 'email' | 'phone';
     if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
-      throw Error('Enter a valid email.');
+      throw new LearningValidationError('Enter a valid email.');
     old = k[key];
     set = () => {
       k[key] = value;
@@ -170,6 +173,15 @@ export async function remember(
     };
   }
   if (set && (!reuse || reuse.scope === 'application')) {
+    if (
+      old &&
+      answersEquivalent(old, value, {
+        canonical,
+        label: field.label,
+        country: k.location.country
+      })
+    )
+      return true;
     if (old && old !== value && !replace) return false;
     set();
     await save({ ...state, knowledge: k });
@@ -212,6 +224,12 @@ export async function remember(
     : undefined;
   const target = equivalent?.[0] || key;
   old = answers[target]?.value || '';
+  if (
+    old &&
+    !replace &&
+    answersEquivalent(old, value, { canonical, label: field.label, country: k.location.country })
+  )
+    return true;
   if (old && old !== value && !replace) return false;
   if (target !== key && replace) delete answers[target];
   answers[key] = { question: field.label, scope: key, value, memory, savedAt: new Date().toISOString() };

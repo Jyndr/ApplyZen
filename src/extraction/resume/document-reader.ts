@@ -3,12 +3,16 @@ import type { TextItem } from 'pdfjs-dist/types/src/display/api';
 import { cleanUrl, dedupeUrls, safeLink, type Source } from '../../features/profile/candidate-model';
 import { associateAnnotations, layoutText } from './pdf-layout';
 import { normalize } from './resume-parser';
-export async function extract(file: File): Promise<Source> {
+export async function readDocumentBytes(file: File) {
   if (file.size > 10 * 1024 * 1024) throw Error('Maximum import size is 10 MB');
   const data = await file.arrayBuffer();
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (b) =>
     b.toString(16).padStart(2, '0')
   ).join('');
+  return { data, hash };
+}
+export async function extract(file: File, bytes?: Awaited<ReturnType<typeof readDocumentBytes>>): Promise<Source> {
+  const { data, hash } = bytes || await readDocumentBytes(file);
   let text = '',
     normalizedPdf = '',
     pages = 1;

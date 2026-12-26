@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { mergePageReview, type PageReview } from '../src/storage/page-review';
 import { createMemory, type StoredAnswer } from '../src/core/answers/answer-memory';
 import { type FillPlanItem } from '../src/core/answers/answer-resolver';
 import { type UniversalQuestion } from '../src/core/questions/question-model';
@@ -51,12 +52,35 @@ describe('ai assistance', () => {
       limits: { wordLimit: 40 },
       answerState: 'empty',
       certainty: 'clear',
-      isConsent: false
-    } as UniversalQuestion;
+      isConsent: false,
+      order: 1, normalizedText: text.toLowerCase(), required: 'unknown',
+      instructions: '', sectionContext: '', validation: {}, hasControl: true,
+      frameId: 0, frameUrl: 'https://jobs.test/', documentId: 'fixture',
+      strategies: [], evidence: [], autofillStatus: 'supported'
+    };
   }
   function item(value = ''): FillPlanItem {
     return { key: 'field-1', status: 'missing', value, decision: value ? 'suggest' : 'abstain' } as FillPlanItem;
   }
+  it('keeps the review and its field references together when a site remounts a step', () => {
+    const previous: PageReview = {
+      fields: ['old-first', 'old-second'], revision: 'one', attempts: 1, updatedAt: 1,
+      requestedRows: [['old-second', 'fingerprint']], drafts: [], reviewDrafts: [['old-second', 'edited']],
+      approved: [], rejected: [], failure: '',
+      suggestions: [{ key: 'old-second', session: 'session-A', request: request(), result: validateAiResult(result(), request()) }]
+    };
+    const fresh: PageReview = {
+      ...previous, updatedAt: 2, fields: ['new-first', 'new-second'],
+      suggestions: [], reviewDrafts: [], requestedRows: []
+    };
+    for (const merged of [mergePageReview(previous, fresh), mergePageReview(fresh, previous)]) {
+      expect(merged.suggestions.map(row => row.key)).toEqual(['new-second']);
+      expect(merged.reviewDrafts).toEqual([['new-second', 'edited']]);
+      expect(merged.requestedRows).toEqual([['new-second', 'fingerprint']]);
+    }
+    expect(mergePageReview(previous, { ...fresh, revision: 'two' }).suggestions).toEqual([]);
+    expect(mergePageReview(previous, { ...fresh, fields: ['different'] }).suggestions).toEqual([]);
+  });
   function request(): AiRequest {
     return {
       applicationIdentity: 'application-A',
@@ -89,6 +113,29 @@ describe('ai assistance', () => {
       ...overrides
     };
   }
+  it('retains successful chunks in order, de-duplicates equivalent rows and defers only failures', async () => {
+    const { runPageBatches } = await import('../src/ai/batch-plan');
+    const rows = ['first', 'second', 'third', 'first'].map((text, i) => ({
+      ...request(), question: { ...request().question, id: 'q' + i, text }
+    }));
+    const sent: string[] = [];
+    const response = await runPageBatches(rows, async ([row]) => {
+      sent.push(row.question.text);
+      if (row.question.text === 'second') throw Error('Network failure');
+      return {
+        calls: 1, cacheHits: 0, usage: { inputTokens: 12, outputTokens: 3, latencyMs: 4 },
+        results: [result({ questionId: row.question.id, proposedAnswer: row.question.text })]
+      };
+    }, { maxOutputTokens: 700 });
+    expect(sent).toEqual(['first', 'second', 'third']);
+    expect(response.partialFailure).toBe('Network failure');
+    expect(response.results.map(r => [r.questionId, r.proposedAnswer])).toEqual([
+      ['q0', 'first'], ['q1', ''], ['q2', 'third'], ['q3', 'first']
+    ]);
+    expect(response.usage).toEqual({ inputTokens: 24, outputTokens: 6, latencyMs: 8 });
+    await expect(runPageBatches(rows, async () => { throw Error('Provider changed'); },
+      { maxQuestions: 1 })).rejects.toThrow('Provider changed');
+  });
   it('uses approved retrieved evidence and skips deterministic, sensitive and missing-fact questions', () => {
     const s = emptyState();
     s.knowledge!.projects = [{ name: 'Cache', description: 'I built a distributed cache using Redis in 2024.' }];
@@ -811,7 +858,7 @@ describe('ai assistance', () => {
       expect(second.cacheHits).toBe(2);
       expect(sender.mock.calls.filter(([m]) => m.type === 'applypilot:ai:assist-batch')).toHaveLength(1);
       expect(
-        sender.mock.calls.find(([m]) => m.type === 'applypilot:ai:assist-batch')[0].body.requests
+        sender.mock.calls.find(([m]) => m.type === 'applypilot:ai:assist-batch')?.[0].body.requests
       ).toHaveLength(2);
     } finally {
       Object.defineProperty(globalThis, 'chrome', { configurable: true, value: originalChrome });
@@ -917,7 +964,7 @@ describe('ai assistance', () => {
     expect(prepared.question.general).toBe(true);
     const proposed = (text: string) =>
       validateAiResult(result({ proposedAnswer: text, supportingEvidenceIds: [] }), prepared);
-    expect(proposed('Attention Is All You Need explains transformer models.').clarificationRequired).toBe(false);
+    expect(proposed('Attention Is All You Need explains transformer models. https://arxiv.org/abs/1706.03762').clarificationRequired).toBe(false);
     for (const text of [
       'I wrote Attention Is All You Need.',
       'Attention Is All You Need [1]',
@@ -1085,8 +1132,8 @@ describe('ai assistance', () => {
     expect(compacted.questions[1].evidenceIds).toEqual(['projects.0']);
     expect(compacted.questions[0].evidence).toEqual([{ id: 'approved-answer:0', text: 'Prior answer A' }]);
     expect(compacted.questions[1].evidence).toEqual([{ id: 'approved-answer:0', text: 'Prior answer B' }]);
-    expect(compacted.questions[0].jobDependent).toBe(true);
-    expect(compacted.questions[1].jobDependent).toBe(true);
+    expect(compacted.questions[0]).toHaveProperty('jobDependent', true);
+    expect(compacted.questions[1]).toHaveProperty('jobDependent', true);
     expect(JSON.stringify(compacted).split('TypeScript and Redis required.').length - 1).toBe(1);
     expect(JSON.stringify(compacted).split('Shared Redis cache project in 2024.').length - 1).toBe(1);
   });
@@ -1197,7 +1244,7 @@ describe('ai assistance', () => {
         resume: { sourceId: 'doc-1', hash: 'hash-abc', text: resumeText }
       });
       expect(first.resumeIntelligenceSaved).toBe(true);
-      expect(first.result.results[0].proposedAnswer).toBe('Built a distributed Redis cache in 2024.');
+      expect(first.result.results[0]).toHaveProperty('proposedAnswer', 'Built a distributed Redis cache in 2024.');
       expect(first.supplementalEvidence?.q1).toEqual([
         { id: 'resume-intel:projects.0', text: 'Built a distributed Redis cache in 2024.' }
       ]);
@@ -1336,7 +1383,7 @@ describe('ai assistance', () => {
       });
       expect(out.resumeIntelligenceSaved).toBeUndefined();
       expect(out.resumeIntelligenceWarning).toMatch(/absent/);
-      expect(out.result.results[0].proposedAnswer).toBe('I built a distributed cache using Redis in 2024.');
+      expect(out.result.results[0]).toHaveProperty('proposedAnswer', 'I built a distributed cache using Redis in 2024.');
       expect(await getResumeIntelligence('hash-bad')).toBeUndefined();
     } finally {
       Object.defineProperty(globalThis, 'chrome', { configurable: true, value: originalChrome });
@@ -1380,7 +1427,7 @@ describe('ai resume', () => {
     expect(merged.name).toBe('Existing Name');
     expect(merged.projects[0].name).toBe('Cache system');
     expect(merged.skills).toEqual(['Redis']);
-    expect(merged.provenance['projects.0']).toEqual({
+    expect(merged.provenance['projects.0']).toMatchObject({
       origin: 'ai-generated',
       sourceId: 'doc-1',
       excerpt: 'Cache system using Redis'
@@ -1431,6 +1478,41 @@ describe('ai resume', () => {
       Object.defineProperty(globalThis, 'chrome', { configurable: true, value: originalChrome });
     }
   });
+  it('binds project technologies and education years to stable source rows and rejects unsupported splits', () => {
+    const lines = [
+      'Jayendra Patel', 'Example University 2020 - 2024', 'Cache service using Redis',
+      'Portal built in Vue', 'Engineer at Example Labs', 'Publication: Compiler design',
+      'https://github.com/example/cache'
+    ];
+    const doc = { ...source, text: lines.join('\n'), normalizedText: lines.join('\n') };
+    const fact = (path: string, value: string, line: number) =>
+      ({ path, value, sourceExcerpt: lines[line], uncertain: false });
+    const validate = (...facts: ReturnType<typeof fact>[]) => validateResumeResult({ facts, warnings: [] }, doc);
+    expect(minimizeResumeText(doc.text)).toContain('2020 - 2024');
+    expect(() => validate(fact('firstName', 'J', 0))).toThrow(/splits/);
+    expect(() => validate(fact('education.0.institution', 'Another College', 1))).toThrow(/absent/);
+    expect(() => validate(fact('education.0.graduationYear', '2024', 1),
+      fact('education.0.graduationYear', '2020', 1))).toThrow(/Conflicting/);
+    const draft = mergeResumeSuggestions(blankKnowledge(), validate(
+      fact('name', 'Jayendra Patel', 0), fact('firstName', 'Jayendra', 0), fact('lastName', 'Patel', 0),
+      fact('education.0.institution', 'Example University', 1), fact('education.0.graduationYear', '2024', 1),
+      fact('projects.0.name', 'Cache service', 2), fact('projects.1.name', 'Portal', 3),
+      fact('projects.1.technologies', 'Vue', 3), fact('projects.0.technologies', 'Redis', 2),
+      fact('experience.0.company', 'Example Labs', 4), fact('experience.0.role', 'Engineer', 4),
+      fact('achievements.0.title', 'Compiler design', 5), fact('projects.0.repository', lines[6], 6)
+    ), doc);
+    expect(draft.name).toBe('Jayendra Patel');
+    expect(draft.projects).toEqual([
+      { name: 'Cache service', technologies: 'Redis', repository: lines[6] },
+      { name: 'Portal', technologies: 'Vue' }
+    ]);
+    expect(draft.education[0]).toMatchObject({ institution: 'Example University', graduationYear: '2024' });
+    expect(draft.experience[0]).toEqual({ company: 'Example Labs', role: 'Engineer' });
+    expect(draft.achievements[0].title).toBe('Compiler design');
+    expect(draft.provenance['projects.1.technologies']).toMatchObject({
+      sourceId: doc.id, sourceHash: doc.hash, excerpt: lines[3], explicit: true, method: 'ai', origin: 'ai-generated'
+    });
+  });
   it('rejects forged citations, unsupported fields and inferred authorship', () => {
     expect(() =>
       validateResumeResult(
@@ -1456,7 +1538,7 @@ describe('ai resume', () => {
         },
         source
       )
-    ).toThrow(/unsupported/);
+    ).toThrow(/absent|authorship/);
     expect(() =>
       validateResumeResult(
         { facts: [{ path: 'password', value: 'secret', sourceExcerpt: 'Redis', uncertain: false }], warnings: [] },
@@ -1488,6 +1570,93 @@ describe('ai resume', () => {
         source
       )
     ).toThrow(/number/);
+  });
+  it('accepts large multi-page resumes (>60 facts, >20 skills, >500-char excerpt, wrapped lines) and retries invalid AI responses once', async () => {
+    const { jsonValue } = await import('../src/ai/http');
+    const { interpretResume } = await import('../src/ai/orchestrator');
+    expect(jsonValue('```json\n{"facts":[],"warnings":[]}\n```')).toEqual({ facts: [], warnings: [] });
+    expect(() => jsonValue('```json\n{bad\n```')).toThrow(/malformed JSON/);
+
+    const skills = Array.from({ length: 28 }, (_, i) => `Skill${i}`);
+    const longLine = 'Built distributed caching and video streaming services '.repeat(12).trim();
+    const wrappedDoc = {
+      ...source,
+      text: `Alex Example\n${skills.join(', ')}\n${longLine.replace(/ video /g, '\nvideo ')}`,
+      normalizedText: `Alex Example\n${skills.join(', ')}\n${longLine.replace(/ video /g, '\nvideo ')}`
+    };
+    const manyFacts = [
+      ...skills.map((s, i) => ({ path: `skills.${i}`, value: s, sourceExcerpt: s, uncertain: false })),
+      ...Array.from({ length: 36 }, (_, i) => ({
+        path: `projects.${i}.description`,
+        value: 'Built distributed caching',
+        sourceExcerpt: longLine,
+        uncertain: false
+      }))
+    ];
+    expect(manyFacts.length).toBeGreaterThan(60);
+    expect(longLine.length).toBeGreaterThan(500);
+    expect(validateResumeResult({ facts: manyFacts, warnings: [] }, wrappedDoc).facts).toHaveLength(64);
+
+    // interpretResume retries once when the first response includes a redacted placeholder or schema error.
+    const originalChrome = globalThis.chrome;
+    const originalFetch = globalThis.fetch;
+    const store: Record<string, unknown> = {
+      applypilotSettings: { aiEnabled: true, pageAiConsent: true, maxAiRequestsPerApplication: 10 },
+      applypilotAiSession: {
+        provider: 'openai',
+        model: 'gpt-test',
+        key: 'sk-proj-synthetic-resume-1234',
+        sessionOnly: true,
+        revision: 'r1'
+      }
+    };
+    const area = { get: async () => store, set: async (v: object) => Object.assign(store, v) };
+    Object.defineProperty(globalThis, 'chrome', {
+      configurable: true,
+      value: { storage: { local: area, session: area } }
+    });
+    let calls = 0;
+    try {
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        calls++;
+        const payload =
+          calls === 1
+            ? { facts: [{ path: 'email', value: '[email omitted]', sourceExcerpt: '[email omitted]', uncertain: false }], warnings: [] }
+            : { facts: [{ path: 'skills.0', value: 'Redis', sourceExcerpt: 'Redis', uncertain: false }], warnings: [] };
+        return Response.json({
+          status: 'completed',
+          output: [{ content: [{ type: 'output_text', text: JSON.stringify(payload) }] }],
+          usage: { input_tokens: 40, output_tokens: 20 }
+        });
+      });
+      const recovered = await interpretResume({
+        sourceId: 'doc-retry',
+        text: 'Alex Example\n[email omitted]\nRedis',
+        revision: 'r1'
+      });
+      expect(calls).toBe(2);
+      expect(recovered.result.facts).toEqual([
+        { path: 'skills.0', value: 'Redis', sourceExcerpt: 'Redis', uncertain: false }
+      ]);
+
+      // Persistent invalid output produces a clear plain Error (never a raw ZodError).
+      calls = 0;
+      globalThis.fetch = vi.fn().mockImplementation(async () => {
+        calls++;
+        return Response.json({
+          status: 'completed',
+          output: [{ content: [{ type: 'output_text', text: JSON.stringify({ wrong: true }) }] }],
+          usage: { input_tokens: 40, output_tokens: 10 }
+        });
+      });
+      await expect(
+        interpretResume({ sourceId: 'doc-fail', text: 'Alex Example\nRedis', revision: 'r1' })
+      ).rejects.toThrow(/expected resume format|validation/i);
+      expect(calls).toBe(2);
+    } finally {
+      Object.defineProperty(globalThis, 'chrome', { configurable: true, value: originalChrome });
+      globalThis.fetch = originalFetch;
+    }
   });
 });
 
@@ -1838,11 +2007,8 @@ describe('StackCart question retrieval regressions', () => {
       ).rejects.toThrow(/503/);
 
       // Second call succeeds and consumes slot 1/1.
-      globalThis.fetch = vi.fn().mockResolvedValue({
-        ok: true,
-        status: 200,
-        headers: { get: () => null },
-        json: async () => ({
+      globalThis.fetch = vi.fn().mockResolvedValue(
+        Response.json({
           candidates: [
             {
               finishReason: 'STOP',
@@ -1875,13 +2041,13 @@ describe('StackCart question retrieval regressions', () => {
           ],
           usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 10 }
         })
-      } as Response);
+      );
       const res = await assistBatch({
         applicationIdentity: 'app-503-quota',
         applicationSession: 'page-1',
         requests: [req]
       });
-      expect(res.result.results[0].proposedAnswer).toBe('Built Redis cache in 2024.');
+      expect(res.result.results[0]).toHaveProperty('proposedAnswer', 'Built Redis cache in 2024.');
 
       // Third call is now blocked by max=1.
       await expect(
@@ -1899,8 +2065,6 @@ describe('StackCart question retrieval regressions', () => {
 });
 
 describe('Legacy development bridge', () => {
-  // @ts-expect-error The small Node backend is deliberately plain ESM.
-
   const raw = {
     applicationIdentity: 'app-A',
     applicationSession: 'session-A',

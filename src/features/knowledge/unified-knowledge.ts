@@ -1,6 +1,6 @@
 import type { ApplicationContext, StoredAnswer } from '../../core/answers/answer-memory';
 import { staleReason } from '../../core/answers/answer-memory';
-import { sourceFilter } from '../resume/scoped-knowledge';
+import { evidenceForSource, sourceFilter } from '../resume/scoped-knowledge';
 import {
   resumeIntelligenceEntries,
   retrieveResumeExcerpts,
@@ -258,7 +258,7 @@ export function buildUnifiedKnowledgeBase(
         value.forEach((entry, i) => {
           const id = `${section}.${i}`;
           if (!keep(id)) return;
-          const ev = sectionProvenance(k.provenance, section, id);
+          const ev = evidenceForSource(sectionProvenance(k.provenance, section, id), resumeSourceId);
           const reviewedOk = isReviewedPath(k.provenance, section, id);
           const origin: UnifiedKnowledgeItem['provenance'] = ev?.origin
             ? ev.origin
@@ -325,7 +325,7 @@ export function buildUnifiedKnowledgeBase(
         }
       } else {
         if (!keep(section)) continue;
-        const ev = k.provenance[section];
+        const ev = evidenceForSource(k.provenance[section], resumeSourceId);
         const reviewedOk = isReviewedPath(k.provenance, section, section);
         const text = typeof value === 'string' ? value : JSON.stringify(value);
         if (!text || text === '{}' || text === '[]') continue;
@@ -443,7 +443,7 @@ export function buildUnifiedKnowledgeBase(
   // 5. Optional raw document text items (for keyword/semantic search over original resumes)
   if (options.includeRawDocuments) {
     for (const doc of state.documents) {
-      if (resumeSourceId && doc.id !== resumeSourceId) continue;
+      if (doc.pendingReview || (resumeSourceId && doc.id !== resumeSourceId)) continue;
       const body = doc.normalizedText || doc.text;
       if (!body.trim()) continue;
       pushItem({

@@ -206,6 +206,7 @@ export function renderDiagnostics({
           `decision=${item?.decision || 'none'}`,
           `state=${q.answerState}`,
           `strategies=${q.strategies.join(',')}`,
+          ...(q.questionType === 'file' ? ['upload=' + (q.uploadStage || out?.uploadStage || 'detected'), out?.reason || ''] : []),
           `verify=[${ver}]`
         ].join(' | ')
       );

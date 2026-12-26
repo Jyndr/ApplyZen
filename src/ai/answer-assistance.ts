@@ -1,3 +1,4 @@
+import { recordUsage } from '../storage/provider-usage';
 import { checkGeneralAnswer, generalQuestion } from './general-knowledge';
 import { scopedKnowledge } from '../features/resume/scoped-knowledge';
 import { runPageBatches } from './batch-plan';
@@ -14,7 +15,7 @@ import {
   withoutLinks
 } from './answer-context';
 import { choiceKey, matchChoice } from '../core/answers/option-matcher';
-import { applicationFact } from '../core/questions/application-facts';
+import { applicationFact, isAcademicIdentifier } from '../core/questions/application-facts';
 import { resolveCitations, selectedOptions, supportedChoice } from './answer-evidence';
 import {
   prepareAssistance,
@@ -630,7 +631,7 @@ export function prepareAiRequest(
     return { reason: 'Too many or oversized choices for a safe request' };
   if (
     q.isConsent ||
-    sensitive.test(full) ||
+    sensitive.test(full) || isAcademicIdentifier(full) ||
     personal.test(full) ||
     /^(?:name|contact number)$/i.test(q.originalText) ||
     /\b(?:religion|caste|sexual orientation|marital status|government id|work authori[sz]ation|api key|access token)\b/i.test(
@@ -915,6 +916,7 @@ export type ResumeBootstrapPayload = {
   text: string;
 };
 export type BatchAiResponse = {
+  partialFailure?: string;
   results: AiResult[];
   usage: AiResponse['usage'];
   cacheHits: number;
@@ -982,9 +984,10 @@ export async function requestAiBatch(
   retry = false,
   resume?: ResumeBootstrapPayload,
   options?: {
+    regenerate?: boolean;
     aiFirst?: boolean;
     appRole?: string;
-    budget?: { maxQuestions?: number; maxChars?: number };
+    budget?: { maxQuestions?: number; maxChars?: number; maxOutputTokens?: number };
   }
 ): Promise<BatchAiResponse> {
   if (
@@ -1018,7 +1021,7 @@ async function sendChunk(
   onStage: ((stage: string) => void) | undefined,
   retry: boolean,
   resume?: ResumeBootstrapPayload,
-  options?: { aiFirst?: boolean; appRole?: string }
+  options?: { aiFirst?: boolean; appRole?: string; regenerate?: boolean }
 ): Promise<BatchAiResponse> {
   const aiFirst = options?.aiFirst === true;
   const keyFor = (r: AiRequest) =>
@@ -1029,8 +1032,9 @@ async function sendChunk(
   if (inFlight) return inFlight;
   const run = async (): Promise<BatchAiResponse> => {
     const existing = new Map(requests.map((r) => [keyFor(r), cache.get(keyFor(r))]));
-    const missing = requests.filter((r) => retry || !existing.get(keyFor(r)));
+    const missing = requests.filter((r) => options?.regenerate || !existing.get(keyFor(r)) || (retry && !existing.get(keyFor(r))?.result.proposedAnswer));
     const cacheHits = requests.length - missing.length;
+    if (cacheHits) await recordUsage(requests[0].applicationIdentity, { answerHits: cacheHits });
     if (!missing.length) {
       const supplementalEvidence: Record<string, AiEvidence[]> = {};
       for (const r of requests) {
@@ -1049,6 +1053,7 @@ async function sendChunk(
       onStage?.('Generating answers…');
       const raw = await aiMessage<{
         result?: { results?: unknown[] };
+        calls?: number;
         supplementalEvidence?: Record<string, AiEvidence[]>;
         resumeIntelligenceSaved?: boolean;
         resumeIntelligenceWarning?: string;
@@ -1059,6 +1064,7 @@ async function sendChunk(
           applicationIdentity: requests[0].applicationIdentity,
           applicationSession: requests[0].applicationSession,
           requests: missing,
+          revision: version,
           ...(resume ? { resume } : {}),
           ...(aiFirst ? { aiFirst: true } : {}),
           ...(options?.appRole ? { appRole: options.appRole } : {})
@@ -1144,7 +1150,7 @@ async function sendChunk(
         results: requests.map((r) => existing.get(keyFor(r))!.result),
         usage,
         cacheHits,
-        calls: 1,
+        calls: raw.calls ?? 1,
         ...(Object.keys(supplementalEvidence).length ? { supplementalEvidence } : {}),
         ...(raw.resumeIntelligenceSaved ? { resumeIntelligenceSaved: true } : {}),
         ...(raw.resumeIntelligenceWarning ? { resumeIntelligenceWarning: raw.resumeIntelligenceWarning } : {})

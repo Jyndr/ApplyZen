@@ -1,3 +1,4 @@
+import { callingCodeForCountry } from '../../core/answers/candidate-identity';
 import {
   blankKnowledge,
   type Entry,
@@ -229,7 +230,9 @@ export function recognize(raw: string, links: string[] = [], sourceId = 'draft')
   if (first && /^[\p{L}][\p{L} .'-]{2,70}$/u.test(first) && first.split(/\s+/).length >= 2 && !matchHeading(first))
     k.name = first;
   const location = lines.slice(0, 8).find((l) => /^location\s*:/i.test(l));
+  let locationExcerpt = '';
   if (location) {
+    locationExcerpt = location;
     const pieces = location
       .replace(/^location\s*:\s*/i, '')
       .split(',')
@@ -237,6 +240,35 @@ export function recognize(raw: string, links: string[] = [], sourceId = 'draft')
     k.location.city = pieces[0] || '';
     k.location.state = pieces[1] || '';
     k.location.country = pieces[2] || '';
+  } else {
+    // Also detect header locations like "Jabalpur, Madhya Pradesh, India" or "Bengaluru, India | +91 ...".
+    for (const line of lines.slice(0, 8)) {
+      if (matchHeading(line)) break;
+      const segments = line.split(/\s*[|•·]\s*/).map((s) => s.trim());
+      for (const seg of segments) {
+        if (!seg || seg === k.name || seg.length > 80 || /@|https?:|\d/.test(seg)) continue;
+        const pieces = seg
+          .split(',')
+          .map((v) => v.trim())
+          .filter(Boolean);
+        if (pieces.length < 1 || pieces.length > 3) continue;
+        const lastPiece = pieces[pieces.length - 1];
+        if (!callingCodeForCountry(lastPiece)) continue;
+        if (pieces.length === 3) {
+          k.location.city = pieces[0];
+          k.location.state = pieces[1];
+          k.location.country = lastPiece;
+        } else if (pieces.length === 2) {
+          k.location.city = pieces[0];
+          k.location.country = lastPiece;
+        } else {
+          k.location.country = lastPiece;
+        }
+        locationExcerpt = seg;
+        break;
+      }
+      if (locationExcerpt) break;
+    }
   }
   k.skills = extractSkills(text);
   const annotationUrls = dedupeUrls(links);
@@ -336,7 +368,19 @@ export function recognize(raw: string, links: string[] = [], sourceId = 'draft')
         if (localUrls.length) unassignedLinks += localUrls.length;
       }
     }
-    (k[section as Section] as Entry[]).push(entry);
+    const rows = k[section as Section] as Entry[];
+    const path = section + '.' + rows.length;
+    const record = { origin: 'resume-extracted' as const, sourceId, method: 'parser' as const };
+    k.provenance[path] = { ...record, excerpt: body.slice(0, 500) };
+    for (const [key, value] of Object.entries(entry)) {
+      if (!value || key === 'notes') continue;
+      const line = block.find(line => line.includes(value));
+      k.provenance[path + '.' + key] = {
+        ...record, excerpt: (line || (body.includes(value) ? value : body)).slice(0, 500),
+        explicit: body.includes(value), uncertain: !body.includes(value)
+      };
+    }
+    rows.push(entry);
     block = [];
   }
   for (const line of text.split('\n')) {
@@ -373,16 +417,22 @@ export function recognize(raw: string, links: string[] = [], sourceId = 'draft')
   flush();
   for (const field of ['name', 'email', 'phone'] as const)
     if (k[field]) k.provenance[field] = { origin: 'resume-extracted', sourceId, excerpt: k[field] };
-  for (const section of ['links', 'skills', 'education', 'experience', 'projects', 'achievements'] as const)
-    k[section].forEach(
-      (item, i) =>
-        (k.provenance[`${section}.${i}`] = {
-          origin: 'resume-extracted',
-          sourceId,
-          excerpt: typeof item === 'string' ? item : JSON.stringify(item)
-        })
-    );
-  if (k.location.city) k.provenance.location = { origin: 'resume-extracted', sourceId, excerpt: location };
+  k.skills.forEach((skill, i) => {
+    const excerpt = lines.find(line => line.toLowerCase().includes(skill.toLowerCase()));
+    k.provenance['skills.' + i] = {
+      origin: 'resume-extracted', sourceId, excerpt: excerpt || skill, uncertain: !excerpt
+    };
+  });
+  k.links.forEach((link, i) => {
+    k.provenance['links.' + i] = { origin: 'resume-extracted', sourceId, excerpt: link.url };
+  });
+  if (k.location.city || k.location.state || k.location.country) {
+    const locEv = { origin: 'resume-extracted' as const, sourceId, excerpt: locationExcerpt };
+    k.provenance.location = locEv;
+    for (const part of ['city', 'state', 'country'] as const) {
+      if (k.location[part]) k.provenance[`location.${part}`] = locEv;
+    }
+  }
   if (unassignedLinks)
     warnings.push(
       `${unassignedLinks} ambiguous link association(s) were left unassigned in Professional profiles for manual selection.`

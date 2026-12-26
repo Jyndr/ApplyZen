@@ -37,6 +37,7 @@ interface PagePlanInput {
   drafts: Map<string, string>;
   outcomes: Map<string, FillOutcome>;
   resumeOverrides?: ReadonlyMap<string, string>;
+  explicitResumeId?: string;
 }
 export function buildPagePlan({
   savedState,
@@ -51,12 +52,13 @@ export function buildPagePlan({
   knowledgeDraft,
   drafts,
   outcomes,
-  resumeOverrides
+  resumeOverrides,
+  explicitResumeId
 }: PagePlanInput): FillPlanItem[] {
   const active = context.resumeHash
-    ? savedState?.documents.find((d) => d.hash === context.resumeHash)
+    ? savedState?.documents.find((d) => !d.pendingReview && d.hash === context.resumeHash)
     : undefined;
-  const doc = active || savedState?.documents.at(-1) || latestDocument;
+  const doc = active || savedState?.documents.filter(d => !d.pendingReview).at(-1) || (latestDocument?.pendingReview ? undefined : latestDocument);
 
   const primaryFrameId = primary?.diagnostics.frameId;
   const scopeFields =
@@ -95,9 +97,13 @@ export function buildPagePlan({
           jobDescription: primary?.optionalContext?.descriptionPreview
         }
       );
-      const overrideId = resumeOverrides?.get(field.key);
-      const selected = (overrideId && compatible.find((d) => d.id === overrideId)) || compatible[0];
+      const overrideId = resumeOverrides?.get(field.key) || explicitResumeId;
+      const selected = overrideId ? compatible.find(d => d.id === overrideId) : compatible[0];
       if (selected) {
+        if (question?.autofillStatus === 'file-manual' && question.certainty === 'clear') {
+          item.status = 'ready';
+          item.isFile = item.autoFillEligible = item.selected = true;
+        }
         item.fileDocId = selected.id;
         item.fileName = item.value = item.displayValue = selected.name;
       } else {
@@ -169,7 +175,7 @@ export function buildPagePlan({
 
     const outcome = outcomes.get(item.key);
     if (field.type === 'file' && outcome && !outcome.ok && field.existingValue) {
-      item.fileDocId = doc?.id;
+      item.fileDocId = resumeOverrides?.get(field.key) || doc?.id;
       item.fileName = doc?.name;
     }
     if (outcome) {

@@ -30,7 +30,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case 'applypilot:ai:models':
         return discoverModels(msg.provider as ProviderId, typeof msg.key === 'string' ? msg.key : undefined);
       case 'applypilot:ai:save':
-        return saveAiConfig(msg.provider as ProviderId, msg.model, msg.key, msg.secret, msg.sessionOnly === true);
+        return saveAiConfig(msg.provider as ProviderId, msg.model, msg.key);
       case 'applypilot:ai:change-model':
         return changeAiModel(msg.model);
       case 'applypilot:ai:unlock':
@@ -55,7 +55,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         error:
           error instanceof Error && ['Error', 'ProviderError'].includes(error.name)
             ? redactSecrets(error.message, typeof msg.key === 'string' ? [msg.key] : [])
-            : 'AI validation failed. Review the page and try again.'
+            : 'The AI response could not be validated. Please retry or try another model in Settings.'
       })
     );
   return true;

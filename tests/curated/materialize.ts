@@ -9,7 +9,7 @@ export function candidate() {
  k.location={country:f.residence.country,state:f.residence.state,city:f.residence.city,postalCode:f.residence.postal_code,street:f.residence.street};
  k.skills=[...f.skills];
  k.links=Object.entries(f.links).map(([type,url])=>({type:type==='coding'?'Coding profile':type,url}));
- k.education=f.education.map(e=>({institution:e.institution,degree:e.degree,specialization:e.major||'',graduationYear:e.expected_end?.slice(0,4)||e.end?.slice(0,4)||''}));
+ k.education=f.education.map(e=>({institution:e.institution,status:e.status,degree:e.degree,specialization:e.major||'',graduationYear:e.expected_end?.slice(0,4)||e.end?.slice(0,4)||''}));
  k.experience=f.employment.map(e=>({company:e.employer,role:e.title,startDate:e.start,endDate:e.end_inclusive||''}));
  // Only schema-compatible facts are mapped. Rich dates, conditional preferences,
  // source records and scoped memory require dedicated materializers, never coercion.

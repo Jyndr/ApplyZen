@@ -550,3 +550,28 @@ a:focus-visible {
     flex-wrap: wrap;
   }
 }
+
+#setup-progress ol {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 4px;
+  padding: 0;
+  margin: 14px 0;
+}
+#setup-progress li {
+  padding: 6px 0;
+  border-top: 3px solid var(--border);
+  font-size: 12px;
+  color: var(--text-muted);
+  text-align: center;
+}
+#setup-progress [aria-current=step] {
+  border-color: var(--primary);
+  color: var(--text);
+  font-weight: 700;
+}
+.setup-provider .settings-column:last-child,
+.setup-provider #ai-configuration > h3 { display: none; }
+.setup-provider .settings-body { display: block; }
+button.ui-q-label { text-align: left; background: transparent; color: var(--primary); padding: 2px 0; border: 0; box-shadow: none; }

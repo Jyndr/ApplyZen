@@ -1,3 +1,4 @@
+import { changeGenerated, forgetGenerated } from './generated-fill';
 import {
   clearUniversalLocators,
   extractUniversalDocument,
@@ -144,16 +145,20 @@ if (!globalObj[FLAG]) {
     return result;
   }
 
+  const committed = new Set<Element>();
   function emitUpdate(scanMode: 'incremental' | 'full' = 'incremental') {
     if (!active) return;
     try {
       const result = runExtraction(scanMode);
       if (!result) return;
+      const editedKeys = result.questions.filter(q => q.controlKey && getUniversalLocators().elements.get(q.controlKey)?.some(el => [...committed].some(node => el === node || el.contains(node)))).map(q => q.controlKey);
+      committed.clear();
       void chrome.runtime
         .sendMessage({
           type: 'applypilot:extraction-update',
           sessionId,
           frameId,
+          editedKeys,
           result
         })
         .catch(() => {
@@ -168,6 +173,12 @@ if (!globalObj[FLAG]) {
     if (!active) return;
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    const target = event.composedPath()[0];
+    if (event.isTrusted && target instanceof Element && event.type !== 'focusout') forgetGenerated(target);
+    if (event.type === 'focusout' && !(target instanceof Element && target.matches('[contenteditable=true]'))) return;
+    if (event.isTrusted && target instanceof Element &&
+        (event.type === 'change' || (event.type === 'focusout' && target.matches('[contenteditable=true]'))))
+      committed.add(target);
     if (inputTimer) clearTimeout(inputTimer);
     inputTimer = setTimeout(() => emitUpdate('incremental'), 200);
   };
@@ -210,6 +221,20 @@ if (!globalObj[FLAG]) {
     if (!active) return;
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    if (event.isTrusted) {
+      const choice = event.composedPath().find(el => el instanceof Element &&
+        el.matches('[role=option], [role=radio], [role=checkbox]'));
+      if (choice instanceof Element) {
+        committed.add(choice);
+        const list = choice.closest('[role=listbox]');
+        if (list?.id) {
+          const root = list.getRootNode() as Document | ShadowRoot;
+          for (const owner of root.querySelectorAll('[aria-controls], [aria-owns]'))
+            if ([owner.getAttribute('aria-controls'), owner.getAttribute('aria-owns')].some(ids =>
+              ids?.split(/\s+/).includes(list.id))) committed.add(owner);
+        }
+      }
+    }
     const button =
       t instanceof Element
         ? t.closest('button, input[type="submit"], input[type="button"], [role="button"], a[href]')
@@ -356,6 +381,7 @@ if (!globalObj[FLAG]) {
     observeOpenRoots(document.body, options);
     document.addEventListener('input', onInput, true);
     document.addEventListener('change', onInput, true);
+    document.addEventListener('focusout', onInput, true);
     document.addEventListener('reset', onReset, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('submit', onSubmit, true);
@@ -369,6 +395,7 @@ if (!globalObj[FLAG]) {
   }
 
   function stopMonitoring() {
+    committed.clear();
     active = false;
     sessionId = '';
     incrementalRescans = 0;
@@ -403,6 +430,7 @@ if (!globalObj[FLAG]) {
     }
     document.removeEventListener('input', onInput, true);
     document.removeEventListener('change', onInput, true);
+    document.removeEventListener('focusout', onInput, true);
     document.removeEventListener('reset', onReset, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('submit', onSubmit, true);
@@ -462,6 +490,38 @@ if (!globalObj[FLAG]) {
       return false;
     }
 
+    if (msg?.type === 'applypilot:generated-fill') {
+      if (!active || msg.sessionId !== sessionId || msg.applicationSession !== applicationContext(document).session) {
+        sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
+        return false;
+      }
+      const scan = runExtraction('incremental');
+      void changeGenerated(msg, scan, getUniversalLocators().elements)
+        .then(result => sendResponse({ ...result, result: active ? runExtraction('incremental') : undefined }))
+        .catch(() => sendResponse({ ok: false, reason: 'Complete this field on the website.' }));
+      return true;
+    }
+    if (msg?.type === 'applypilot:focus-field') {
+      const unavailable = { ok: false, reason: 'This field moved or is unavailable. Use the current field on the website.' };
+      if (!active || sessionId !== msg.sessionId || msg.applicationSession !== applicationContext(document).session) {
+        sendResponse(unavailable);
+        return false;
+      }
+      const live = runExtraction('incremental')?.questions.find(q =>
+        q.controlKey === msg.key && q.documentId === msg.documentId && q.originalText === msg.label);
+      const elements = live?.controlKey ? getUniversalLocators().elements.get(live.controlKey) || [] : [];
+      const targets = elements.filter((el): el is HTMLElement => el instanceof HTMLElement &&
+        el.isConnected && !!el.getClientRects().length && !el.matches(':disabled, [aria-disabled="true"]') &&
+        !el.closest('[inert], [aria-hidden="true"]') && getComputedStyle(el).visibility === 'visible');
+      const target = targets.find(el => el.matches(':checked, [aria-checked="true"]')) || targets[0];
+      if (!target) { sendResponse(unavailable); return false; }
+      target.scrollIntoView({ block: 'center', inline: 'nearest' });
+      target.focus({ preventScroll: true });
+      target.animate([{ outline: '3px solid #bd603e' }, { outline: '3px solid transparent' }], 1800);
+      sendResponse(target.matches(':focus, :focus-within') ? { ok: true } : unavailable);
+      return false;
+    }
+
     if (msg?.type === 'applypilot:fill' && Array.isArray(msg.items)) {
       if (!active || (msg.sessionId && msg.sessionId !== sessionId)) {
         sendResponse({ ok: false, reason: 'Scan session is stopped or changed — click Start Scan.' });
@@ -481,7 +541,8 @@ if (!globalObj[FLAG]) {
       return true;
     }
 
-    if (msg?.type === 'applypilot:click-action') {
+    if (msg?.type === 'applypilot:click-action' || msg?.type === 'applypilot:focus-action') {
+      const focusOnly = msg.type === 'applypilot:focus-action' || msg.isFinalSubmission === true;
       if (!active || (msg.sessionId && msg.sessionId !== sessionId)) {
         sendResponse({ ok: false, reason: 'Session changed — rescan before clicking.' });
         return false;
@@ -490,17 +551,10 @@ if (!globalObj[FLAG]) {
         sendResponse({ ok: false, reason: 'Application changed — rescan before clicking.' });
         return false;
       }
-      if (msg.isFinalSubmission)
-        submissionBaseline = detectSubmissionOutcome(document, window, true).message || '';
-      const clickRes = clickApplicationAction(String(msg.actionKey || ''), String(msg.expectedLabel || ''));
-      if (clickRes.ok) {
-        if (msg.isFinalSubmission) {
-          checkSubmissionPending = true;
-        } else {
-          // Reset preferredRegionId when advancing to a new step so the new dialog/form wins.
-          preferredRegionId = undefined;
-          checkSubmissionPending = false;
-        }
+      const clickRes = clickApplicationAction(String(msg.actionKey || ''), String(msg.expectedLabel || ''), focusOnly);
+      if (clickRes.ok && !focusOnly) {
+        preferredRegionId = undefined;
+        checkSubmissionPending = false;
         for (const t of actionTimers) clearTimeout(t);
         actionTimers = [250, 700, 1400].map((delay) =>
           setTimeout(() => {

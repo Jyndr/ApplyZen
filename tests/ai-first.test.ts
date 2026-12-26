@@ -147,7 +147,42 @@ const appCtx = {
 };
 
 describe('AI-first question processing', () => {
-  it('sends deterministically resolvable fields to AI alongside descriptive and dropdown questions while keeping direct PII and hard-sensitive fields local', () => {
+  it('replans only dependent evidence when a website choice changes and waits for missing preferences', () => {
+    const state = sampleCandidate();
+    state.knowledge!.preferences = {};
+    const questions = [
+      makeQuestion('role', 'Select your role', { options: ['Designer', 'Developer'] }),
+      makeQuestion('mode', 'What work arrangement do you prefer?'),
+      makeQuestion('date', 'Earliest possible start date'),
+      makeQuestion('fit', 'Why should we select you?'),
+      makeQuestion('travel', 'Explain how you would collaborate in that work arrangement'),
+      makeQuestion('timing', 'Explain your availability for onboarding'),
+      makeQuestion('project', 'Describe your most technically challenging project')
+    ];
+    const fill = buildFillPlan(questions.map(q => makeField(q, 'openQuestion')), state.knowledge!);
+    const generate = (role?: string) => prepareAiFirstPagePlan(questions.map((question, index) =>
+      role && index < 3 ? { ...question, answerState: 'has-value' as const,
+        currentValue: [role, 'Remote', '2027-02-01'][index] } : question
+    ), fill, state, appCtx, {}, {
+      websiteFacts: role ? { positionApplied: role, workPreference: 'Remote', availability: '2027-02-01' } : {}
+    });
+    const waiting = generate();
+    for (const id of ['fit', 'travel', 'timing']) {
+      expect(waiting.candidates.find(c => c.q.id === id)?.reason).toMatch(/First answer/);
+    }
+    const developer = generate('Developer');
+    const designer = generate('Designer');
+    for (const [id, expected] of [['fit', 'Developer'], ['travel', 'Remote'], ['timing', '2027-02-01']]) {
+      const request = developer.candidates.find(c => c.q.id === id)?.request;
+      expect(request?.evidence[0].text).toBe(expected);
+    }
+    expect(designer.candidates.find(c => c.q.id === 'fit')?.request?.jobRequirements).toContain('Designer');
+    const project = (plan: typeof developer) => plan.candidates.find(c => c.q.id === 'project')?.request;
+    expect(project(developer)).toBeDefined();
+    expect(project(developer)).toEqual(project(designer));
+  });
+
+  it('sends unresolved descriptive and choice questions after resolving local evidence', () => {
     const state = sampleCandidate();
     const qs: Array<[UniversalQuestion, DetectedField['canonical']]> = [
       [makeQuestion('email', 'Email address'), 'email'],
@@ -177,10 +212,10 @@ describe('AI-first question processing', () => {
     );
 
     const sentTexts = firstPlan.requests.map((r) => r.question.text);
-    // Deterministic fields MUST still receive AI processing!
-    expect(sentTexts).toContain('Which position are you applying for?');
-    expect(sentTexts).toContain('Do you have prior experience?');
-    expect(sentTexts).toContain('Preferred work mode');
+    // Verified local answers should consume no provider input.
+    expect(sentTexts).not.toContain('Which position are you applying for?');
+    expect(sentTexts).not.toContain('Do you have prior experience?');
+    expect(sentTexts).not.toContain('Preferred work mode');
     expect(sentTexts).toContain('Highest degree');
     expect(sentTexts).toContain('Why should we hire you?');
     expect(sentTexts).toContain('Explain your backend experience');
@@ -209,7 +244,7 @@ describe('AI-first question processing', () => {
     expect(JSON.stringify(firstPlan.requests)).not.toContain('9000012345');
 
     // Hybrid RAG stats recorded.
-    expect(firstPlan.ragSummary.aiEligibleCount).toBe(6);
+    expect(firstPlan.ragSummary.aiEligibleCount).toBe(3);
     expect(firstPlan.ragSummary.structuredHits).toBeGreaterThan(0);
     expect(firstPlan.ragSummary.semanticHits).toBeGreaterThan(0);
   });

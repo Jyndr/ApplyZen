@@ -393,7 +393,8 @@ export function pickPrimaryAndBackActions(actions: ApplicationAction[]): {
 
 export function clickApplicationAction(
   key: string,
-  expectedLabel: string
+  expectedLabel: string,
+  focusOnly = false
 ): { ok: boolean; reason?: string; clickedLabel?: string } {
   const el = actionLocators.get(key);
   if (!el || !el.isConnected) {
@@ -415,6 +416,14 @@ export function clickApplicationAction(
   if (disabled) {
     return { ok: false, reason: 'That button is disabled — complete the required fields first.' };
   }
+  const category = classifyAction(el, liveLabel, false)?.category;
+  if (focusOnly && category === 'submit' && el instanceof HTMLElement) {
+    el.scrollIntoView({ block: 'center' });
+    el.focus({ preventScroll: true });
+    return { ok: true };
+  }
+  if (focusOnly || !category || !['next', 'continue', 'review', 'back'].includes(category))
+    return { ok: false, reason: 'Activate this action directly on the website.' };
   try {
     (el as HTMLElement).scrollIntoView({ behavior: 'smooth', block: 'center' });
     (el as HTMLElement).focus({ preventScroll: true });

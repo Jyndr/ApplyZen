@@ -139,7 +139,8 @@ export async function providerJson(
   url: string,
   key: string,
   headers: Record<string, string>,
-  body?: unknown
+  body?: unknown,
+  beforePost?: () => Promise<void>
 ): Promise<unknown> {
   if (!key || /[\r\n]/.test(key)) throw new ProviderError('credentials', 'Enter a valid API key.');
   const isGet = body === undefined;
@@ -148,6 +149,7 @@ export async function providerJson(
   const name = providerLabel(url);
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    if (!isGet) await beforePost?.();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
@@ -211,8 +213,10 @@ export async function providerJson(
   throw new ProviderError('provider', `${name} is temporarily unavailable.`);
 }
 export function jsonValue(value: string): unknown {
+  const trimmed = value.trim();
+  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
   try {
-    return JSON.parse(value);
+    return JSON.parse(fenced ? fenced[1] : trimmed);
   } catch {
     throw new ProviderError('response', 'The selected provider returned malformed JSON.');
   }

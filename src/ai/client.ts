@@ -17,8 +17,8 @@ export async function aiMessage<T>(action: string, fields: Record<string, unknow
 }
 export const aiStatus = () => aiMessage<AiStatus>('status');
 export const aiModels = (provider: ProviderId, key?: string) => aiMessage<AiModel[]>('models', { provider, key });
-export const aiSave = (provider: ProviderId, model: string, key: string, secret: string, sessionOnly = false) =>
-  aiMessage<AiStatus>('save', { provider, model, key, secret, sessionOnly });
+export const aiSave = (provider: ProviderId, model: string, key: string) =>
+  aiMessage<AiStatus>('save', { provider, model, key });
 export const aiChangeModel = (model: string) => aiMessage<AiStatus>('change-model', { model });
 export const aiUnlock = (secret: string) => aiMessage<AiStatus>('unlock', { secret });
 export const aiRemove = () => aiMessage<AiStatus>('remove');

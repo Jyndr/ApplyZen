@@ -1,4 +1,4 @@
-import { sourceFilter } from '../../features/resume/scoped-knowledge';
+import { evidenceForSource, sourceFilter } from '../../features/resume/scoped-knowledge';
 import type { Evidence } from '../../features/profile/candidate-knowledge';
 import type { State } from '../../features/profile/candidate-model';
 export type KnowledgeEntry = {
@@ -63,7 +63,7 @@ export function knowledgeEntries(state: State, sourceId?: string): KnowledgeEntr
         id,
         text,
         source,
-        evidence,
+        evidence: evidenceForSource(evidence, sourceId),
         approved: approved && !['resume-extracted', 'ai-generated'].includes(evidence?.origin || '')
       });
   };
@@ -101,7 +101,7 @@ export function knowledgeEntries(state: State, sourceId?: string): KnowledgeEntr
       if (entries.length > before) entries[entries.length - 1].references = project.report.sources;
     }
   for (const doc of state.documents)
-    if (!sourceId || doc.id === sourceId)
+    if (!doc.pendingReview && (!sourceId || doc.id === sourceId))
       add('document.' + doc.id, doc.text, undefined, false, 'document:' + doc.id);
   add('notes', state.additionalNotes || '');
   return entries;

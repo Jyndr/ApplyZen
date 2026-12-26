@@ -1,4 +1,5 @@
 import { originPattern, requestAccess } from '../src/features/permissions/browser-access';
+import { scopedKnowledge, evidenceForSource } from '../src/features/resume/scoped-knowledge';
 import { compatibleResumes, incompatibility } from '../src/features/resume/resume-selection';
 import { classifyNavOrSubmitLabel } from '../src/content/application-actions';
 import { describe, expect, it, vi } from 'vitest';
@@ -84,6 +85,24 @@ describe('recognize', () => {
   it('normalizes known headings without altering names or genuine words', () => {
     expect(normalize('T ECHNICAL S KILLS\nMary Ann\nRe act')).toBe('Technical Skills\nMary Ann\nRe act');
   });
+  it('keeps matching facts usable across resumes and hides unrelated or pending sources', () => {
+    const original = reviewed(recognize('Ada Lovelace\nada@example.test\nSKILLS\nReact, Python', [], 'a').knowledge, 'a');
+    const second = recognize('Ada Lovelace\nada@example.test\nSKILLS\nVue, Python', [], 'b').knowledge;
+    const merged = mergeKnowledge(original, second).knowledge;
+    expect(merged.skills.filter(s => s === 'Python')).toHaveLength(1);
+    expect(scopedKnowledge(merged, 'a').skills).not.toContain('Vue');
+    const scoped = scopedKnowledge(merged, 'b');
+    expect(scoped.skills).not.toContain('React');
+    expect(scoped.skills).toContain('Python');
+    expect(scoped.name).toBe('Ada Lovelace');
+    expect(scoped.email).toBe('ada@example.test');
+    expect(evidenceForSource(merged.provenance.email, 'b')).toMatchObject({
+      sourceId: 'b', origin: 'user-reviewed', excerpt: 'ada@example.test'
+    });
+    expect(scopedKnowledge(merged, 'c').email).toBe('');
+    expect(compatibleResumes([{ name: 'pending.pdf', pendingReview: true } as any], {})).toEqual([]);
+  });
+
   it('recognizes structured multi-entry synthetic resume and measures fields', () => {
     const raw = `Alex Morgan\nalex@example.test | +91 9876543210\nLocation: Jabalpur, Madhya Pradesh, India\nT ECHNICAL S KILLS\nPython, React.js, MongoDB\nEDUCATION\nExample University\nBachelor in Computer Science\n2020 - 2024\nCGPA: 8.5\n\nSecond College\nMaster in Computing\n2024 - 2026\nPROJECTS\nTask App | React\nBuilt a task dashboard using React and MongoDB.\nhttps://github.com/example/task\n\nData Tool | Python\nProcesses CSV files using Python.\nEXPERIENCE\nDeveloper at Example Company\nInternship\nBuilt internal tools.\nACHIEVEMENTS\nHackathon finalist\nAwarded second place.`;
     const start = performance.now();
@@ -742,7 +761,7 @@ describe('Browser permission state', () => {
       text: 'Go PostgreSQL Kubernetes distributed systems',
       links: [],
       warnings: [],
-      extractedAt: '2026-01-01T00:00:00.000Z'
+      pages: 1, importedAt: '2026-01-01T00:00:00.000Z'
     };
     const pdfFrontend = {
       id: 'd2',
@@ -753,7 +772,7 @@ describe('Browser permission state', () => {
       text: 'Figma CSS React UI prototyping',
       links: [],
       warnings: [],
-      extractedAt: '2026-01-02T00:00:00.000Z'
+      pages: 1, importedAt: '2026-01-02T00:00:00.000Z'
     };
     const pdfBackend = {
       id: 'd3',
@@ -764,7 +783,7 @@ describe('Browser permission state', () => {
       text: 'Rust PostgreSQL Kubernetes backend APIs',
       links: [],
       warnings: [],
-      extractedAt: '2026-01-01T12:00:00.000Z'
+      pages: 1, importedAt: '2026-01-01T12:00:00.000Z'
     };
     // Explicit accept permits DOCX even if instructional prose mentions PDF preference.
     expect(

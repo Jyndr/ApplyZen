@@ -19,12 +19,14 @@ import type { Source, State } from '../features/profile/candidate-model';
 import type { ApplicationSessionRecord } from '../features/application/application-session';
 import type { ResumeIntelligenceRecord } from './resume-interpretation';
 import type { AiEvidence, AiRequest, AiResult } from './answer-assistance';
+import { requiredFacts, suppliedFact, type WebsiteFacts } from '../features/application/question-dependencies';
 import { evidenceScope, requestsLink, withoutLinks } from './answer-context';
 import { generalQuestion } from './general-knowledge';
+import { questionKind } from './question-policy';
 import { resolveCitations, supportedChoice } from './answer-evidence';
 import { validateAnswerFormat, validateNarrative } from './answer-quality';
 import { checkGeneralAnswer } from './general-knowledge';
-import { applicationFact, confirmsEmployment } from '../core/questions/application-facts';
+import { applicationFact, confirmsEmployment, isAcademicIdentifier } from '../core/questions/application-facts';
 import {
   DIRECT_PII_RE,
   HARD_SENSITIVE_RE,
@@ -134,6 +136,7 @@ export interface AiFirstCandidate {
   q: UniversalQuestion;
   item: FillPlanItem;
   request?: AiRequest;
+  verifiedIds?: string[];
   localOnly?: boolean;
   directPiiLocal?: boolean;
   reason: string;
@@ -440,23 +443,9 @@ export function supportedSemanticChoice(
   return { supported: false, inferred: false };
 }
 
-function buildRoleEvidence(app: ApplicationContext): AiEvidence | undefined {
-  const parts = [app.role, app.company].filter(Boolean);
-  if (!parts.length) return undefined;
-  return {
-    id: 'application:context',
-    text: sanitizeUntrustedPageText(
-      [app.role ? `Role: ${app.role}` : '', app.company ? `Company: ${app.company}` : '']
-        .filter(Boolean)
-        .join(' · ')
-    )
-  };
-}
-
 /**
- * Prepares AI-first requests across EVERY answerable detected field on the page —
- * including fields deterministic matching could already resolve — using the Unified
- * Knowledge Base and Hybrid RAG pipeline.
+ * Retrieves evidence for eligible unresolved questions after local resolution.
+ * Candidate choices are scoped to the application and only affect dependent questions.
  *
  * Strictly excludes:
  * - Hard-sensitive credentials, anti-bot widgets, protected demographics, legal consent/signatures
@@ -472,6 +461,7 @@ export function prepareAiFirstPagePlan(
   answers: Record<string, StoredAnswer>,
   options: {
     jobDescription?: string;
+    websiteFacts?: WebsiteFacts;
     resumeSource?: Source;
     resumeIntelligence?: ResumeIntelligenceRecord;
     applicationSessions?: ApplicationSessionRecord[];
@@ -549,7 +539,7 @@ export function prepareAiFirstPagePlan(
     }
 
     const fullText = [q.originalText, q.instructions, ...q.options].join(' ');
-    if (q.isConsent || HARD_SENSITIVE_RE.test(fullText)) {
+    if (q.isConsent || HARD_SENSITIVE_RE.test(fullText) || isAcademicIdentifier(fullText)) {
       candidates.push({
         q,
         item,
@@ -615,6 +605,11 @@ export function prepareAiFirstPagePlan(
       continue;
     }
 
+    if (item.value && (item.decision === 'autofill' || item.status === 'ready')) {
+      localOnlyCount++;
+      candidates.push({ q, item, localOnly: true, deterministicHint: item.value, reason: 'Resolved from verified local evidence' });
+      continue;
+    }
     // Postal / ZIP / PIN code: check locality evidence explicitly.
     // Knowing only a city (e.g. "Jabalpur") NEVER establishes a unique postal code!
     if (POSTAL_CODE_RE.test(prompt)) {
@@ -670,13 +665,44 @@ export function prepareAiFirstPagePlan(
     const isGeneral = generalQuestion(prompt);
     const scope = evidenceScope(prompt);
     const includeLinks = requestsLink(prompt);
-    const fact = applicationFact(prompt);
+    const fact = suppliedFact(questionText) || applicationFact(prompt);
 
+    const dependencies = requiredFacts(prompt);
+    const dependentFacts: AiEvidence[] = [];
+    let waitingOn = '';
+    for (const key of dependencies) {
+      const controls = questions.filter(other => other.frameId === q.frameId && suppliedFact(other.originalText) === key);
+      const control = controls[0];
+      const local = control && plan.find(p => p.key === control.controlKey && p.decision === 'autofill');
+      // Native and framework selects can replace the node that emitted the event.
+      // A live, exact option is page context only. Free text requires a committed edit.
+      const selected = control?.answerState === 'has-value' && control.options.find(option =>
+        option.trim() === control.currentValue?.trim());
+      const committed = options.websiteFacts?.[key];
+      const current = !control || (control.answerState === 'has-value' &&
+        (!control.currentValue || control.currentValue.trim() === committed));
+      const value = sanitizeUntrustedPageText(selected || (current && committed) || '').slice(0, 300);
+      if (control && (controls.length > 1 || (!value && !local?.value))) {
+        waitingOn = control.originalText;
+        break;
+      }
+      if (value && !isGeneral) dependentFacts.push({ id: 'application:' + key, text: value });
+    }
+    if (fact === 'positionApplied' || waitingOn) {
+      localOnlyCount++;
+      candidates.push({
+        q, item, localOnly: true, validationStatus: 'missing-evidence',
+        reason: waitingOn ? 'First answer “' + waitingOn + '” on the website.'
+          : 'Choose the position you intend to apply for on the website.'
+      });
+      continue;
+    }
+    const targetRole = dependentFacts.find(e => e.id === 'application:positionApplied')?.text || scopedApp.role;
     // Hybrid RAG retrieval over the Unified Candidate Knowledge Base (skipped for pure general questions).
     const ragResult = isGeneral
       ? undefined
       : retrieveHybrid(prompt, kb, {
-          jobContext: [scopedApp.role, jobDescription].filter(Boolean).join(' '),
+          jobContext: [targetRole, jobDescription].filter(Boolean).join(' '),
           appContext: scopedApp,
           profileId: kb.profileId,
           maxItems: 5,
@@ -701,15 +727,11 @@ export function prepareAiFirstPagePlan(
       );
     }
 
-    const evidence: AiEvidence[] = [];
+    const evidence: AiEvidence[] = [...dependentFacts];
     const previousAnswers: { question: string; value: string }[] = [];
 
     if (!isGeneral && ragResult) {
-      if (fact === 'positionApplied') {
-        const roleEv = buildRoleEvidence(scopedApp);
-        if (roleEv) evidence.push(roleEv);
-      }
-      for (const hit of ragResult.hits.slice(0, fact === 'positionApplied' ? 3 : 4)) {
+      for (const hit of ragResult.hits.slice(0, 4)) {
         if (!hit.excerpt || evidence.some((e) => e.id === hit.item.id)) continue;
         evidence.push({ id: hit.item.id, text: hit.excerpt });
       }
@@ -754,7 +776,8 @@ export function prepareAiFirstPagePlan(
     // Leave clearly unknowable personal facts unresolved locally when no matching
     // evidence kind exists — never waste tokens or risk fabricating preferences from projects.
     if (!isGeneral && !item.value) {
-      const hasPref = evidence.some((e) => e.id.startsWith('preferences.'));
+      const hasPref = evidence.some(e => e.id.startsWith('preferences.') ||
+        e.id === 'application:availability' || e.id === 'application:workPreference');
       const hasExp = evidence.some((e) => /^(?:resume-intel:)?experience\.\d+$/.test(e.id));
       const hasProjectOrEdu = evidence.some((e) =>
         /^(?:resume-intel:)?(?:projects|education|skills)\.\d+$|^report\./.test(e.id)
@@ -792,7 +815,7 @@ export function prepareAiFirstPagePlan(
     }
 
     const qId = `q${index + 1}`;
-    const roleContext = [scopedApp.role, scopedApp.company, jobDescription].filter(Boolean).join(' · ');
+    const roleContext = [targetRole, scopedApp.company, jobDescription].filter(Boolean).join(' · ');
     const request: AiRequest = {
       fieldScope: JSON.stringify([
         q.questionType,
@@ -850,6 +873,7 @@ export function prepareAiFirstPagePlan(
       q,
       item,
       request,
+      verifiedIds: evidence.filter(e => kb.items.some(i => i.id === e.id && i.approved && i.verificationStatus === 'verified')).map(e => e.id),
       deterministicHint: item.value || undefined,
       reason: 'Eligible for AI-first processing with Hybrid RAG evidence',
       ragDiagnostics: ragResult?.diagnostics
@@ -1491,7 +1515,11 @@ export function repairAndValidateAiFirstResult(
       qcNotes.push('Removed meta-commentary or inline reference leak.');
     }
     const prompt = [request.question.text, request.question.description].join(' ');
-    if (!requestsLink(prompt) && /https?:\/\/|www\./i.test(ans)) {
+    const allowsPaperLink =
+      !!request.question.general &&
+      questionKind(prompt) === 'reference' &&
+      /\b(?:paper|publication)s?\b/i.test(prompt);
+    if (!requestsLink(prompt) && !allowsPaperLink && /https?:\/\/|www\./i.test(ans)) {
       ans = withoutLinks(ans);
       qcNotes.push('Stripped unrequested URL from answer.');
     }

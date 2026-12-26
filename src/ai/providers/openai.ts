@@ -35,7 +35,8 @@ export const openaiProvider: AiProvider = {
         text: { format: { type: 'json_schema', name: request.schemaName, strict: true, schema: request.schema } },
         max_output_tokens: request.maxOutputTokens,
         store: false
-      }
+      },
+      request.beforePost
     )) as {
       status?: string;
       output?: { content?: { type?: string; text?: string }[] }[];
@@ -52,6 +53,7 @@ export const openaiProvider: AiProvider = {
     if (!output) throw new ProviderError('response', 'OpenAI returned no structured answer.');
     return {
       value: jsonValue(output),
+      ...(typeof raw.usage?.input_tokens !== 'number' || typeof raw.usage?.output_tokens !== 'number' ? { usageUnavailable: true } : {}),
       usage: {
         inputTokens: nonnegative(raw.usage?.input_tokens),
         outputTokens: nonnegative(raw.usage?.output_tokens),

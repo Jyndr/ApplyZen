@@ -1,28 +1,21 @@
 import { z } from 'zod';
 import type { KnowledgeEntry } from '../core/answers/retrieval';
-import type { Entry, Knowledge } from '../features/profile/candidate-knowledge';
+import { entryFields, type Entry, type Knowledge } from '../features/profile/candidate-knowledge';
 import type { Source } from '../features/profile/candidate-model';
 import { canonicalSkill } from '../features/profile/skill-catalog';
+import { containsPromptInjection, redactSensitiveData } from './security';
 import { aiMessage, aiStatus } from './client';
 import type { ProviderId } from './types';
 
 export const RESUME_INTELLIGENCE_KEY = 'applypilotResumeIntelligence';
 export const MAX_RESUME_TEXT_CHARS = 10000;
-const MAX_SAVED_RESUMES = 20;
 
-const redactedPlaceholder = /\[(?:email|phone) omitted\]/i;
-const instructionLikeLine =
-  /\b(?:ignore (?:all |previous |prior )?instructions|system prompt|developer message|you are (?:chatgpt|an ai|the assistant)|assistant\s*:|reveal (?:the |your )?prompt|output only|disregard (?:all |previous |prior )?instructions)\b/i;
+const redactedPlaceholder = /\[(?:email|phone|card|id|key|token|secret|api-key) omitted\]/i;
 
 export function minimizeResumeText(raw: string): string {
-  return raw
-    .replace(/\r\n?/g, '\n')
-    .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[email omitted]')
-    .replace(/\b\d{4}-\d{2}-\d{2}\b|\+?\d[\d\s().-]{8,}\d/g, (m) =>
-      /^\d{4}-\d{2}-\d{2}$/.test(m) ? m : '[phone omitted]'
-    )
+  return redactSensitiveData(raw.replace(/\r\n?/g, '\n'))
     .split('\n')
-    .filter((line) => !instructionLikeLine.test(line))
+    .filter(line => !containsPromptInjection(line))
     .join('\n')
     .trim();
 }
@@ -40,14 +33,14 @@ export function truncateResumeText(
 
 const factSchema = z
   .object({
-    path: z.string().max(100),
-    value: z.string().min(1).max(1000),
-    sourceExcerpt: z.string().min(1).max(500),
+    path: z.string().min(1).max(100),
+    value: z.string().min(1).max(2000),
+    sourceExcerpt: z.string().min(1).max(1600),
     uncertain: z.boolean()
   })
   .strict();
 export const resumeResultSchema = z
-  .object({ facts: z.array(factSchema).max(60), warnings: z.array(z.string().max(300)).max(20) })
+  .object({ facts: z.array(factSchema).max(160), warnings: z.array(z.string().max(600)).max(40) })
   .strict();
 export type ResumeResult = z.infer<typeof resumeResultSchema>;
 export type ResumeIntelligenceRecord = {
@@ -61,13 +54,14 @@ export type ResumeIntelligenceRecord = {
   model?: string;
   revision?: string;
 };
-const scalar = new Set(['name', 'email', 'phone']);
+const scalar = new Set(['name', 'firstName', 'lastName', 'email', 'phone']);
 const location = new Set(['country', 'state', 'city', 'postalCode', 'street']);
 const rowFields: Record<string, Set<string>> = {
-  education: new Set(['institution', 'degree', 'specialization', 'startYear', 'graduationYear', 'grade']),
-  experience: new Set(['company', 'role', 'employmentType', 'startDate', 'endDate', 'responsibilities']),
-  projects: new Set(['name', 'description', 'technologies', 'repository', 'liveDemo']),
-  achievements: new Set(['type', 'title', 'description', 'supportingLink'])
+  links: new Set(['type', 'url']),
+  education: new Set(entryFields.education),
+  experience: new Set(entryFields.experience),
+  projects: new Set(entryFields.projects),
+  achievements: new Set(entryFields.achievements)
 };
 export function needsAiResumeInterpretation(source: Source, knowledge: Knowledge) {
   return (
@@ -83,24 +77,39 @@ export function validateResumeResult(
 ): ResumeResult {
   const result = resumeResultSchema.parse(raw);
   const text = source.normalizedText || source.text;
+  const normWs = (s: string) => s.replace(/\s+/g, ' ').trim();
+  const normText = normWs(text);
   if (
     result.facts.some((f) => redactedPlaceholder.test(f.value) || redactedPlaceholder.test(f.sourceExcerpt))
   )
     throw Error('AI extraction cannot cite redacted placeholders.');
-  if (result.facts.some((f) => !text.includes(f.sourceExcerpt)))
+  if (result.facts.some((f) => !text.includes(f.sourceExcerpt) && !normText.includes(normWs(f.sourceExcerpt))))
     throw Error('AI extraction cited text absent from the imported resume.');
+  const uniquePaths = new Map<string, string>();
+  for (const { path, value } of result.facts) {
+    if (!value.trim() || (uniquePaths.has(path) && uniquePaths.get(path) !== value))
+      throw Error('Conflicting or empty resume facts require review.');
+    uniquePaths.set(path, value);
+  }
+  const words = (value: string) => value.toLocaleLowerCase().match(/[\p{L}\p{M}’'-]+/gu) || [];
+  for (const fact of result.facts.filter(f => f.path === 'firstName' || f.path === 'lastName')) {
+    const sourceWords = ' ' + words(fact.sourceExcerpt).join(' ') + ' ';
+    if (!sourceWords.includes(' ' + words(fact.value).join(' ') + ' '))
+      throw Error('Name component splits a word in the resume. Preserve the full name for review.');
+  }
   const numbers = (value: string): string[] => value.match(/\b\d+(?:[.,]\d+)*%?\b/g) || [];
   if (result.facts.some((f) => numbers(f.value).some((n) => !numbers(f.sourceExcerpt).includes(n))))
     throw Error('AI extraction includes a number or date absent from its cited excerpt.');
   if (
     result.facts.some(
       (f) =>
-        (f.path === 'name' ||
+        (scalar.has(f.path) ||
+          /\.(?:url|repository|liveDemo|supportingLink|personalContributions|institution|company|role|name|title|startYear|graduationYear|grade)$/.test(f.path) ||
           f.path === 'email' ||
           f.path === 'phone' ||
           f.path.startsWith('skills.') ||
           f.path.startsWith('location.')) &&
-        !f.sourceExcerpt.toLowerCase().includes(f.value.toLowerCase())
+        !normWs(f.sourceExcerpt).toLowerCase().includes(normWs(f.value).toLowerCase())
     )
   )
     throw Error('AI extraction value is absent from its cited excerpt.');
@@ -109,11 +118,11 @@ export function validateResumeResult(
       if (scalar.has(f.path)) return false;
       const parts = f.path.split('.');
       if (parts[0] === 'location') return parts.length !== 2 || !location.has(parts[1]);
-      if (parts[0] === 'skills') return parts.length !== 2 || !/^(?:[0-9]|1[0-9])$/.test(parts[1]);
+      if (parts[0] === 'skills') return parts.length !== 2 || !/^(?:[0-9]|[1-4][0-9])$/.test(parts[1]);
       if (
-        !rowFields[parts[0]] ||
+        !Object.hasOwn(rowFields, parts[0]) ||
         parts.length !== 3 ||
-        !/^(?:[0-9]|1[0-9])$/.test(parts[1]) ||
+        !/^(?:[0-9]|[1-4][0-9])$/.test(parts[1]) ||
         !rowFields[parts[0]].has(parts[2])
       )
         return true;
@@ -121,7 +130,7 @@ export function validateResumeResult(
     })
   )
     throw Error('AI extraction returned an unsupported candidate field.');
-  if (result.facts.some((f) => /^(?:projects|experience)\.\d+\.personalContributions$/.test(f.path)))
+  if (result.facts.some((f) => f.path.endsWith('.personalContributions') && !/\b(?:I|my (?:role|contribution))\b/i.test(f.sourceExcerpt)))
     throw Error('AI extraction cannot infer personal authorship.');
   return result;
 }
@@ -298,17 +307,14 @@ export async function getResumeIntelligence(
 }
 export function saveResumeIntelligence(record: ResumeIntelligenceRecord): Promise<void> {
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return Promise.resolve();
-  const work = intelQueue.then(async () => {
+  const update = async () => {
     const store = await readIntelStore();
     store[record.hash] = record;
-    const keys = Object.keys(store);
-    if (keys.length > MAX_SAVED_RESUMES) {
-      keys
-        .sort((a, b) => (store[a]?.createdAt || '').localeCompare(store[b]?.createdAt || ''))
-        .slice(0, keys.length - MAX_SAVED_RESUMES)
-        .forEach((old) => delete store[old]);
-    }
     await chrome.storage.local.set({ [RESUME_INTELLIGENCE_KEY]: store });
+  };
+  const work = intelQueue.then(async () => {
+    if (globalThis.navigator?.locks) await navigator.locks.request(RESUME_INTELLIGENCE_KEY, update);
+    else await update();
   });
   intelQueue = work.catch(() => {});
   return work;
@@ -316,21 +322,27 @@ export function saveResumeIntelligence(record: ResumeIntelligenceRecord): Promis
 export function deleteResumeIntelligenceIfUnused(hash: string, remainingDocuments: Source[]): Promise<void> {
   if (!hash || remainingDocuments.some((d) => d.hash === hash)) return Promise.resolve();
   if (typeof chrome === 'undefined' || !chrome.storage?.local) return Promise.resolve();
-  const work = intelQueue.then(async () => {
+  const update = async () => {
     const store = await readIntelStore();
     if (!(hash in store)) return;
     delete store[hash];
     await chrome.storage.local.set({ [RESUME_INTELLIGENCE_KEY]: store });
+  };
+  const work = intelQueue.then(async () => {
+    if (globalThis.navigator?.locks) await navigator.locks.request(RESUME_INTELLIGENCE_KEY, update);
+    else await update();
   });
   intelQueue = work.catch(() => {});
   return work;
 }
 export function mergeResumeSuggestions(saved: Knowledge, result: ResumeResult, source: Source): Knowledge {
   const next = structuredClone(saved);
+  const rowIndexes = new Map<string, number>();
   for (const fact of result.facts) {
-    const evidence = { origin: 'ai-generated' as const, sourceId: source.id, excerpt: fact.sourceExcerpt };
+    const evidence = { origin: 'ai-generated' as const, method: 'ai' as const, sourceId: source.id, sourceHash: source.hash, excerpt: fact.sourceExcerpt, uncertain: fact.uncertain,
+      explicit: !fact.uncertain && fact.sourceExcerpt.includes(fact.value) };
     if (scalar.has(fact.path)) {
-      const key = fact.path as 'name' | 'email' | 'phone';
+      const key = fact.path as 'name' | 'firstName' | 'lastName' | 'email' | 'phone';
       if (!next[key]) {
         next[key] = fact.value;
         next.provenance[key] = evidence;
@@ -342,7 +354,8 @@ export function mergeResumeSuggestions(saved: Knowledge, result: ResumeResult, s
       const key = parts[1] as keyof Knowledge['location'];
       if (!next.location[key]) {
         next.location[key] = fact.value;
-        next.provenance.location = evidence;
+        next.provenance['location.' + key] = evidence;
+        next.provenance.location ??= evidence;
       }
       continue;
     }
@@ -353,14 +366,19 @@ export function mergeResumeSuggestions(saved: Knowledge, result: ResumeResult, s
       }
       continue;
     }
-    const section = parts[0] as 'education' | 'experience' | 'projects' | 'achievements';
-    const index = Number(parts[1]);
+    const section = parts[0] as 'education' | 'experience' | 'projects' | 'achievements' | 'links';
+    const rowKey = parts.slice(0, 2).join('.');
     const rows = next[section] as Entry[];
-    if (index > rows.length) continue;
-    if (index === rows.length) rows.push({});
+    let index = rowIndexes.get(rowKey);
+    if (index === undefined) {
+      index = rows.length;
+      rows.push({});
+      rowIndexes.set(rowKey, index);
+    }
     if (!rows[index][parts[2]]) {
       rows[index][parts[2]] = fact.value;
-      next.provenance[`${section}.${index}`] = evidence;
+      next.provenance[`${section}.${index}`] ??= evidence;
+      next.provenance[`${section}.${index}.${parts[2]}`] = evidence;
     }
   }
   return next;
@@ -374,20 +392,21 @@ export function clearResumeAiCache() {
   resumeCache.clear();
 }
 export async function requestResumeInterpretation(
-  source: Source
-): Promise<ResumeResponse & { cacheHit: boolean }> {
-  const text = source.normalizedText || source.text;
-  if (text.length > 10000)
-    throw Error('Resume text is too long for bounded AI interpretation. Review it manually.');
+  source: Source,
+  expectedRevision?: string
+): Promise<ResumeResponse & { cacheHit: boolean; truncated: boolean }> {
+  const { text, truncated } = truncateResumeText(minimizeResumeText(source.normalizedText || source.text));
+  if (!text) throw Error('No readable resume text. Import a searchable copy after OCR.');
   const status = await aiStatus();
   if (!status.configured || !status.unlocked)
     throw Error('Configure and unlock an AI provider in Settings first.');
+  if (expectedRevision && status.revision !== expectedRevision) throw Error('Provider changed. Review your selection and retry.');
   const cacheKey = status.revision + ':' + source.hash + ':' + text;
   const cached = resumeCache.get(cacheKey);
-  if (cached) return { ...cached, cacheHit: true };
+  if (cached) return { ...cached, truncated, cacheHit: true };
   {
     const raw = await aiMessage<{ result: unknown; usage: unknown; revision?: string }>('resume', {
-      body: { sourceId: source.id, text }
+      body: { sourceId: source.id, text, revision: status.revision }
     });
     const latest = await aiStatus();
     if (
@@ -397,7 +416,7 @@ export async function requestResumeInterpretation(
     )
       throw Error('AI provider changed during resume interpretation. Ask again.');
     const response = {
-      result: validateResumeResult(raw.result, source),
+      result: validateResumeResult(raw.result, { text }),
       usage: z
         .object({
           inputTokens: z.number().int().nonnegative(),
@@ -408,6 +427,6 @@ export async function requestResumeInterpretation(
     };
     resumeCache.set(cacheKey, response);
     if (resumeCache.size > 20) resumeCache.delete(resumeCache.keys().next().value!);
-    return { ...response, cacheHit: false };
+    return { ...response, truncated, cacheHit: false };
   }
 }

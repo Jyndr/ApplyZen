@@ -7,7 +7,7 @@ function decodeBase64(b64: string): Uint8Array<ArrayBuffer> {
   return bytes;
 }
 
-const uploadContainer =
+export const uploadContainer =
   '[role="listitem"], [data-question-id], .question-card, .form-field, .form-group, [data-dropzone], .dropzone, [class*="file-upload"], [class*="upload-wrapper"], [class*="uploader"], [class*="upload-box"], fieldset';
 const receiptSelector =
   '[data-uploaded-file], .uploaded-file, [class*="upload-success"], [data-file-name], .file-name, [class*="attachment-name"], [class*="file-chip"]';
@@ -24,17 +24,27 @@ function visibleSignal(host: Element | null, selector: string) {
 
 export function uploadReceipt(host: Element | null, expectedFileName?: string) {
   const explicit = visibleSignal(host, receiptSelector);
-  if (explicit) return explicit;
-  if (host && expectedFileName) {
-    const needle = expectedFileName.trim().toLowerCase();
-    for (const el of host.querySelectorAll('span, div, p, li, strong, small, a')) {
-      if (el.closest('[hidden],[aria-hidden="true"],[role="alert"],button,label,input')) continue;
-      if (el.children.length > 1 || !el.getClientRects().length) continue;
-      const txt = (el.textContent || '').trim().toLowerCase();
-      if (txt && txt.includes(needle) && getComputedStyle(el).visibility !== 'hidden') return el;
-    }
-  }
-  return undefined;
+  if (!explicit) return undefined;
+  const name = (explicit.getAttribute('data-file-name') || explicit.getAttribute('data-uploaded-file') || explicit.textContent || '').trim();
+  if (!name) return undefined;
+  return !expectedFileName || name.toLowerCase().includes(expectedFileName.toLowerCase()) ? explicit : undefined;
+}
+export function uploadHost(target: Element) {
+  const host = target.closest(uploadContainer) || target.parentElement;
+  if (host && host.querySelectorAll('input[type=file]').length <= 1) return host;
+  const parent = target.parentElement;
+  return parent && parent !== target.ownerDocument.body && parent.querySelectorAll('input[type=file]').length === 1
+    ? parent
+    : null;
+}
+export function observedUpload(target: Element) {
+  const host = uploadHost(target);
+  const file = target instanceof HTMLInputElement ? target.files?.[0] : undefined;
+  const { pending, rejected } = uploadStatus(host);
+  if (rejected) return 'rejected' as const;
+  if (pending) return 'uploading' as const;
+  if (uploadReceipt(host, file?.name)) return 'upload-completed' as const;
+  if (file) return 'attached-to-page' as const;
 }
 function uploadStatus(host: Element | null) {
   const pending = !!visibleSignal(
@@ -96,8 +106,8 @@ export async function attachDropzone(
   const ok = !!receipt && !pending && !rejected;
   return {
     ok,
-    uploadStage: ok ? 'upload-completed' : pending ? 'uploading' : 'manual-required',
-    reason: ok
+    uploadStage: rejected ? 'rejected' : ok ? 'upload-completed' : pending ? 'uploading' : 'manual-required',
+    reason: rejected ? 'The website rejected the file. Check its upload requirements.' : ok
       ? 'Upload completed — website displayed the attached filename.'
       : pending
         ? 'Upload is still in progress. Wait and rescan.'
@@ -113,7 +123,7 @@ export async function attachNativeFile(
   if (input.disabled || input.matches('[aria-disabled="true"]'))
     return { ok: false, uploadStage: 'manual-required', reason: 'The website disabled this file picker.' };
   if (input.files?.length) return { ok: false, uploadStage: 'attached-to-page', reason: 'An attachment is already present.' };
-  const container = input.closest(uploadContainer);
+  const container = uploadHost(input);
   if (uploadReceipt(container)) return { ok: false, uploadStage: 'upload-completed', reason: 'An attachment is already present.' };
   const bytes = decodeBase64(item.file.base64);
   const file = new File([bytes], item.file.name, { type: item.file.mimeType || 'application/octet-stream' });
@@ -132,7 +142,7 @@ export async function attachNativeFile(
   }
   input.dispatchEvent(new Event('input', { bubbles: true }));
   input.dispatchEvent(new Event('change', { bubbles: true }));
-  const host = container || input.form || input.parentElement;
+  const host = container;
   await new Promise((resolve) => setTimeout(resolve, uploadSettleMs));
   const { pending, rejected } = uploadStatus(host);
   const hasFile =
@@ -145,23 +155,23 @@ export async function attachNativeFile(
     input.getAttribute('aria-invalid') !== 'true' &&
     !pending &&
     !rejected;
-  const receipt = accepted ? uploadReceipt(host, file.name) : undefined;
-  const uploadStage: UploadStage = receipt
+  const receipt = !pending && !rejected ? uploadReceipt(host, file.name) : undefined;
+  const uploadStage: UploadStage = rejected ? 'rejected' : receipt
     ? 'upload-completed'
     : accepted
-      ? 'accepted-by-website'
+      ? 'attached-to-page'
       : pending
         ? 'uploading'
         : hasFile
           ? 'attached-to-page'
           : 'manual-required';
   return {
-    ok: !!accepted,
+    ok: !!receipt || accepted,
     uploadStage,
-    reason: receipt
+    reason: rejected ? 'The website rejected the file. Check its upload requirements.' : receipt
       ? 'Upload completed — website displayed confirmation for this file.'
       : accepted
-        ? 'File attached and accepted by the input control. Review upload status before submitting.'
+        ? 'File selected on the page. The website has not confirmed the upload.'
         : pending
           ? 'Upload is still in progress. Wait and rescan.'
           : 'The page did not confirm this attachment. Upload manually.'

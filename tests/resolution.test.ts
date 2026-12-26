@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
+  answersEquivalent,
   buildFillPlan,
   matchOption,
   matchOptionWithOther,
@@ -9,6 +10,7 @@ import {
 import { blankKnowledge } from '../src/features/profile/candidate-knowledge';
 import { classifyField, type RawFieldDescriptor } from '../src/core/questions/field-classifier';
 import { layoutText } from '../src/extraction/resume/pdf-layout';
+import { recognize } from '../src/extraction/resume/resume-parser';
 import {
   createMemory,
   findAnswers,
@@ -132,7 +134,7 @@ describe('match', () => {
       expect(byKey('code')?.status).toBe('manual');
     });
 
-    it('splits first and last names only when full name has multiple words', () => {
+    it('keeps ambiguous name splits as previews and never writes them', () => {
       const k = blankKnowledge();
       k.name = 'Ada Lovelace Byron';
       const fields = [
@@ -142,11 +144,160 @@ describe('match', () => {
       const plan = buildFillPlan(fields, k);
       expect(plan[0].value).toBe('Ada');
       expect(plan[1].value).toBe('Lovelace Byron');
+      expect(plan.every(p => !p.autoFillEligible)).toBe(true);
+      k.name = 'Li Wei';
+      expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
+      k.provenance.name = { origin: 'resume-extracted', sourceId: 'doc' };
+      expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
+      k.provenance.name = { origin: 'ai-generated', sourceId: 'doc' };
+      expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
+
+      // Confirmed 2-word full name imported from a resume cleanly derives first/last name.
+      k.name = 'Jayendra Patel';
+      k.provenance.name = { origin: 'user-reviewed', sourceId: 'doc' };
+      const derived = buildFillPlan(fields, k);
+      expect(derived[0].value).toBe('Jayendra');
+      expect(derived[0].autoFillEligible).toBe(true);
+      expect(derived[1].value).toBe('Patel');
+      expect(derived[1].autoFillEligible).toBe(true);
+
+      // Even when reviewed, broken 1-letter initial splits and 3+ word names stay abstained.
+      k.name = 'J Ayendra';
+      expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
+      k.name = 'Ada Lovelace Byron';
+      expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
 
       k.name = 'Mononym';
+      delete k.provenance.name;
       const single = buildFillPlan(fields, k);
       expect(single[0].status).toBe('missing');
       expect(single[1].status).toBe('missing');
+    });
+
+    it('derives calling code, matches country aliases, parses header locations, and handles WhatsApp labels safely', () => {
+      expect(splitInternationalPhone('(+91) 9876543210')).toEqual({
+        callingCode: '+91',
+        national: '9876543210'
+      });
+
+      const k = blankKnowledge();
+      k.name = 'Jayendra Patel';
+      k.email = 'jayendra@example.test';
+      k.phone = '9876543210';
+      k.location = { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' };
+      k.provenance = {
+        name: { origin: 'user-reviewed', sourceId: 'doc-1' },
+        email: { origin: 'user-reviewed', sourceId: 'doc-1' },
+        phone: { origin: 'user-reviewed', sourceId: 'doc-1' },
+        location: { origin: 'user-reviewed', sourceId: 'doc-1' },
+        'location.country': { origin: 'user-reviewed', sourceId: 'doc-1' }
+      };
+
+      const fields = [
+        classifyField({ ...base, key: 'fn', label: 'First name' }),
+        classifyField({ ...base, key: 'ln', label: 'Last name' }),
+        classifyField({ ...base, key: 'full', label: 'Applicant Name' }),
+        classifyField({ ...base, key: 'em', type: 'email', label: 'Email address' }),
+        classifyField({
+          ...base,
+          key: 'co',
+          tag: 'select',
+          type: 'select',
+          label: 'Country / Region',
+          options: ['United States of America', 'IND']
+        }),
+        classifyField({
+          ...base,
+          key: 'cc',
+          tag: 'select',
+          type: 'select',
+          label: 'Country Code',
+          options: ['US (+1)', 'IN (+91)']
+        }),
+        classifyField({ ...base, key: 'ph', type: 'tel', label: 'Mobile / WhatsApp number' }),
+        classifyField({ ...base, key: 'wa', type: 'tel', label: 'WhatsApp number' })
+      ];
+      const plan = buildFillPlan(fields, k);
+      expect(plan[0]).toMatchObject({ value: 'Jayendra', autoFillEligible: true });
+      expect(plan[1]).toMatchObject({ value: 'Patel', autoFillEligible: true });
+      expect(plan[2]).toMatchObject({ value: 'Jayendra Patel', autoFillEligible: true });
+      expect(plan[3]).toMatchObject({ value: 'jayendra@example.test', autoFillEligible: true });
+      expect(plan[4]).toMatchObject({ matchedOption: 'IND', autoFillEligible: true });
+      expect(plan[5]).toMatchObject({ matchedOption: 'IN (+91)', autoFillEligible: true });
+      expect(plan[6]).toMatchObject({ value: '9876543210', autoFillEligible: true });
+      expect(plan[7]).toMatchObject({
+        value: '9876543210',
+        decision: 'suggest',
+        autoFillEligible: false
+      });
+
+      const us = blankKnowledge();
+      us.location.country = 'United States';
+      const usCountry = classifyField({
+        ...base,
+        key: 'us',
+        tag: 'select',
+        type: 'select',
+        label: 'Country',
+        options: ['Canada', 'USA']
+      });
+      expect(buildFillPlan([usCountry], us)[0]).toMatchObject({
+        matchedOption: 'USA',
+        autoFillEligible: true
+      });
+
+      const parsedHeader = recognize(
+        'Jayendra Patel\nJabalpur, Madhya Pradesh, India | +91 9876543210 | jayendra@example.test\nEDUCATION\nB.Tech CSE'
+      );
+      expect(parsedHeader.knowledge.location).toMatchObject({
+        city: 'Jabalpur',
+        state: 'Madhya Pradesh',
+        country: 'India'
+      });
+      expect(parsedHeader.knowledge.provenance['location.country']?.origin).toBe('resume-extracted');
+
+      const withIntlAndCode = [
+        classifyField({
+          ...base,
+          key: 'cc2',
+          tag: 'select',
+          type: 'select',
+          label: 'Country code',
+          options: ['+1', '+91']
+        }),
+        classifyField({ ...base, key: 'ph2', type: 'tel', label: 'Mobile including country code' })
+      ];
+      k.phone = '+91 9876543210';
+      const intlPlan = buildFillPlan(withIntlAndCode, k);
+      expect(intlPlan[0]).toMatchObject({ matchedOption: '+91', autoFillEligible: true });
+      expect(intlPlan[1]).toMatchObject({ value: '+91 9876543210', autoFillEligible: true });
+    });
+
+    it('treats case, whitespace, URL, calling-code, and phone formatting variants as equivalent', () => {
+      expect(answersEquivalent('Jayendra', 'JAYENDRA', { canonical: 'firstName' })).toBe(true);
+      expect(answersEquivalent('Patel', 'PATEL', { canonical: 'lastName' })).toBe(true);
+      expect(answersEquivalent('Jayendra Patel', '  jayendra   patel ', { canonical: 'fullName' })).toBe(true);
+      expect(
+        answersEquivalent('+91 9876543210', '98765-43210', { canonical: 'phone', country: 'India' })
+      ).toBe(true);
+      expect(
+        answersEquivalent('+91 9876543210', '+919876543210', { canonical: 'phone', country: 'India' })
+      ).toBe(true);
+      expect(
+        answersEquivalent('9876543210', '(987) 654-3210', { canonical: 'phone', country: 'India' })
+      ).toBe(true);
+      expect(
+        answersEquivalent('+91 9876543210', '+1 9876543210', { canonical: 'phone', country: 'India' })
+      ).toBe(false);
+      expect(
+        answersEquivalent('+91 9876543210', '9999988888', { canonical: 'phone', country: 'India' })
+      ).toBe(false);
+      expect(answersEquivalent('+91', 'IN (+91)', { canonical: 'phoneCountryCode' })).toBe(true);
+      expect(
+        answersEquivalent('https://github.com/Jayendra', 'https://github.com/jayendra/', {
+          canonical: 'github'
+        })
+      ).toBe(true);
     });
 
     it('never guesses a certificate URL as a portfolio link', () => {
@@ -176,6 +327,29 @@ describe('match', () => {
     expect(p[0].matchedOption).toBe('Jabalpur');
     expect(p[1].status).toBe('manual');
     expect(p[1].value).toBe('Madhya Pradesh');
+  });
+  it('uses the one verified ongoing education row, and abstains on conflicting years or status', () => {
+    const k = blankKnowledge();
+    const years = classifyField({ ...base, label: 'Graduation year' });
+    for (const label of ['Student ID', 'College roll number', 'University identification number', 'Nearest major airport']) {
+      const question = classifyField({ ...base, label });
+      expect(['institution', 'specialization']).not.toContain(question.canonical);
+    }
+    k.education = [
+      { institution: 'First', status: 'completed', graduationYear: '2023' },
+      { institution: 'Second', status: 'in progress', startYear: '2024', graduationYear: '2028' }
+    ];
+    const resolve = () => buildFillPlan([years], k)[0];
+    expect(resolve()).toMatchObject({ value: '2028', autoFillEligible: true });
+    expect(resolve().evidence).toContain('profile:education.1.graduationYear');
+    k.provenance['education.1.status'] = { origin: 'ai-generated' };
+    expect(resolve().autoFillEligible).toBe(false);
+    k.provenance['education.1.status'].origin = 'user-reviewed';
+    k.education[1].graduationYear = '2020';
+    expect(resolve().autoFillEligible).toBe(false);
+    k.education[1].graduationYear = '2028';
+    k.education[0].status = 'in progress';
+    expect(resolve().autoFillEligible).toBe(false);
   });
   it('never silently picks an education record or unreviewed skill', () => {
     const k = blankKnowledge();
@@ -287,6 +461,10 @@ describe('Select2 and international contact fields', () => {
       expect(plan[0].autoFillEligible).toBe(false);
       expect(plan[1].status).toBe('manual');
       expect(plan[1].autoFillEligible).toBe(false);
+
+      const badParts = { ...broken, name: 'Jayendra Patel', firstName: 'J', lastName: 'AYENDRA PATEL' };
+      expect(resolveNameParts(badParts).uncertain).toBe(true);
+      expect(buildFillPlan(fields, badParts).every(p => !p.autoFillEligible)).toBe(true);
 
       broken.firstName = 'Jayendra';
       broken.lastName = 'Patel';
@@ -855,8 +1033,12 @@ describe('learning', () => {
       questionType: type,
       options: [],
       currentValue: value,
-      canonical: 'openQuestion'
-    }) as UniversalQuestion;
+      canonical: 'openQuestion',
+      id: question, order: 1, required: 'unknown', instructions: '', sectionContext: '',
+      validation: {}, limits: {}, hasControl: true, frameId: 0, frameUrl: app.identity,
+      documentId: 'fixture', strategies: [], evidence: [], certainty: 'clear',
+      answerState: value ? 'has-value' : 'empty', autofillStatus: 'supported'
+    }) satisfies UniversalQuestion;
   it('keeps observations transient across steps, retaining the last meaningful answer', () => {
     const session = new LearningSession();
     session.observe([q('Resume URL')], app);

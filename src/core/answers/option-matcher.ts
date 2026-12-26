@@ -1,5 +1,49 @@
 import { cosineSimilarity, embedText } from '../rag/local-embeddings';
 
+const COUNTRY_EQUIVALENTS: string[][] = [
+  ['us', 'usa', 'u s', 'u s a', 'united states', 'united states of america'],
+  ['uk', 'u k', 'gb', 'great britain', 'united kingdom'],
+  ['uae', 'u a e', 'united arab emirates'],
+  ['in', 'ind', 'india', 'republic of india'],
+  ['ca', 'can', 'canada'],
+  ['au', 'aus', 'australia'],
+  ['de', 'deu', 'germany', 'deutschland'],
+  ['fr', 'fra', 'france'],
+  ['sg', 'sgp', 'singapore'],
+  ['nl', 'nld', 'netherlands', 'the netherlands'],
+  ['kr', 'kor', 'south korea', 'republic of korea', 'korea republic of'],
+  ['nz', 'nzl', 'new zealand'],
+  ['jp', 'jpn', 'japan'],
+  ['cn', 'chn', 'china'],
+  ['ie', 'irl', 'ireland'],
+  ['ch', 'che', 'switzerland'],
+  ['se', 'swe', 'sweden'],
+  ['no', 'nor', 'norway'],
+  ['dk', 'dnk', 'denmark'],
+  ['es', 'esp', 'spain'],
+  ['it', 'ita', 'italy'],
+  ['br', 'bra', 'brazil'],
+  ['mx', 'mex', 'mexico'],
+  ['tr', 'tur', 'turkey', 'turkiye']
+];
+
+export function matchCountryOption(
+  options: string[] | undefined,
+  country: string
+): string | undefined {
+  if (!options?.length || !country.trim()) return undefined;
+  const direct = matchOption(options, [country]);
+  if (direct) return direct;
+  const norm = normalizeOption(country);
+  const group = COUNTRY_EQUIVALENTS.find((g) => g.includes(norm));
+  if (!group) return undefined;
+  const matches = options.filter((o) => {
+    const oNorm = normalizeOption(o);
+    return group.includes(oNorm);
+  });
+  return matches.length === 1 ? matches[0] : undefined;
+}
+
 export function matchCallingCodeOption(
   options: string[] | undefined,
   callingCode: string,
@@ -14,6 +58,20 @@ export function matchCallingCodeOption(
     const cNorm = normalizeOption(country);
     const narrowed = matches.filter((o) => normalizeOption(o).includes(cNorm));
     if (narrowed.length === 1) return narrowed[0];
+    const group = COUNTRY_EQUIVALENTS.find((g) => g.includes(cNorm));
+    if (group) {
+      const aliasNarrowed = matches.filter((o) =>
+        group.some((alias) => alias.length >= 2 && new RegExp(`(?:^|[^a-z])${alias}(?:$|[^a-z])`).test(normalizeOption(o)))
+      );
+      if (aliasNarrowed.length === 1) return aliasNarrowed[0];
+    }
+  }
+  const bareRe = new RegExp(`^\\s*(?:00)?${digits}\\s*$`);
+  const bareMatches = options.filter((o) => bareRe.test(o));
+  if (bareMatches.length === 1) return bareMatches[0];
+  if (country.trim()) {
+    const hasAnyDigitOption = options.some((o) => /\+\d/.test(o));
+    if (!hasAnyDigitOption) return matchCountryOption(options, country);
   }
   return undefined;
 }

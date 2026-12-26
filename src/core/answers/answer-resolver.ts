@@ -2,10 +2,15 @@ import { applicationFact, confirmsEmployment } from '../questions/application-fa
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { DetectedField } from '../questions/field-classifier';
 import { acceptsTokenList, requiresLoadedOptions, type WidgetAdapter } from '../questions/widget-model';
-import { resolveNameParts, splitInternationalPhone } from './candidate-identity';
-import { matchCallingCodeOption, matchChoice, matchOption } from './option-matcher';
-export { resolveNameParts, splitInternationalPhone } from './candidate-identity';
-export { matchOption, matchOptionWithOther } from './option-matcher';
+import { callingCodeForCountry, resolveNameParts, splitInternationalPhone } from './candidate-identity';
+import { matchCallingCodeOption, matchChoice, matchCountryOption, matchOption } from './option-matcher';
+export {
+  answersEquivalent,
+  callingCodeForCountry,
+  resolveNameParts,
+  splitInternationalPhone
+} from './candidate-identity';
+export { matchCountryOption, matchOption, matchOptionWithOther } from './option-matcher';
 
 export type FillStatus = 'ready' | 'existing' | 'missing' | 'manual' | 'filled' | 'failed';
 
@@ -41,6 +46,7 @@ export interface FillPayloadItem {
   /** True ONLY for direct user edits in the side panel; automatic autofill never sets this. */
   allowOverwrite?: boolean;
   widgetAdapter?: WidgetAdapter;
+  openUploadControl?: boolean;
   file?: { name: string; mimeType: string; base64: string };
 }
 
@@ -53,6 +59,7 @@ export interface PostFillVerification {
 }
 
 export type UploadStage =
+  | 'rejected'
   | 'selected-local'
   | 'attached-to-page'
   | 'accepted-by-website'
@@ -105,10 +112,33 @@ function prefText(knowledge: Knowledge, key: string): string {
   return typeof val === 'string' ? val.trim() : Array.isArray(val) ? val[0]?.trim() || '' : '';
 }
 
+// A current enrollment is usable only if every competing enrollment has
+// an explicit, reviewed status. Never use array order or a guessed completion date.
+function educationIndex(knowledge: Knowledge, field: DetectedField) {
+  const rows = knowledge.education;
+  if (rows.length <= 1) return 0;
+  if (/\b(?:previous|prior|highest|completed|earned|past|postgraduate|undergraduate|secondary)\b/i.test(field.label))
+    return -1;
+  let active = -1;
+  for (const [i, row] of rows.entries()) {
+    const path = 'education.' + i;
+    const status = row.status?.trim().toLowerCase().replace(/[-_]/g, ' ');
+    const evidence = knowledge.provenance[path + '.status'] || knowledge.provenance[path] ||
+      knowledge.provenance.education;
+    if (evidence && ['ai-generated', 'resume-extracted'].includes(evidence.origin)) return -1;
+    if (status === 'completed' || status === 'graduated') continue;
+    if (active !== -1 || !['in progress', 'current', 'currently enrolled', 'enrolled', 'ongoing'].includes(status))
+      return -1;
+    active = i;
+  }
+  return active;
+}
+
 function resolveCandidateValue(
   field: DetectedField,
   knowledge: Knowledge,
-  opts: MatchOptions
+  opts: MatchOptions,
+  educationRow: number
 ): {
   value: string;
   displayValue: string;
@@ -138,11 +168,21 @@ function resolveCandidateValue(
         ? { value: knowledge.email.trim(), displayValue: knowledge.email.trim() }
         : null;
     case 'phoneCountryCode': {
-      if (!phoneParts.callingCode) return null;
-      const opt = matchCallingCodeOption(field.options, phoneParts.callingCode, knowledge.location.country);
+      const countryOrigin =
+        knowledge.provenance['location.country']?.origin ?? knowledge.provenance.location?.origin;
+      const countryVerified =
+        !!knowledge.location.country.trim() &&
+        !['resume-extracted', 'ai-generated'].includes(countryOrigin || '');
+      const callingCode =
+        phoneParts.callingCode ||
+        (knowledge.phone.trim() && countryVerified
+          ? callingCodeForCountry(knowledge.location.country)
+          : '');
+      if (!callingCode) return null;
+      const opt = matchCallingCodeOption(field.options, callingCode, knowledge.location.country);
       return {
-        value: opt || phoneParts.callingCode,
-        displayValue: opt || phoneParts.callingCode,
+        value: opt || callingCode,
+        displayValue: opt || callingCode,
         matchedOption: opt
       };
     }
@@ -157,8 +197,13 @@ function resolveCandidateValue(
         const digits = phoneParts.national.replace(/\D/g, '');
         if (digits) return { value: digits, displayValue: digits };
       }
+      const wantsFullIntl = /\b(?:including|with|incl\.?)\s+(?:the\s+)?(?:country\s+code|isd)\b/i.test(
+        field.label
+      );
       const val =
-        opts.hasCountryCodeField && phoneParts.callingCode && phoneParts.national ? phoneParts.national : raw;
+        opts.hasCountryCodeField && !wantsFullIntl && phoneParts.callingCode && phoneParts.national
+          ? phoneParts.national
+          : raw;
       return { value: val, displayValue: val };
     }
     case 'city': {
@@ -174,7 +219,7 @@ function resolveCandidateValue(
       return {
         value: knowledge.location.country.trim(),
         displayValue: knowledge.location.country.trim(),
-        matchedOption: matchOption(field.options, [knowledge.location.country])
+        matchedOption: matchCountryOption(field.options, knowledge.location.country)
       };
     case 'postalCode':
       return knowledge.location.postalCode.trim()
@@ -318,7 +363,7 @@ function resolveCandidateValue(
       return { value: formatted, displayValue: formatted };
     }
     case 'specialization': {
-      const v = knowledge.education[0]?.specialization?.trim();
+      const v = knowledge.education[educationRow]?.specialization?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
     case 'experience': {
@@ -332,19 +377,19 @@ function resolveCandidateValue(
       return v ? { value: v, displayValue: v } : null;
     }
     case 'institution': {
-      const v = knowledge.education[0]?.institution?.trim();
+      const v = knowledge.education[educationRow]?.institution?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
     case 'degree': {
-      const v = knowledge.education[0]?.degree?.trim();
+      const v = knowledge.education[educationRow]?.degree?.trim();
       return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
     }
     case 'graduationYear': {
-      const v = knowledge.education[0]?.graduationYear?.trim();
+      const v = knowledge.education[educationRow]?.graduationYear?.trim();
       return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
     }
     case 'gpa': {
-      const v = knowledge.education[0]?.grade?.trim();
+      const v = knowledge.education[educationRow]?.grade?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
     case 'company': {
@@ -479,13 +524,16 @@ export function buildFillPlan(
     }
 
     if ((field.canonical === 'firstName' || field.canonical === 'lastName') && nameCheck.uncertain) {
+      // Preserve a multiword preview for review. Never write it or expose a broken initial.
+      const preview = nameCheck.firstName.length > 1 && !knowledge.firstName &&
+        knowledge.name.trim().split(/\s+/).length > 2 ? nameCheck[field.canonical] : '';
       items.push({
         key: field.key,
         label,
         type: field.type,
         status: 'manual',
-        value: '',
-        displayValue: '',
+        value: preview,
+        displayValue: preview,
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
@@ -533,26 +581,32 @@ export function buildFillPlan(
       workAuthorization: 'preferences',
       expectedCompensation: 'preferences'
     };
-    const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts);
+    const educationRow = paths[field.canonical || ''] === 'education' ? educationIndex(knowledge, field) : 0;
+    const record = knowledge.education[educationRow];
+    const invalidDates = field.canonical === 'graduationYear' && record?.graduationYear && (
+      !/^(?:19|20)\d{2}$/.test(record.graduationYear.trim()) ||
+      Number(record.startYear) > Number(record.graduationYear)
+    );
+    const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts, educationRow);
     let path = paths[field.canonical || ''];
     if (path === 'links') {
       const index = knowledge.links.findIndex((l) => l.url === resolvedPreview?.value);
       path = index >= 0 ? 'links.' + index : path;
     }
     const part = field.canonical === 'gpa' ? 'grade' : field.canonical;
-    if (path === 'education') path += '.0.' + part;
+    if (path === 'education' && educationRow >= 0) path += '.' + educationRow + '.' + part;
     if (path === 'location' && part !== 'location' && part !== 'street') path += '.' + part;
     if ((part === 'firstName' || part === 'lastName') && knowledge[part]) path = part;
+    const directlyReviewed = ['user-reviewed', 'user-provided'].includes(knowledge.provenance[path]?.origin);
     const unreviewed =
       path &&
       Object.entries(knowledge.provenance).some(
         ([p, e]) =>
-          (p === path || path.startsWith(p + '.') || p.startsWith(path + '.')) &&
+          (p === path || (!directlyReviewed && path.startsWith(p + '.')) || p.startsWith(path + '.')) &&
           ['resume-extracted', 'ai-generated'].includes(e?.origin)
       );
     const multiple =
-      (['institution', 'degree', 'specialization', 'graduationYear', 'gpa'].includes(field.canonical || '') &&
-        knowledge.education.length > 1) ||
+      educationRow < 0 || !!invalidDates ||
       (['company', 'role', 'experienceSummary'].includes(field.canonical || '') &&
         knowledge.experience.length > 1);
     if (unreviewed || multiple) {
@@ -571,7 +625,7 @@ export function buildFillPlan(
           ? 'Candidate value is unreviewed (resume/AI origin) — confirm before filling'
           : 'Multiple saved entries match — choose which applies',
         evidence: [field.reason, path ? `profile:${path}` : ''].filter(Boolean),
-        note: unreviewed
+        note: invalidDates ? 'Check the start and graduation years in Profile.' : unreviewed
           ? resolvedPreview?.value
             ? 'From your resume — review and confirm to fill'
             : 'Saved information needs review in Profile'
@@ -580,6 +634,30 @@ export function buildFillPlan(
       continue;
     }
     if (field.status === 'ambiguous') {
+      const isStandaloneWhatsApp =
+        /\bwhats\s*app\b/i.test(label) &&
+        !/\b(?:work|corporate|business|academic|alternate|alternative|secondary|backup)\b/i.test(label);
+      const phoneOrigin = knowledge.provenance.phone?.origin;
+      const phoneVerified =
+        !!knowledge.phone.trim() && !['resume-extracted', 'ai-generated'].includes(phoneOrigin || '');
+      if (isStandaloneWhatsApp && phoneVerified) {
+        items.push({
+          key: field.key,
+          label,
+          type: field.type,
+          status: 'manual',
+          value: knowledge.phone.trim(),
+          displayValue: knowledge.phone.trim(),
+          widgetAdapter: field.widgetAdapter,
+          selected: false,
+          autoFillEligible: false,
+          decision: 'suggest',
+          decisionReason: 'Phone number does not imply WhatsApp — confirm before filling',
+          evidence: [field.reason, 'profile:phone'].filter(Boolean),
+          note: 'Confirm if your WhatsApp number is the same as your phone number'
+        });
+        continue;
+      }
       items.push({
         key: field.key,
         label,
@@ -616,7 +694,7 @@ export function buildFillPlan(
       continue;
     }
     if (field.status === 'unsupported') {
-      const match = resolveCandidateValue(field, knowledge, effOpts);
+      const match = resolvedPreview;
       items.push({
         key: field.key,
         label,
@@ -642,7 +720,7 @@ export function buildFillPlan(
       continue;
     }
 
-    const match = resolveCandidateValue(field, knowledge, effOpts);
+    const match = resolvedPreview;
     if (match && field.options?.length && !match.matchedOption && !field.multiple)
       match.matchedOption = matchOption(field.options, [match.value]);
     if (match && requiresLoadedOptions(field.widgetAdapter) && !field.options?.length) {

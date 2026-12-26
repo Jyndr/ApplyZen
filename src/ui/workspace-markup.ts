@@ -42,6 +42,10 @@ export const workspaceMarkup = `
   <button id="nav-resumes" type="button">Resumes</button>
   <button id="nav-history" type="button">History</button>
 </nav>
+<nav id="setup-progress" aria-label="Setup progress" hidden>
+  <ol><li>AI setup</li><li>Resume</li><li>Extraction</li><li>Profile</li><li>Ready</li></ol>
+</nav>
+<section id="ready-section" class="card" hidden><h2>Ready to apply</h2><p>Your reviewed profile is saved in this browser.</p><button id="start-assistant">Open application assistant</button></section>
 <p id="status" role="status"></p>
 <nav id="profile-subnav" class="subtabs" aria-label="Profile sections" hidden>
   <button id="profile-details-step" type="button">Details</button>
@@ -49,9 +53,10 @@ export const workspaceMarkup = `
   <button id="upload-step" type="button">Resumes</button>
   <button id="knowledge-step" type="button">Knowledge</button>
 </nav>
-<section id="upload-section" class="card upload-card">
+<section id="upload-section" class="card upload-card" hidden>
   <h1>Start with your resume</h1>
-  <p class="upload-subtitle">Upload once. We’ll extract your details locally so you don’t have to type them.</p>
+  <p class="upload-subtitle">Choose a resume to review. Its original file stays in this browser.</p>
+  <p id="resume-sharing" class="helper-text"></p>
   <div class="dropzone" id="dropzone">
     <div class="dropzone-icon" aria-hidden="true">
       <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
@@ -71,7 +76,7 @@ export const workspaceMarkup = `
   </div>
   <p class="privacy-line">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-    <span>Initial extraction is local. Candidate profile data is not encrypted; the optional saved AI key is encrypted separately.</span>
+    <span>Initial extraction is local. Candidate data and your saved AI key stay in local browser storage without password-based encryption.</span>
   </p>
   <div id="documents"></div>
 </section>
@@ -124,41 +129,58 @@ export const workspaceMarkup = `
   <div id="scanner-root"></div>
 </section>
 <section id="settings-section" class="card" hidden>
-  <h2>AI Intelligence &amp; Settings</h2>
+  <h2 id="settings-title">AI Intelligence &amp; Settings</h2>
   <div class="settings-body">
     <div class="settings-column">
     <section id="ai-configuration" class="setting-group">
       <h3>AI Intelligence</h3>
-      <p class="helper-text">ApplyZen uses your own API key (BYOK only — no built-in free AI service). Add a key, test the connection, choose a model, and save to enable intelligent autofill.</p>
+      <p class="helper-text">Use your own API key. ApplyZen does not charge for requests. Your provider may charge for usage.</p>
       <p id="ai-connection-status" role="status">Checking saved configuration…</p>
-      <label>1. Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
+      <div id="provider-choices" role="group" aria-label="Choose an AI provider">
+        <strong>Provider</strong>
+        <button type="button" class="btn-secondary" aria-label="Google Gemini" data-provider="gemini">Google Gemini<small>Free tier &amp; paid</small></button>
+        <button type="button" class="btn-secondary" aria-label="OpenAI" data-provider="openai">OpenAI<small>Paid API (no free tier)</small></button>
+        <button type="button" class="btn-secondary" aria-label="OpenRouter" data-provider="openrouter">OpenRouter<small>Free &amp; paid models</small></button>
+      </div>
+      <label id="provider-picker">Provider<select id="ai-provider"><option value="">Select provider</option><option value="gemini">Google Gemini</option><option value="openai">OpenAI</option><option value="openrouter">OpenRouter</option></select></label>
+      <div id="key-guide" hidden><a id="key-link" target="_blank" rel="noopener noreferrer">Don't have an API key? Get one here ↗</a><p id="key-hint" class="helper-text"></p></div>
       <div id="ai-masked-row" class="ai-masked-row" hidden>
         <span id="ai-masked-key" class="helper-text"></span>
         <button id="ai-replace-key-btn" type="button" class="btn-ghost btn-sm">Change / replace API key</button>
       </div>
       <label id="ai-key-field">Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
-      <button id="ai-validate" type="button" class="btn-secondary btn-sm">2. Test connection &amp; load models</button>
-      <label>3. Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
-      <label>Key storage<select id="ai-storage"><option value="session">This browser session</option><option value="encrypted">Future sessions, encrypted</option></select></label>
-      <p id="storage-hint"></p>
-      <p class="helper-text">Profile data in local browser storage is not encrypted. Saved API keys are held only in trusted session memory or encrypted separately with PBKDF2 + AES-GCM using your unlock secret.</p>
-      <label id="secret-field" hidden>Unlock secret<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="At least 12 characters"><small>Choose a local secret separate from the provider API key. If lost, replace the encrypted key.</small></label>
-      <p id="ai-provider-disclosure" class="helper-text"></p>
-      <label id="ai-consent-wrap" class="ai-consent-inline">
+      <button id="ai-validate" type="button" class="btn-secondary btn-sm">Find available models</button>
+      <label>Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
+      <p class="helper-text">Free-tier models are recommended first when available and may have usage limits. Paid models remain optional.</p>
+      <button id="more-models" class="btn-ghost btn-sm" type="button" aria-expanded="false" hidden>Show all available models</button>
+      <p id="storage-hint">Your API key is saved on this browser. You only need to enter it once.</p>
+      <details class="security-details">
+        <summary>Security and data sharing</summary>
+        <p>Your profile and saved API key stay in this browser profile only (not synced to other devices and not password-encrypted). Access is restricted to trusted extension contexts, and keys are never exposed to webpages, logs, or exported files.</p>
+        <p id="ai-provider-disclosure" class="helper-text"></p>
+      </details>
+      <label id="secret-field" hidden>Previous password (one-time migration)<input id="ai-unlock-secret" type="password" autocomplete="off" spellcheck="false" placeholder="Enter your previous password once"><small>Only needed once to keep an older saved key ready automatically. If you forgot it, replace the key instead.</small></label>
+    <label id="ai-consent-wrap" class="ai-consent-inline">
         <input id="ai-consent-confirm" type="checkbox">
         <span id="ai-consent-label">I understand detected questions, options, job context, and relevant candidate evidence will be sent to the selected provider.</span>
       </label>
       <p id="ai-consent-status" class="helper-text" hidden></p>
-      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock saved key</button><button id="ai-save" type="button">Save configuration</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
-      <p class="helper-text">Saving validates the selected model with a tiny structured-output check (standard provider billing may apply). Credentials stay isolated from webpages and diagnostics.</p>
+      <div class="actions-row"><button id="ai-unlock" type="button" hidden>Unlock once &amp; save</button><button id="ai-save" type="button">Test connection and save</button><button id="ai-remove" type="button" hidden class="btn-ghost danger-text btn-sm">Remove API key</button></div>
+      <p class="helper-text">Saving tests the model. Your provider may charge for this request.</p>
+      <button id="setup-continue" type="button" hidden disabled>Continue to resume upload</button>
       <p id="security-status" aria-live="polite" hidden></p>
     </section>
     </div>
     <div class="settings-column">
     <section class="setting-group">
-      <h3>Knowledge indexing status</h3>
+      <h3>Resume intelligence</h3>
       <p id="knowledge-index-status">Checking local candidate knowledge…</p>
     </section>
+    <details id="usage-panel" class="setting-group">
+      <summary>Local usage and performance</summary>
+      <p id="usage-summary"></p>
+      <p>Includes resume interpretation and application requests. Token counts come from provider responses. Local counts use each page’s highest observed count of ready answers.</p>
+    </details>
     <section class="setting-group permissions">
       <h3>Browser permissions</h3>
       <p>ApplyZen uses the side panel and local storage. The toolbar grants temporary access to scan the selected tab.</p>
@@ -168,7 +190,8 @@ export const workspaceMarkup = `
       <p id="access-hint"></p>
     </section>
     <section class="setting-group ai-limits">
-      <h3>AI request limit</h3>
+      <h3>Application assistance</h3>
+      <label class="settings-toggle"><input type="checkbox" id="setting-auto-ai">Automatically fill AI answers</label>
       <label>Max AI batches per application<input id="setting-ai-max-requests" type="number" min="1" max="100" step="1" value="10"></label>
     </section>
     ${import.meta.env.MODE === 'diagnostics' ? `<details id="advanced-diagnostics-wrap" class="setting-group developer">

@@ -1,5 +1,7 @@
 import type { ApplicationHistoryEntry } from '../../core/questions/question-model';
+import type { WebsiteFacts } from './question-dependencies';
 export type SessionMeta = {
+  websiteContext?: { identity: string; facts: WebsiteFacts };
   tabId: number;
   resumeChoice?: {id:string; identity:string};
   sessionId: string;

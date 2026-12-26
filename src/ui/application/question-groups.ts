@@ -75,6 +75,7 @@ export function groupQuestions({
     requiredSuggestions = 0;
   const resumeUploadRows: ResumeUploadRow[] = [];
   const manualWebsiteRows: Array<{
+    question?: UniversalQuestion;
     label: string;
     note: string;
     required?: boolean;
@@ -94,22 +95,21 @@ export function groupQuestions({
     const serverErr = q.controlKey ? issueByField.get(q.controlKey) : undefined;
     const partialNote = partialReason(q);
 
-    // Existing file uploads are completed even when no autofill item was needed.
-    if (
-      q.questionType === 'file' &&
-      q.answerState === 'has-value' &&
-      !serverErr &&
-      item &&
-      item.status !== 'failed'
-    ) {
-      completedRows.push({
-        q,
-        item: { ...item, status: 'existing', displayValue: q.currentValue || item.displayValue }
-      });
-      continue;
+    if (q.questionType === 'file' && item) {
+      if (!serverErr && q.uploadStage === 'upload-completed') {
+        completedRows.push({ q, item: { ...item, displayValue: q.currentValue || item.displayValue } });
+        continue;
+      }
+      if (q.uploadStage === 'uploading' || q.uploadStage === 'attached-to-page' ||
+          (q.answerState === 'has-value' && !serverErr && q.uploadStage !== 'rejected')) {
+        resumeUploadRows.push({ label: q.originalText, question: q, required: q.required === 'required',
+          stage: q.uploadStage || 'attached-to-page',
+          note: (q.currentValue || item.displayValue || 'File') + ' · Waiting for website confirmation.' });
+        continue;
+      }
     }
 
-    if (item && !serverErr && !partialNote && (item.status === 'filled' || item.status === 'existing')) {
+    if (q.questionType !== 'file' && item && !serverErr && !partialNote && (item.status === 'filled' || item.status === 'existing')) {
       completedRows.push({ q, item });
       continue;
     }
@@ -128,6 +128,7 @@ export function groupQuestions({
 
     if (q.isConsent || field?.canonical === 'consent') {
       manualWebsiteRows.push({
+        question: q,
         label: q.originalText,
         note: serverErr || 'Review and accept on the website',
         required: q.required === 'required'
@@ -137,7 +138,7 @@ export function groupQuestions({
 
     if (q.questionType === 'file' || field?.type === 'file') {
       const outcome = item ? outcomes?.get(item.key) : undefined;
-      if (item?.status === 'ready' && field?.type === 'file' && q.autofillStatus === 'supported') {
+      if (item?.status === 'ready' && field?.type === 'file' && q.autofillStatus === 'supported' && q.uploadStage !== 'rejected') {
         // Attempted automatically first — surface cleanly as an active Resume upload card, not buried in manual fallback.
         resumeUploadRows.push({
           label: q.originalText,
@@ -155,9 +156,10 @@ export function groupQuestions({
         });
       } else {
         manualWebsiteRows.push({
+          question: q,
           label: q.originalText,
           note:
-            serverErr ||
+            serverErr || (q.uploadStage === 'rejected' ? 'The website rejected this file.' : '') ||
             (item?.status === 'failed' || item?.note?.startsWith('No compatible')
               ? item.note
               : outcome?.reason
@@ -203,6 +205,7 @@ export function groupQuestions({
 
     if (q.questionType === 'matrix' || q.questionType === 'composite-date' || !field || !item) {
       manualWebsiteRows.push({
+        question: q,
         label: q.originalText,
         note: serverErr || partialNote || 'Complete directly on the website',
         required: q.required === 'required' && q.answerState !== 'has-value',
@@ -213,6 +216,7 @@ export function groupQuestions({
 
     if (field.status === 'unsupported' && !item.value && q.autofillStatus !== 'widget-adapter') {
       manualWebsiteRows.push({
+        question: q,
         label: q.originalText,
         note: serverErr || partialNote || 'Select directly on the website',
         required: q.required === 'required' && q.answerState !== 'has-value'
