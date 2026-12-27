@@ -54,7 +54,7 @@ export const openrouterProvider: AiProvider = {
         type: 'json_schema',
         json_schema: { name: request.schemaName, strict: true, schema: request.schema }
       },
-      provider: { require_parameters: true },
+      provider: { require_parameters: true, data_collection: 'deny' },
       max_tokens: request.maxOutputTokens
     }, request.beforePost, request.signal)) as {
       choices?: { finish_reason?: string; message?: { content?: string } }[];

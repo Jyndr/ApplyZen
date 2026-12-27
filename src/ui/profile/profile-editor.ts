@@ -136,9 +136,8 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
   const locGrid = document.createElement('div');
   locGrid.className = 'field-grid';
   loc.body.append(locGrid);
-  const locationInputs: Record<string, HTMLInputElement | HTMLTextAreaElement> = {};
   for (const key of ['country', 'state', 'city', 'postalCode', 'street'] as const)
-    locationInputs[key] = field(
+    field(
       locGrid,
       key === 'postalCode' ? 'Postal code' : key[0].toUpperCase() + key.slice(1),
       k.location[key],
@@ -147,68 +146,6 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
         markPart('location', k.location, key);
       }
     );
-  let geoPromise: Promise<{ country: string; state: string; city: string }[]> | undefined;
-  for (const key of ['country', 'state', 'city'] as const) {
-    const input = locationInputs[key];
-    const suggestions = document.createElement('div');
-    suggestions.className = 'suggestions';
-    input.parentElement!.append(suggestions);
-    let generation = 0;
-    input.addEventListener('input', async () => {
-      const id = ++generation;
-      const q = input.value.toLowerCase();
-      suggestions.replaceChildren();
-      if (q.length < 2) return;
-      try {
-        geoPromise ??= fetch(chrome.runtime.getURL('locations.json')).then((r) => {
-          if (!r.ok) throw Error('Location catalog unavailable');
-          return r.json();
-        });
-        const data = await geoPromise;
-        if (id !== generation) return;
-        const matches = data.filter(
-          (v) =>
-            v[key].toLowerCase().startsWith(q) &&
-            (key === 'country' ||
-              !k.location.country ||
-              v.country.toLowerCase() === k.location.country.toLowerCase()) &&
-            (key !== 'city' || !k.location.state || v.state.toLowerCase() === k.location.state.toLowerCase())
-        );
-        const seen = new Set<string>();
-        for (const row of matches) {
-          const label =
-            key === 'city'
-              ? `${row.city}, ${row.state}, ${row.country}`
-              : key === 'state'
-                ? `${row.state}, ${row.country}`
-                : row.country;
-          if (seen.has(label)) continue;
-          seen.add(label);
-          const b = document.createElement('button');
-          b.type = 'button';
-          b.textContent = label;
-          b.onclick = () => {
-            if (k.location.country !== row.country) {
-              k.location.state = '';
-              k.location.city = '';
-            }
-            if (key === 'state' && k.location.state !== row.state) k.location.city = '';
-            k.location.country = row.country;
-            if (key !== 'country') k.location.state = row.state;
-            if (key === 'city') k.location.city = row.city;
-            for (const part of ['country', 'state', 'city'])
-              locationInputs[part].value = k.location[part as keyof typeof k.location];
-            markPart('location', k.location, key);
-            suggestions.replaceChildren();
-          };
-          suggestions.append(b);
-          if (seen.size === 12) break;
-        }
-      } catch {
-        suggestions.textContent = 'Suggestions unavailable. Manual entry is still available.';
-      }
-    });
-  }
   const skillSection = section('Skills (optional)');
   chips(
     skillSection.body,

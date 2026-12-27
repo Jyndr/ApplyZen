@@ -941,7 +941,8 @@ const settingsReady = initSettings(refreshAccess, (next) => {
   connection = next;
   $<HTMLButtonElement>('setup-continue').disabled = !next.unlocked;
   $('resume-sharing').textContent = next.unlocked
-    ? 'Choosing a file sends its readable resume text to ' + providerDisplayName(next.provider) + ' for interpretation. Email and phone details are extracted locally.'
+    ? 'Choosing a file can send extracted resume text to ' + providerDisplayName(next.provider) + ' for interpretation. Redacted text can still include names and work history.' +
+      (next.provider === 'gemini' ? ' Use a billing-enabled Gemini API project.' : '')
     : 'Connect a provider in Settings to interpret a new resume.';
 }).catch(() =>
   status('Unable to load settings. Reopen ApplyZen.')

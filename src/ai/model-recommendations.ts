@@ -3,7 +3,7 @@ import type { AiModel, ProviderId } from './types';
 export const providerGuide = {
   gemini: {
     keys: 'https://aistudio.google.com/apikey',
-    hint: 'Sign in with Google. Free tier is available with usage limits (free-tier requests may be used to improve Google products). Paid billing unlocks higher limits.'
+    hint: 'Use a billing-enabled Gemini API project. Google’s unpaid terms may allow product improvement and human review and instruct users to keep personal information out.'
   },
   openai: {
     keys: 'https://platform.openai.com/api-keys',
@@ -11,14 +11,14 @@ export const providerGuide = {
   },
   openrouter: {
     keys: 'https://openrouter.ai/settings/keys',
-    hint: 'Sign in to OpenRouter. Free models have usage limits (typically 20 req/min, 50 req/day without credits) and availability varies. Paid models require credits.'
+    hint: 'Choose a model that supports structured responses and privacy-filtered routing. OpenRouter can route requests to a model provider and set usage limits or charges.'
   }
 };
 
-// Only these provider-listed IDs had free input and output in the pricing
-// schedule checked for this release. Discovery alone says nothing about cost.
-const freeGemini = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'];
-const isDeprecatedGemini = (id: string) => !freeGemini.includes(id) && /^gemini-(?:1\.|2\.[05](?:-|$))/i.test(id);
+// Prefer lighter models on billing-enabled projects. Listing a model does not verify the project's billing tier.
+const economicalGemini = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite', 'gemini-2.5-flash-lite'];
+export const isEconomicalGeminiModel = (id: string) => economicalGemini.includes(id);
+const isDeprecatedGemini = (id: string) => !isEconomicalGeminiModel(id) && /^gemini-(?:1\.|2\.[05](?:-|$))/i.test(id);
 const isFreeOpenRouter = (m: AiModel) =>
   m.id === 'openrouter/free' ||
   (m.promptPrice === 0 && m.outputPrice === 0) ||
@@ -27,9 +27,8 @@ const isFreeOpenRouter = (m: AiModel) =>
 export function modelTierLabel(provider: ProviderId, model: AiModel): string {
   if (provider === 'gemini') {
     if (isDeprecatedGemini(model.id)) return 'Deprecated by provider';
-    if (freeGemini.includes(model.id)) return 'Free tier & paid · check account limits';
-    if (/^gemini-[3-9]\d*(?:\.\d+)?-pro$/i.test(model.id)) return 'Paid or limited quota · optional upgrade';
-    return 'Check account pricing';
+    if (isEconomicalGeminiModel(model.id)) return 'Gemini API · use paid billing';
+    return 'Gemini API · check paid pricing';
   }
   if (provider === 'openai') {
     if (/nano$/i.test(model.id)) return 'Paid API · economical';
@@ -52,9 +51,9 @@ export function modelChoices(provider: ProviderId, models: AiModel[]) {
   let pool = [...models].sort((a, b) => b.id.localeCompare(a.id, 'en', { numeric: true }));
   if (provider === 'gemini') {
     pool = pool.filter((m) => !isDeprecatedGemini(m.id));
-    for (const id of freeGemini)
-      pick(m => m.id === id, 'Free tier & paid · check account limits');
-    pick((m) => /^gemini-[3-9]\d*(?:\.\d+)?-pro$/.test(m.id), 'Paid or limited quota · optional upgrade');
+    for (const id of economicalGemini)
+      pick(m => m.id === id, 'Gemini API · use paid billing');
+    pick((m) => /^gemini-[3-9]\d*(?:\.\d+)?-pro$/.test(m.id), 'Gemini API · check paid pricing');
   } else if (provider === 'openai') {
     pick((m) => /^gpt-[\d.]+-nano$/.test(m.id), 'Paid API · economical (no free tier)');
     pick((m) => /^gpt-[\d.]+-mini$/.test(m.id), 'Paid API · balanced (no free tier)');

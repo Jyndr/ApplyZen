@@ -1,4 +1,4 @@
-import { connectionMessage, modelChoices, modelTierLabel, providerGuide } from '../ai/model-recommendations';
+import { connectionMessage, isEconomicalGeminiModel, modelChoices, modelTierLabel, providerGuide } from '../ai/model-recommendations';
 import { hasAccess, requestAccess } from '../features/permissions/browser-access';
 import { readUsageSummary } from '../storage/provider-usage';
 import { approvedAnswers } from '../storage/answer-repository';
@@ -237,7 +237,8 @@ export async function initSettings(refreshAccess: () => Promise<void>, onConnect
       model.append(option);
     }
     const recommendation = shortlist[0];
-    const initial = activeProvider === 'openai' || recommendation?.label.startsWith('Free tier')
+    const defaultGemini = activeProvider === 'gemini' && recommendation && isEconomicalGeminiModel(recommendation.model.id);
+    const initial = activeProvider === 'openai' || defaultGemini || recommendation?.label.startsWith('Free tier')
       ? recommendation?.model.id : '';
     model.value = items.some((m) => m.id === selected) ? selected : selected ? '' : initial || '';
   };

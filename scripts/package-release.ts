@@ -19,10 +19,9 @@ assert(!manifest.host_permissions && !manifest.content_scripts);
 assert(readFileSync('public/manifest.json').equals(readFileSync(join(dist, 'manifest.json'))));
 
 const allowed = [
-  /^(?:app\.js|background\.js|content\.js|manifest\.json|locations\.json|index\.html|LICENSE|THIRD_PARTY\.md|THIRD-PARTY-LICENSES\.md)$/,
+  /^(?:app\.js|background\.js|content\.js|manifest\.json|index\.html|LICENSE|THIRD_PARTY\.md|THIRD-PARTY-LICENSES\.md)$/,
   /^assets\/[\w.\-]+-[\w-]{8}\.(?:m?js|css)$/,
-  /^icons\/applyzen-(?:16|24|32|48|64|128)\.png$/,
-  /^location-notices\/(?:LICENSE|NOTICE-[\w.-]+\.txt)$/
+  /^icons\/applyzen-(?:16|24|32|48|64|128)\.png$/
 ];
 const files: string[] = [];
 function walk(folder = '') {
@@ -30,7 +29,7 @@ function walk(folder = '') {
     const path = folder ? folder + '/' + name : name;
     const file = join(dist, path);
     const stat = lstatSync(file);
-    if (stat.isDirectory() && ['assets', 'icons', 'location-notices'].includes(path)) {
+    if (stat.isDirectory() && ['assets', 'icons'].includes(path)) {
       walk(path);
       continue;
     }
@@ -45,8 +44,8 @@ function walk(folder = '') {
 }
 walk();
 files.sort();
-for (const file of ['manifest.json', 'app.js', 'content.js', 'index.html', 'locations.json',
-  'LICENSE', 'THIRD_PARTY.md', 'THIRD-PARTY-LICENSES.md', 'location-notices/LICENSE', 'location-notices/NOTICE-SOURCES.txt',
+for (const file of ['manifest.json', 'app.js', 'content.js', 'index.html',
+  'LICENSE', 'THIRD_PARTY.md', 'THIRD-PARTY-LICENSES.md',
   manifest.background.service_worker, ...Object.values(manifest.icons) as string[]])
   assert(files.includes(file), 'Missing ' + file);
 for (const file of ['LICENSE', 'THIRD_PARTY.md'])

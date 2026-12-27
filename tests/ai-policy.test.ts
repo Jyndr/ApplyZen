@@ -113,7 +113,7 @@ describe('question policy and categories', () => {
 });
 
 describe('provider onboarding recommendations and errors', () => {
-  it('uses verified official API key URLs and prioritizes free-tier non-deprecated models', () => {
+  it('uses official key pages and recommends eligible models with accurate billing guidance', () => {
     expect(providerGuide.gemini.keys).toBe('https://aistudio.google.com/apikey');
     expect(providerGuide.openai.keys).toBe('https://platform.openai.com/api-keys');
     expect(providerGuide.openrouter.keys).toBe('https://openrouter.ai/settings/keys');
@@ -127,9 +127,9 @@ describe('provider onboarding recommendations and errors', () => {
       { id: 'gemini-3.1-pro', name: 'Gemini 3.1 Pro' },
       { id: 'gemini-experimental-custom', name: 'Custom' }
     ]);
-    // Free-tier flash-lite comes first, deprecated 2.5 excluded from recommendations.
+    // The Gemini shortlist prefers a lightweight model for a billing-enabled project.
     expect(gemini.map((c) => c.model.id)).toEqual(['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-pro']);
-    expect(gemini[0].label).toMatch(/free tier/i);
+    expect(gemini[0].label).toMatch(/use paid billing/i);
     expect(modelTierLabel('gemini', { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash' })).toMatch(/deprecated/i);
 
     const openai = modelChoices('openai', [

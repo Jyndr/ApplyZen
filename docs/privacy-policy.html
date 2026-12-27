@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="How the ApplyZen browser extension handles profiles, resumes, application data, and AI provider requests.">
+  <title>Privacy Policy | ApplyZen</title>
+  <style>
+    :root { color-scheme: light dark; font-family: system-ui, sans-serif; line-height: 1.65; }
+    body { margin: 0; }
+    main { max-width: 68ch; margin: auto; padding: clamp(1rem, 5vw, 3rem); }
+    h1, h2 { line-height: 1.25; }
+    h2 { margin-top: 2rem; }
+    ul { padding-inline-start: 1.4rem; }
+    li + li { margin-top: .6rem; }
+    a { overflow-wrap: anywhere; text-underline-offset: .16em; }
+  </style>
+</head>
+<body>
+<main>
+  <h1>ApplyZen Privacy Policy</h1>
+  <p>Applies to ApplyZen 1.0.0 beta. ApplyZen is an independent, open-source job application extension published by Jayendra Patel.</p>
+  <p>ApplyZen uses the data described here to help you fill and review job applications. The extension has no ApplyZen account server, advertising, analytics service, or data broker integration. The publisher does not sell user data or use it for advertising.</p>
+
+  <h2>Candidate information and resumes</h2>
+  <p>You can enter contact details, location, skills, education, experience, projects, work preferences, and other candidate information. When you import a PDF, DOCX, or text resume, ApplyZen reads the document on your device and saves the original in IndexedDB in your current browser profile. It can also store extracted text, links, file metadata, and notes about where information came from. You can edit and approve extracted details before ApplyZen treats them as trusted profile information.</p>
+  <p>Choosing or retrying a resume for AI interpretation can send up to 10,000 characters of its extracted text to your configured AI provider. ApplyZen does not upload the original file to the provider. It attempts to redact common contact, identity, and payment patterns, but names, work history, and other personal details can remain. Reviewing saved extraction can use local results. Imported project reports are processed locally. If you copy a project prompt to another service, that service handles what you paste under its own terms.</p>
+
+  <h2>Application pages and learned answers</h2>
+  <p>When you activate ApplyZen, it uses temporary tab access or permission for an individual site to read application page addresses and titles, form questions, options, instructions, existing answers, and visible job or company context. It observes relevant changes while assisting with that application, including page transitions, validation messages, and submission confirmations.</p>
+  <p>ApplyZen uses reviewed profile facts and approved answers to fill supported controls. A website can read, store, or upload filled values and attachments as soon as ApplyZen places them in the form. Review all values and files before you submit directly on the website. ApplyZen does not request website passwords or complete verification challenges.</p>
+  <p>After a confirmed submission, you can choose which eligible answers to remember for future applications. You can skip learning and remove remembered answers later. Local application history and session records can still include questions, drafts, filled values, validation results, and submission evidence even when you skip learning.</p>
+
+  <h2>Bring your own API key</h2>
+  <p>First-time setup requires a working AI provider connection. ApplyZen contacts the provider you choose over HTTPS to list models, test structured output, and perform authorized assistance. The extension sends your API key to that provider for authentication. The setup test sends a short synthetic prompt and may use your provider quota. ApplyZen saves the key in local extension storage so it can work after a restart. That storage is restricted to trusted extension contexts. The saved key is excluded from profile exports and from page and diagnostic output. If you migrate an older encrypted key, ApplyZen uses your previous password to unlock it locally once.</p>
+  <p>AI assistance on application pages requires separate sharing approval for the chosen provider. Requests can include questions, options, answer limits, job context, selected website answers, and relevant excerpts from your profile, resumes, projects, and approved answers. This permission can also allow interpretation of a selected older resume with no cached result. Recognized sensitive and direct-contact fields are excluded from AI assistance. Free text and unfamiliar field wording may still contain personal information.</p>
+  <p>Requests travel directly from the extension’s service worker to the configured provider. ApplyZen has no intermediary AI server. Providers have their own retention, safety, account, and billing rules:</p>
+  <ul>
+    <li><strong>Google Gemini</strong> receives requests at <code>generativelanguage.googleapis.com</code>. Use a billing-enabled Gemini API project for application data. Google’s unpaid terms may permit product improvement and human review and instruct users to keep personal information out. <a href="https://ai.google.dev/gemini-api/terms">Gemini API terms</a></li>
+    <li><strong>OpenAI</strong> receives requests at <code>api.openai.com</code>. ApplyZen requests that Responses API results stay out of the provider’s stored response history. OpenAI’s applicable abuse monitoring, retention, and account data sharing settings still apply. <a href="https://developers.openai.com/api/docs/guides/your-data">OpenAI API data controls</a></li>
+    <li><strong>OpenRouter</strong> receives requests at <code>openrouter.ai</code> and can route them to a model provider. ApplyZen asks OpenRouter to exclude endpoints that collect user data. A listed model can fail to generate if it has no eligible endpoint. OpenRouter’s own policies, account settings, and eligible providers’ security and retention terms govern processing. <a href="https://openrouter.ai/docs/guides/privacy/data-collection">OpenRouter data collection</a> · <a href="https://openrouter.ai/docs/guides/routing/provider-selection#requiring-providers-to-comply-with-data-policies">Provider routing policies</a></li>
+  </ul>
+
+  <h2>Local storage, retention, and security</h2>
+  <p>ApplyZen keeps profile data, resume originals and extractions, saved answers, the API key, settings, and usage or quota counters in the current browser profile. The extension does not sync them. It retains up to 50 application sessions and up to 100 confirmed history entries. Temporary tab and review state also lives in browser session storage or memory. Other records stay available for future use until you remove or overwrite them, clear extension data, or uninstall. Someone with access to your browser profile may be able to read persistent data, including the key, because the extension does not apply password-based encryption to current storage.</p>
+  <p>ApplyZen's handling of information obtained from Chrome APIs adheres to the Chrome Web Store User Data Policy, including its Limited Use requirements. ApplyZen uses that information for the job-application features described in this policy. <a href="https://developer.chrome.com/docs/webstore/program-policies/limited-use">Chrome Web Store Limited Use requirements</a></p>
+
+  <h2>Your choices</h2>
+  <ul>
+    <li>Edit candidate details in <strong>Profile</strong>, manage originals in <strong>Resumes</strong>, and remove individual remembered answers under <strong>Settings → Saved answer memory</strong>.</li>
+    <li>Leave page sharing off during setup or remove the saved key in Settings to clear AI authorization. You can stop scanning, disable automatic AI insertion, or revoke site and provider grants in your browser. Revoke the key at the provider if you want to stop use outside ApplyZen.</li>
+    <li>Use <strong>Data &amp; privacy → Export profile JSON</strong> to copy profile records, extracted document text, saved answers, and application history or sessions. The export excludes the API key and original file bytes. Download originals separately in <strong>Resumes</strong>.</li>
+    <li>Use <strong>Data &amp; privacy → Delete all data</strong> to erase ApplyZen’s local records, key, and originals. Previously downloaded files, application website records, browser permission grants, and data held by providers are managed separately.</li>
+  </ul>
+
+  <h2>Privacy inquiries and support</h2>
+  <p>Contact Jayendra Patel at <a href="mailto:developer.jyndr.patel@gmail.com">developer.jyndr.patel@gmail.com</a> for privacy requests, support, or feedback. If you contact the publisher, the information you choose to send is used to respond. Please keep API keys and application documents out of email or public issues.</p>
+  <p>This policy is hosted on GitHub Pages. GitHub handles web requests to this page under its own privacy practices. This page does not read your extension data. <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a></p>
+  <p><a href="https://github.com/Jyndr/ApplyZen">ApplyZen project</a> · <a href="https://github.com/Jyndr/ApplyZen/issues">Issue tracker</a></p>
+</main>
+</body>
+</html>

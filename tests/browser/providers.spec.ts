@@ -409,7 +409,7 @@ test.describe('ai byok', () => {
     }
   });
 
-  test('auto-preselects free-tier models for Gemini and OpenRouter, excludes deprecated recommendations, labels OpenAI Paid API, and preserves manual model choice', async () => {
+  test('shows Gemini billing guidance, recommends available nondeprecated models and preserves manual selection', async () => {
     const { context, cleanup } = await launchTestExtension({ grantAiProviders: true });
     try {
       const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
@@ -455,12 +455,13 @@ test.describe('ai byok', () => {
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
 
-      // Gemini auto-preselects free-tier gemini-3.5-flash-lite and excludes deprecated 2.5 from recommendations.
+      // Gemini recommends a lightweight model for use with a billed project.
       await panel.locator('#provider-choices button[data-provider="gemini"]').click();
       await panel.locator('#ai-api-key').fill('synthetic-gemini-free-key');
       await panel.locator('#ai-validate').click();
       await expect(panel.locator('#ai-model')).toHaveValue('gemini-3.5-flash-lite');
-      await expect(panel.locator('#ai-model')).toContainText('Recommended · Free tier');
+      await expect(panel.locator('#ai-model')).toContainText('Recommended · Gemini API · use paid billing');
+      await expect(panel.locator('#key-hint')).toContainText('billing-enabled Gemini API project');
       await expect(panel.locator('#ai-model')).not.toContainText('Gemini 2.5 Flash');
       await panel.locator('#more-models').click();
       await expect(panel.locator('#ai-model')).toContainText('Deprecated by provider');

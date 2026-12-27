@@ -139,7 +139,7 @@ export const workspaceMarkup = `
       <p id="ai-connection-status" role="status">Checking saved configuration…</p>
       <div id="provider-choices" role="group" aria-label="Choose an AI provider">
         <strong>Provider</strong>
-        <button type="button" class="btn-secondary" aria-label="Google Gemini" data-provider="gemini">Google Gemini<small>Free tier &amp; paid</small></button>
+        <button type="button" class="btn-secondary" aria-label="Google Gemini" data-provider="gemini">Google Gemini<small>Use paid API billing</small></button>
         <button type="button" class="btn-secondary" aria-label="OpenAI" data-provider="openai">OpenAI<small>Paid API (no free tier)</small></button>
         <button type="button" class="btn-secondary" aria-label="OpenRouter" data-provider="openrouter">OpenRouter<small>Free &amp; paid models</small></button>
       </div>
@@ -152,7 +152,7 @@ export const workspaceMarkup = `
       <label id="ai-key-field">Provider API key<input id="ai-api-key" type="password" autocomplete="off" spellcheck="false" placeholder="Enter or replace key"></label>
       <button id="ai-validate" type="button" class="btn-secondary btn-sm">Find available models</button>
       <label>Model<select id="ai-model"><option value="">Test the connection first</option></select></label>
-      <p class="helper-text">Free-tier models are recommended first when available and may have usage limits. Paid models remain optional.</p>
+      <p class="helper-text">Check your provider account for model charges, limits, and privacy settings.</p>
       <button id="more-models" class="btn-ghost btn-sm" type="button" aria-expanded="false" hidden>Show all available models</button>
       <p id="storage-hint">Your API key is saved on this browser. You only need to enter it once.</p>
       <details class="security-details">

@@ -260,6 +260,13 @@ test.describe('workflow', () => {
       // Profile round-trip preserves active session & questions.
       await panel.locator('#open-profile-btn').click();
       await expect(panel.locator('#profile-section')).toBeVisible();
+      await panel.getByText('Location (optional)', { exact: true }).click();
+      await expect(panel.getByLabel('City', { exact: true })).toHaveValue('Bengaluru');
+      await panel.getByLabel('City', { exact: true }).fill('Fictional Harbor');
+      await panel.locator('#save-profile-btn').click();
+      await expect.poll(() => worker.evaluate(async () =>
+        (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge.location.city
+      )).toBe('Fictional Harbor');
       await panel.locator('#back-to-app-btn').click();
       await expect(panel.locator('#detect-section')).toBeVisible();
       await expect(panel.locator('#action-primary-btn')).toHaveText('Continue');

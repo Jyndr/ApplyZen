@@ -1,6 +1,12 @@
-# Chrome Web Store listing draft
+# ApplyZen Chrome Web Store listing
 
-**ApplyZen · 1.0.0 beta · Productivity · English**
+| Field | Value |
+| --- | --- |
+| Product | ApplyZen 1.0.0 beta |
+| Publisher | Jayendra Patel, independent developer |
+| Category and language | Productivity, English |
+| Project and support | [Jyndr/ApplyZen](https://github.com/Jyndr/ApplyZen) · [Issues](https://github.com/Jyndr/ApplyZen/issues) · [developer.jyndr.patel@gmail.com](mailto:developer.jyndr.patel@gmail.com) |
+| Privacy policy URL | [Expected GitHub Pages URL](https://jyndr.github.io/ApplyZen/privacy-policy.html) · [Policy source](../docs/privacy-policy.html) |
 
 ## Short description
 
@@ -8,14 +14,14 @@ Fill and review job applications with your saved profile, resume, and optional A
 
 ## Listing description
 
-ApplyZen is an early-stage browser extension for filling out job and internship applications. Open its side panel on a form to fill supported fields using your reviewed profile, saved resumes, and answers you chose to remember.
+ApplyZen is an early-stage, open-source Chrome extension that reduces repetitive work when filling out job and internship applications. Open the side panel to fill supported forms from your reviewed candidate profile, resume data, and answers you chose to remember. Enter location details directly in your profile. ApplyZen can reuse saved locations on supported forms.
 
-First-time setup requires your own Google Gemini, OpenAI, or OpenRouter API key. If you enable application sharing, your provider can draft answers to some questions left after local autofill. Provider usage charges may apply. Your profile is stored in this browser. Resume interpretation can send extracted text to your configured provider.
+ApplyZen reads the application pages you activate, including form details and answers, and stores application history in your browser. First-time setup requires your own Google Gemini, OpenAI, or OpenRouter key. Resume interpretation can share extracted text with that provider. AI drafting on application pages requires separate sharing permission. Provider terms, availability, and usage charges vary.
 
-Field detection, form compatibility, and AI answers vary. Review and correct every answer and attachment on the website before you submit.
+Field detection, context, retrieval, and AI response quality are still developing. Review all answers and attachments on the website before you submit.
 
-## Assets and reviewer instructions
+## Assets and reviewer notes
 
-- Use the 128 × 128 icon from the ZIP and the [resume review](screenshots/review.png) and [answer learning](screenshots/learning.png) screenshots. The screenshots use fictional details.
-- Test with a controlled form and fictional data. Connect a provider with a test key, enter a profile, and check local autofill with page sharing off. Enable page sharing to test an editable AI draft. Submit directly on the controlled fixture and confirm whether to remember the answer.
-- Use the [release checklist](RELEASE-CHECKLIST.md) for permission justifications and the [privacy draft](PRIVACY_POLICY.md) for disclosures.
+- Use the 128 × 128 icon included in the final ZIP and the [resume review](screenshots/review.png) and [answer learning](screenshots/learning.png) screenshots. The screenshots use fictional details.
+- Verify install, profile editing, and local autofill on the repository's practice form. The [release report](PRODUCTION-BUILD-REPORT.md) distinguishes mocked provider verification from live provider status.
+- Use the [submission checklist](RELEASE-CHECKLIST.md) for permissions, disclosures, and publication holds.

@@ -14,8 +14,6 @@
     "test": "vitest run",
     "test:e2e": "npm run build && npm run build:diagnostics && playwright test",
     "mock": "vite mock --host 127.0.0.1",
-    "locations": "node scripts/locations.mjs",
-    "prebuild": "npm run locations",
     "test:quick": "vitest run",
     "test:browser": "npm run test:e2e",
     "benchmark": "vitest run tests/benchmarks.test.ts -t \"deterministic benchmark\"",
@@ -24,7 +22,6 @@
     "benchmark:curated": "vitest run tests/benchmarks.test.ts -t \"curated evaluation\""
   },
   "dependencies": {
-    "@countrystatecity/countries": "^3.0.2",
     "mammoth": "^1.11.0",
     "pdfjs-dist": "^6.5.438",
     "zod": "^4.0.0"
