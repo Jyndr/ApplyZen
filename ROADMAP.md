@@ -1,13 +1,13 @@
 # Roadmap
 
-[Product requirements](PRODUCT_SPEC.md) record the original phased design. Later authorizations cover detection and filling, scoped answer reuse and mandatory first-run provider setup and optional application sharing. The current implementation is described in [Architecture](ARCHITECTURE.md).
+ApplyZen 1.0.0 is the initial beta. Future releases will focus on these areas as contributors and representative test cases become available.
 
-| Area | Implemented | Open work |
-| --- | --- | --- |
-| Candidate knowledge | Local parsing, provider interpretation, content-hash reuse, bulk fact approval with exclusions, offline cached review, migration, editing, original downloads and project reports | Consented representative extraction corpus, independent link and layout accuracy |
-| Detection and interaction | Activated scanning, logical questions, native and custom controls, verification and manual fallback | Broader browser and ATS qualification, closed roots, irregular matrices, lazy options |
-| Answer reuse and AI | Scoped memory, deterministic planning, simplified BYOK onboarding, bounded page batches, 9-category question policy, automatic validated AI filling with toggle/review/undo/regenerate, and website-based clarification | Independent evidence evaluation and bounded authorized live-provider checks |
-| Resume and history | Compatible original attachment, local page history, confirmed learning, one-click return and semantic contact reuse | Broader multi-document qualification beyond the synthetic [regression matrix](REGRESSION.md). Tailoring remains separate future work |
-| Release | Local regression suites, synthetic benchmarks and extracted ZIP upgrade/restart checks | Live provider qualification, published privacy URL, complete curated action checks, accessibility and performance audit |
+| Area | Future work |
+| --- | --- |
+| Deterministic autofill | Improve resume extraction, name components, and the mapping of verified profile data to form fields. |
+| AI assistance | Improve prompt quality, response grounding, and consistency. Evaluate retrieval-augmented generation (RAG) on representative application questions. |
+| Candidate knowledge | Improve how source evidence, preferences, and conflicting records are represented. Make remembered answers easier to find, review, and update. |
+| Form compatibility | Improve logical question detection, option matching, dynamic and multi-page forms, and resume uploads across sites and browsers. |
+| Quality and usability | Expand regression fixtures, benchmark accuracy and performance, and improve onboarding, review controls, and accessibility. |
 
-Keep new product phases separate from maintenance. Never automate submission. See [Testing](TESTING.md) for measurement limits.
+See the [architecture](ARCHITECTURE.md) for the current implementation and the [product spec](PRODUCT_SPEC.md) for the original phased design.

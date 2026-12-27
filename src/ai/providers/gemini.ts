@@ -42,7 +42,7 @@ export const geminiProvider: AiProvider = {
           maxOutputTokens: request.maxOutputTokens
         }
       },
-      request.beforePost
+      request.beforePost, request.signal
     )) as {
       candidates?: {
         finishReason?: string;

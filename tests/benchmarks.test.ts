@@ -135,9 +135,12 @@ describe('curated evaluation', () => {
       const field = classifyField(setup.field),
         item = buildFillPlan([field], setup.knowledge)[0];
       const writes = item?.status === 'ready' && item.autoFillEligible === true;
+      const proposed = setup.field.multiple ? item?.value.split(', ').join('; ') : item?.matchedOption || item?.value;
       const correct =
-        spec.expected_action === 'fill'
-          ? writes && item.value === spec.expected_value
+        spec.expected_action === 'preserve'
+          ? !writes && item?.status === 'existing' && item.displayValue === setup.field.currentValue
+          : spec.expected_action === 'fill'
+          ? writes && proposed === spec.expected_value
           : spec.expected_action === 'exclude'
             ? field.status === 'ignored' && !item
             : spec.expected_action === 'ask' || spec.expected_action === 'manual'
@@ -155,7 +158,7 @@ describe('curated evaluation', () => {
         actual: {
           classification: field.canonical ?? null,
           status: item?.status ?? field.status,
-          value: writes ? item.value : null
+          value: writes ? proposed : null
         },
         reason: correct ? null : 'Requires root-cause investigation; not classified as an AI requirement'
       };
@@ -178,7 +181,8 @@ describe('curated evaluation', () => {
     writeFileSync('benchmark-results/curated.json', JSON.stringify({ categories, rows }, null, 2));
     expect(rows).toHaveLength(500);
     expect(new Set(rows.map((r) => r.id)).size).toBe(500);
-    // Enumeration integrity only. A green runner is NOT a claim that its cases pass.
+    expect(rows.filter(r => ['incorrect_answer', 'missing_capability'].includes(r.outcome))).toEqual([]);
+    expect(rows.filter(r => r.outcome !== 'not_implemented').length).toBeGreaterThanOrEqual(160);
   });
 });
 

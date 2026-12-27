@@ -393,7 +393,9 @@ export function clearResumeAiCache() {
 }
 export async function requestResumeInterpretation(
   source: Source,
-  expectedRevision?: string
+  expectedRevision?: string,
+  signal?: AbortSignal,
+  onRequest?: () => void
 ): Promise<ResumeResponse & { cacheHit: boolean; truncated: boolean }> {
   const { text, truncated } = truncateResumeText(minimizeResumeText(source.normalizedText || source.text));
   if (!text) throw Error('No readable resume text. Import a searchable copy after OCR.');
@@ -405,9 +407,15 @@ export async function requestResumeInterpretation(
   const cached = resumeCache.get(cacheKey);
   if (cached) return { ...cached, truncated, cacheHit: true };
   {
+    signal?.throwIfAborted();
+    const requestId = crypto.randomUUID();
+    const cancel = () => void aiMessage('cancel-resume', { requestId }).catch(() => {});
+    signal?.addEventListener('abort', cancel, { once: true });
+    onRequest?.();
     const raw = await aiMessage<{ result: unknown; usage: unknown; revision?: string }>('resume', {
-      body: { sourceId: source.id, text, revision: status.revision }
-    });
+      requestId, body: { sourceId: source.id, text, revision: status.revision }
+    }).finally(() => signal?.removeEventListener('abort', cancel));
+    signal?.throwIfAborted();
     const latest = await aiStatus();
     if (
       !latest.unlocked ||

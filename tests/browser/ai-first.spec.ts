@@ -134,13 +134,13 @@ test('simplified AI settings show honest status, keep auto-AI toggle on by defau
   });
 });
 
-test('bulk review lists source details and keeps explicitly excluded AI claims pending', async () => {
+test('one profile review preserves evidence and keeps uncertain AI claims pending', async () => {
   await withRoute(jobUrl, '<h1>Engineer</h1><form><label>Why hire you?<textarea></textarea></label></form>', async (site, worker, extUrl) => {
     const state = sampleState();
     state.knowledge!.provenance = {
       ...state.knowledge!.provenance,
       'education.0': { origin: 'resume-extracted', sourceId: 'doc-1', excerpt: 'B.Tech CSE, Central Engineering Institute' },
-      'projects.0': { origin: 'ai-generated', sourceId: 'doc-1', excerpt: 'StreamCache distributed cache' }
+      'projects.0': { origin: 'ai-generated', sourceId: 'doc-1', uncertain: true, excerpt: 'StreamCache distributed cache' }
     } as any;
     await worker.evaluate(async (candidate) => chrome.storage.local.set({ candidate }), state);
     const panel = await site.context().newPage();
@@ -149,23 +149,21 @@ test('bulk review lists source details and keeps explicitly excluded AI claims p
 
     const dialog = panel.locator('dialog.import-review');
     await expect(dialog).toBeVisible();
-    await expect(dialog.locator('#review-title')).toHaveText('Review your extracted profile');
-    await expect(dialog).toContainText('Uncheck anything');
-    await expect(dialog).toContainText('Education');
-    await expect(dialog).toContainText('Projects');
-    await expect(dialog).toContainText('StreamCache distributed cache');
-    await expect(dialog.locator('[data-path="education.0.institution"]')).toBeChecked();
-    for (const box of await dialog.locator('[data-path^="projects.0."]').all()) await box.uncheck();
-    await expect(dialog.getByRole('button', { name: 'Go back and edit' })).toBeVisible();
-    await dialog.getByRole('button', { name: 'Confirm and continue' }).click();
+    await expect(dialog.locator('#review-title')).toHaveText('Have you reviewed your profile?');
+    await expect(dialog.locator('input')).toHaveCount(0);
+    await expect(dialog).not.toContainText('StreamCache distributed cache');
+    await expect(panel.locator('#profile')).toContainText('Education');
+    await expect(panel.locator('#profile')).toContainText('Projects');
+    await expect(dialog.getByRole('button', { name: 'Review again' })).toBeVisible();
+    await dialog.getByRole('button', { name: 'Yes, learn my profile' }).click();
 
     await expect(dialog).toBeHidden();
     const saved = await worker.evaluate(
       async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge.provenance
     );
-    // Explicit exclusions survive the entire save and reload.
+    // Uncertain claims survive the entire save and reload.
     expect(saved['education.0'].origin).toBe('user-reviewed');
-    expect(saved['projects.0'].origin).toBe('ai-generated');
+    expect(saved['projects.0']).toMatchObject({origin:'ai-generated', uncertain:true, excerpt:'StreamCache distributed cache'});
 
     await panel.locator('#open-profile-btn').click();
     // Detailed source excerpt remains accessible in profile management.
@@ -174,7 +172,7 @@ test('bulk review lists source details and keeps explicitly excluded AI claims p
   });
 });
 
-test('AI sends unresolved descriptive and dropdown questions, holds for approval, flags unknown postal code, and detects website rejection', async () => {
+test('AI sends unresolved descriptive and dropdown questions, respects disabled autofill, flags unknown postal code, and detects website rejection', async () => {
   await withRoute(
     jobUrl,
     `<h1>Software Engineer at StackCart</h1>
@@ -183,6 +181,8 @@ test('AI sends unresolved descriptive and dropdown questions, holds for approval
        <select id="pos"><option value="">Choose</option><option>Software Engineer</option><option>Designer</option></select>
        <label for="deg">Highest degree</label>
        <select id="deg"><option value="">Choose</option><option>Bachelor's Degree</option><option>Master's Degree</option><option>PhD</option></select>
+       <label for="level">Education level category</label>
+       <select id="level"><option value="">Choose</option><option>Undergraduate</option><option>Postgraduate</option></select>
        <label for="mode">Preferred work mode</label>
        <select id="mode"><option value="">Choose</option><option>Work from home</option><option>Hybrid</option></select>
        <label for="postal">Postal code</label>
@@ -243,11 +243,11 @@ test('AI sends unresolved descriptive and dropdown questions, holds for approval
                 clarificationRequired: false
               };
             }
-            if (q.text.includes('degree')) {
+            if (q.text.includes('Education level')) {
               return {
                 questionId: q.id,
                 interpretation: { intent: 'Map degree', requiredInformation: ['education'], jobDependent: false, expectedFormat: 'option', constraints: [] },
-                proposedAnswer: "Bachelor's Degree",
+                proposedAnswer: 'Undergraduate',
                 answerType: 'reasonable-inference',
                 supportingEvidenceIds: ['education.0'],
                 provenance: 'reasonable-inference',
@@ -307,7 +307,8 @@ test('AI sends unresolved descriptive and dropdown questions, holds for approval
       const cards = panel.locator('.ai-review-item');
       await expect(cards).toHaveCount(2, { timeout: 9000 });
       await expect(site.locator('#pos')).toHaveValue('Software Engineer');
-      await expect(site.locator('#deg')).toHaveValue('');
+      await expect(site.locator('#deg')).toHaveValue("Bachelor's Degree");
+      await expect(site.locator('#level')).toHaveValue('');
       await expect(site.locator('#mode')).toHaveValue('Work from home');
       await expect(site.locator('#fit')).toHaveValue('');
 
@@ -315,6 +316,7 @@ test('AI sends unresolved descriptive and dropdown questions, holds for approval
       await expect(site.locator('#email')).toHaveValue('samira@example.test');
       const sent = await worker.evaluate(() => (globalThis as any).__sentBatch);
       expect(sent).toHaveLength(1);
+      expect(sent[0].questions.map((entry:any) => entry.question.text)).toEqual(['Education level category','Why should we hire you?']);
       expect(JSON.stringify(sent)).not.toContain('samira@example.test');
       expect(JSON.stringify(sent)).not.toContain('9876543210');
 
@@ -331,15 +333,19 @@ test('AI sends unresolved descriptive and dropdown questions, holds for approval
       await expect(diag).not.toContainText('sk-proj-synthetic1234567890');
       await expect(diag).not.toContainText('samira@example.test');
 
-      // Edit fit answer before approving and verify actual page values match
+      // With automatic AI disabled, use a suggestion and edit it on the site.
       const fitCard = cards.filter({ hasText: 'Why should we hire you?' });
       const editedFit = 'I built Node.js APIs and a Redis caching layer in StreamCache.';
-      await fitCard.locator('textarea').fill(editedFit);
-      await panel.getByRole('button', { name: 'Approve selected & fill' }).click();
+      await expect(fitCard.locator('textarea, input')).toHaveCount(0);
+      await fitCard.getByRole('button', { name: 'Fill on website' }).click();
+      await expect(site.locator('#fit')).not.toHaveValue('');
+      await site.fill('#fit', editedFit);
+      await cards.filter({hasText: 'Education level category'}).getByRole('button', { name: 'Fill on website' }).click();
 
       await expect(site.locator('#pos')).toHaveValue('Software Engineer');
       await expect(site.locator('#deg')).toHaveValue("Bachelor's Degree");
       await expect(site.locator('#mode')).toHaveValue('Work from home');
+      await expect(site.locator('#level')).toHaveValue('Undergraduate');
       await expect(site.locator('#fit')).toHaveValue(editedFit);
       expect(await site.evaluate(() => (window as any).sent)).toBeUndefined();
     },
@@ -381,7 +387,7 @@ test('confirmed submission saves edited AI learned answer and Hybrid RAG retriev
         candidate,
         applypilotSettings: {
           autoFillEnabled: true,
-          autoFillAiAnswers: false,
+          autoFillAiAnswers: true,
           developerMode: true,
           aiEnabled: true,
           aiFirst: true,
@@ -435,11 +441,9 @@ test('confirmed submission saves edited AI learned answer and Hybrid RAG retriev
     const panel = await context.newPage();
     await panel.goto(extUrl);
 
-    const card = panel.locator('.ai-review-item').first();
-    await expect(card).toBeVisible({ timeout: 9000 });
+    await expect(site.locator('#fault')).toHaveValue('StreamCache uses quorum replication.', { timeout: 9000 });
     const edited = 'I use quorum replication and Redis queues in StreamCache to recover from failures.';
-    await card.locator('textarea').fill(edited);
-    await card.getByRole('button', { name: 'Approve & fill' }).click();
+    await site.fill('#fault', edited);
     await expect(site.locator('#fault')).toHaveValue(edited);
     await expect(panel.locator('#completed-section')).toContainText('1', { timeout: 5000 });
 
@@ -462,7 +466,7 @@ test('confirmed submission saves edited AI learned answer and Hybrid RAG retriev
     // Open second application at BetaCorp — Hybrid RAG must retrieve the edited learned answer semantically!
     await site.goto(job2Url);
     await panel.goto(extUrl);
-    await expect(panel.locator('.ai-review-item')).toHaveCount(1, { timeout: 9000 });
+    await expect(site.locator('#recovery')).toHaveValue('StreamCache uses quorum replication.', { timeout: 9000 });
     const requests = await worker.evaluate(() => (globalThis as any).__learnRequests);
     expect(requests.length).toBeGreaterThanOrEqual(2);
     expect(JSON.stringify(requests.at(-1))).toContain('approved-answer:');
@@ -604,7 +608,9 @@ test('website choice unlocks a fit draft for review and native edits survive reo
       await expect(fitDraft).toBeVisible({ timeout: 9000 });
       expect((await batches()).slice(before)).toEqual([['What makes you a good fit for this role?']]);
       await expect(site.locator('#fit')).toHaveValue('');
-      await panel.getByRole('button', { name: 'Approve selected & fill' }).click();
+      await fitDraft.getByRole('button', { name: 'Fill on website' }).click();
+      await expect(fitDraft).toHaveCount(0);
+      await panel.getByRole('button', { name: 'Fill on website' }).click();
       await expect(site.locator('#fit')).toHaveValue(/StreamCache/);
       await expect(site.locator('#deg')).toHaveValue("Bachelor's Degree (B.Tech / B.E.)");
       await expect(site.locator('#postal')).toHaveValue('');
@@ -633,6 +639,12 @@ test('auto-fill AI answers writes verified grounded and general answers by defau
        <textarea id="kafka"></textarea>
        <label for="paper">Share one research paper on LLMs with a link and reason.</label>
        <textarea id="paper"></textarea>
+       <label>Why do you want to join this company?<textarea id="motivation"></textarea></label>
+       <fieldset><legend>Which database did you use in the StreamCache project?</legend>
+         <label><input id="db" type="radio" name="db" value="pg">PostgreSQL</label>
+         <label><input type="radio" name="db" value="other">MongoDB</label>
+       </fieldset>
+       <label>How does Kafka work?<textarea id="rejected" oninput="this.dataset.attempted='true';setTimeout(()=>this.value='',25)"></textarea></label>
        <label for="legal">I certify these statements are true and authorize a background check.</label>
        <textarea id="legal"></textarea>
        <button type="submit">Submit application</button>
@@ -679,6 +691,22 @@ test('auto-fill AI answers writes verified grounded and general answers by defau
                 clarificationRequired: false
               };
             }
+            if (q.text.includes('Which database')) {
+              return {
+                questionId: q.id,
+                interpretation: { intent: 'Project database', requiredInformation: ['projects'], jobDependent: false, expectedFormat: 'option', constraints: [] },
+                proposedAnswer: 'PostgreSQL',
+                answerType: 'option-mapping',
+                supportingEvidenceIds: ['projects.0'],
+                provenance: 'evidence-backed',
+                confidence: 'high',
+                inferenceExplanation: '',
+                unresolvedReason: '',
+                unsupportedClaims: [],
+                uncertainClaims: [],
+                clarificationRequired: false
+              };
+            }
             if (q.text.includes('paper')) {
               return {
                 questionId: q.id,
@@ -701,7 +729,9 @@ test('auto-fill AI answers writes verified grounded and general answers by defau
               proposedAnswer:
                 count > 1
                   ? 'My StreamCache project combines Redis caching and Kafka queues for backend workloads.'
-                  : 'I built StreamCache using Redis, Kafka, and PostgreSQL for backend services.',
+                  : q.text.includes('join')
+                    ? 'I would bring my StreamCache experience with Redis caching to the backend engineering role.'
+                    : 'I built the Redis caching layer and Kafka background queue. StreamCache uses PostgreSQL.',
               answerType: 'contextual-narrative',
               supportingEvidenceIds: ['projects.0'],
               provenance: 'evidence-backed',
@@ -727,19 +757,33 @@ test('auto-fill AI answers writes verified grounded and general answers by defau
       // Evidence-backed fit answer and general technical answer auto-fill directly.
       await expect(site.locator('#fit')).toHaveValue(/StreamCache/, { timeout: 9000 });
       await expect(site.locator('#kafka')).toHaveValue(/event streams/);
-      // Paper reference stays for human review; legal certification stays empty.
-      await expect(site.locator('#paper')).toHaveValue('');
+      // The verified paper reference fills while legal certification stays empty.
+      await expect(site.locator('#paper')).toHaveValue(/1706.03762/);
       await expect(site.locator('#legal')).toHaveValue('');
-      await expect(panel.locator('.ai-review-item').filter({ hasText: 'research paper' })).toBeVisible();
+      await expect(panel.locator('.ai-review-item')).toHaveCount(0);
 
       const completed = panel.locator('#completed-section');
-      await expect(completed).toContainText('Completed fields (2)');
-      await expect(completed).toContainText('AI-generated · Review');
+      await expect(site.locator('#motivation')).toHaveValue(/StreamCache.*backend engineering role/);
+      await expect(site.locator('#db')).toBeChecked();
+      await expect(site.locator('#rejected')).toHaveAttribute('data-attempted', 'true');
+      await expect(site.locator('#rejected')).toHaveValue('');
+      await expect(completed).not.toContainText('How does Kafka work?');
+      await expect(completed).toContainText('Completed fields (5)');
+      await expect(completed).toContainText('Generated and filled by AI');
+
+      await site.locator('#kafka').fill('Kafka distributes event streams to consumers.');
+      await expect(completed).toContainText('Edited on website');
+      await panel.locator('#rescan-btn').click();
+      await expect(completed).toContainText('Kafka distributes event streams to consumers.');
+      await expect(site.locator('#kafka')).toHaveValue('Kafka distributes event streams to consumers.');
+      expect(await worker.evaluate(() => (globalThis as any).__autoCount)).toBe(1);
 
       // Expand the fit completed row to inspect collapsed evidence, undo & regenerate.
       const fitRow = completed.locator('.ui-done-row').filter({ hasText: 'Why should we hire you?' });
       await fitRow.locator('> summary').click();
       await expect(fitRow).toContainText('Supporting evidence');
+      await fitRow.getByRole('button', {name:'View or edit on website'}).click();
+      await expect(site.locator('#fit')).toBeFocused();
       await fitRow.getByRole('button', { name: 'Regenerate' }).click();
       await expect(site.locator('#fit')).toHaveValue(/combines Redis caching/, { timeout: 9000 });
 
@@ -791,4 +835,60 @@ test('page rules prohibiting AI prevent automatic AI requests and generation', a
       await expect(site.locator('#fit')).toHaveValue('');
     }
   );
+});
+
+test('one long modal prompt survives wrappers, retries only the incomplete draft and verifies the editable answer', async () => {
+  const context = 'Delivery can be delayed during a traffic spike. '.repeat(94).trim();
+  const answer = 'I would design a queue for the API because workers can drain a backlog safely. I would test recovery by interrupting workers. The trade-off is higher latency during bursts.';
+  await withRoute(jobUrl, `<h1>Messaging Engineer</h1><dialog open><form onsubmit="window.sent=true;return false">
+    <section><h3>How would you design a resilient delivery API?</h3><p>${context}</p>
+    <ul><li>Explain testing.</li><li>Discuss trade-offs.</li></ul>
+    <div><div><textarea id="design" aria-label="Your answer" aria-describedby="limit"></textarea></div></div>
+    <small id="limit">Maximum 90 words</small></section>
+    <label>Email<input id="email" type="email"></label>
+    <label>Other notes<textarea id="notes">Keep my own answer</textarea></label>
+    <button type="submit">Submit application</button></form></dialog>`, async (site, worker, extUrl) => {
+    await worker.evaluate(async ({candidate, answer}) => {
+      await chrome.storage.local.set({candidate,applypilotSettings:{
+        autoFillEnabled:true,aiEnabled:true,aiFirst:true,pageAiConsent:true
+      }});
+      await chrome.storage.session.set({applypilotAiSession:{
+        provider:'openai',model:'gpt-test',key:'synthetic-only',sessionOnly:true,revision:'v-long'
+      }});
+      const calls: any[] = (globalThis as any).__long = [];
+      globalThis.fetch = async (_input, init) => {
+        const payload = JSON.parse(JSON.parse(String(init!.body)).input);
+        calls.push(payload.questions);
+        const results = payload.questions.map(({question:q}:any) => ({
+          questionId:q.id, interpretation:{intent:'Design',requiredInformation:['testing','trade-offs'],
+            jobDependent:false,expectedFormat:'paragraph',constraints:[]},
+          proposedAnswer:calls.length === 1 ? 'I would use a queue because it can absorb sudden traffic spikes without blocking the API.' : answer,
+          supportingEvidenceIds:[],answerType:'general-knowledge',provenance:'general-knowledge',confidence:'high',
+          inferenceExplanation:'', unresolvedReason:'', unsupportedClaims:[],uncertainClaims:[],clarificationRequired:false
+        }));
+        return Response.json({status:'completed',output:[{content:[{type:'output_text',text:JSON.stringify({results})}]}],
+          usage:{input_tokens:100,output_tokens:40}});
+      };
+    }, {candidate:sampleState(), answer});
+    const panel = await site.context().newPage();
+    await panel.goto(extUrl);
+    await expect(site.locator('#design')).toHaveValue(answer, {timeout:9000});
+    await expect(site.locator('#email')).toHaveValue('samira@example.test');
+    await expect(site.locator('#notes')).toHaveValue('Keep my own answer');
+    await expect(panel.getByText(/Review AI drafts on the website/)).toBeVisible();
+    await site.locator('#design').fill('My own revised design.');
+    await panel.locator('#rescan-btn').click();
+    await expect(panel.locator('#completed-section')).toContainText('My own revised design.');
+    await expect(site.locator('#design')).toHaveValue('My own revised design.');
+    const calls = await worker.evaluate(() => (globalThis as any).__long);
+    expect(calls.map((c:any[])=>c.length)).toEqual([1,1]);
+    for (const [{question}] of calls) {
+      expect(question.text).toContain(context);
+      expect(question.text).toContain('• Explain testing. • Discuss trade-offs.');
+      expect(question.description).toContain('Maximum 90 words');
+      expect(question.limits.wordLimit).toBe(90);
+    }
+    expect(JSON.stringify(calls)).not.toContain('samira@example.test');
+    expect(await site.evaluate(() => (window as any).sent)).toBeFalsy();
+  });
 });

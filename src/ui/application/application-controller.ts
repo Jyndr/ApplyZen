@@ -139,7 +139,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
   >();
   const learning = new LearningSession();
-  const confirmingPhone = new Map<string, string>();
   let reviewAnswers: LearnedAnswer[] = [];
   const reviewSelected = new Set<string>();
   const reviewValues = new Map<string, string>();
@@ -159,6 +158,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   const aiReviewDrafts = new Map<string, string>();
   const aiRejected = new Set<string>();
   const autoWritten = new Set<string>();
+  const userEditedKeys = new Set<string>();
   const aiApproved = new Set<string>();
   const pageAiAttempts = new Map<string, number>();
   const bootstrappedResumeHashes = new Map<string, string>();
@@ -172,7 +172,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   let config: AiStatus | undefined;
   let aiStage = '';
   const aiUsage = new Map<string, { inputTokens: number; outputTokens: number; latencyMs: number }>();
-  const omitted = new Set<string>();
   function isAiFirstActive() {
     return !!(
       settings.aiEnabled &&
@@ -236,6 +235,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           await chrome.storage.local.set({ applypilotAiMetrics: all });
         }
       : undefined;
+  let submissionAttempted = false;
   let phase: WorkflowPhase = 'idle';
   let sessionActive = false;
   let savingLearning = false;
@@ -254,6 +254,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   let lastTransitionAt = 0;
   let knownJobTitle = '';
   let knownCompany = '';
+  let knownJob: { identity: string; description: string } | undefined;
   let submittedMeta: SubmissionMetadata | undefined;
   let recentDashboardSessions: ApplicationSessionRecord[] = [];
   let dashboardHistoryCount = 0;
@@ -390,7 +391,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const key = aiPageKey();
     if (currentPage === key) return;
     currentPage = key;
-    omitted.clear();
     aiSuggestions.clear();
     aiFilledMeta.clear();
     autoWritten.clear();
@@ -402,7 +402,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
 
   function queueSessionSnapshot(state: ApplicationSessionRecord['submissionState'] = 'active', immediate = false) {
-    if (!activeSessionId || !allQuestions.length) return;
+    if (!activeSessionId || !allQuestions.length || phase === 'submitted' ||
+        (state === 'active' && (phase === 'submitting' || phase === 'unconfirmed' || phase === 'submission-failed'))) return;
     const now = new Date().toISOString(),
       app = application(),
       pageId = aiPageKey(),
@@ -435,8 +436,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               aiSuggestion: suggestion?.result.proposedAnswer || undefined,
               aiApproved: item ? aiApproved.has(item.key) && !autoWritten.has(item.key) : undefined,
               aiRejected: item ? aiRejected.has(item.key) : undefined,
-              userEditedAnswer: item ? aiReviewDrafts.get(item.key) || drafts.get(item.key) : undefined,
-              filledValue: outcome?.value,
+              userEditedAnswer: learning.websiteAnswer(q, app) ?? (item ? aiReviewDrafts.get(item.key) || drafts.get(item.key) : undefined),
+              filledValue: learning.websiteAnswer(q, app) ?? (outcome?.ok ? outcome.value : undefined),
               fillAccepted: outcome?.ok,
               validationFailure:
                 (item && validationErrors.get(item.key)) ||
@@ -605,6 +606,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         }
       }
       if (s && !('validationError' in s.result) && s.result.proposedAnswer) {
+        learning.recordGeneratedAnswer(q.originalText, s.result.proposedAnswer, s.result.supportingEvidenceIds, mapped);
         aiFilledMeta.set(mapped, {
           request: s.request,
           result: s.result,
@@ -649,15 +651,16 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     ).catch(() => undefined);
     return activeResumeIntel;
   }
-  function aiCandidates(includeIntel = true) {
+  function aiCandidates(includeIntel = true, targetKey?: string) {
     if (!savedState || !sessionActive || [...frameResults.values()].some(r => r.optionalContext?.prohibitsAi)) return [];
     const app = application(),
       primary = primaryFrame(frameResults),
-      description = primary?.optionalContext?.descriptionPreview || '';
+      description = primary?.optionalContext?.descriptionPreview || (knownJob?.identity === app.identity ? knownJob.description : '');
     const activeResume = selectedResume();
     if (isAiFirstActive()) {
       const firstPlan = prepareAiFirstPagePlan(allQuestions, plan, savedState, app, answers, {
         jobDescription: description,
+        targetKey,
         websiteFacts: websiteContext?.identity === app.identity ? websiteContext.facts : undefined,
         resumeSource: activeResume,
         resumeIntelligence:
@@ -668,7 +671,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         primaryFrameId: primary?.diagnostics.frameId,
         drafts
       });
-      if (import.meta.env.MODE === 'diagnostics') lastRagSummary = firstPlan.ragSummary;
+      if (!targetKey && import.meta.env.MODE === 'diagnostics') lastRagSummary = firstPlan.ragSummary;
       return firstPlan.candidates.map((c) => {
         if (c.request) {
           c.request.applicationIdentity = activeSessionId;
@@ -686,11 +689,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         }
       : undefined;
     return allQuestions.map((q, index) => {
+      if (targetKey && q.controlKey !== targetKey) return { q, reason: 'Outside target' };
       const item = plan.find((p) => p.key === q.controlKey);
       if (!item || q.frameId !== primary?.diagnostics.frameId)
         return { q, item, reason: 'Outside the active form' };
       if (drafts.has(item.key)) return { q, item, reason: 'Candidate draft' };
-      const { request, reason, localOnly } = prepareAiRequest(
+      const { request, reason, localOnly, verifiedIds } = prepareAiRequest(
         q,
         item,
         savedState!,
@@ -705,12 +709,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         request.applicationSession = page;
         request.question.id = 'q' + (index + 1);
       }
-      return { q, item, request, reason };
+      return { q, item, request, reason, verifiedIds };
     });
   }
   function eligibleAiQuestions(includeIntel = true, candidates = aiCandidates(includeIntel)) {
     return candidates.filter(
-      (e): e is { q: UniversalQuestion; item: FillPlanItem; request: AiRequest; reason: string } =>
+      (e): e is typeof e & { item: FillPlanItem; request: AiRequest } =>
         !!e.request
     );
   }
@@ -723,7 +727,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     if (!settings.pageAiConsent) return 'Consent required · Allow sending questions & evidence in Settings';
     if (aiStage) return aiStage;
     if (aiFailure) return 'Provider request failed';
-    if (!eligible.length) return 'No eligible answerable questions';
+    if (!eligible.length && !aiFilledMeta.size) return 'No eligible answerable questions';
     if (aiSuggestions.size || aiFilledMeta.size) {
       if (
         eligible.some(
@@ -733,9 +737,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             !aiApproved.has(e.item.key)
         )
       )
-        return 'Suggestions ready · Review before filling';
+        return 'Suggestions ready';
       if (aiFilledMeta.size > 0)
-        return `Auto-filled ${aiFilledMeta.size} answer${aiFilledMeta.size === 1 ? '' : 's'} · Review & edit below`;
+        return `Auto-filled ${aiFilledMeta.size} answer${aiFilledMeta.size === 1 ? '' : 's'} · Edit on the website`;
       return [...aiSuggestions.values()].some((s) => 'validationError' in s.result)
         ? 'Needs your input · Add your own answers'
         : 'Needs your input · Add your own answers';
@@ -760,7 +764,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const needsRequest = (e: { item: FillPlanItem; request: AiRequest }) => {
       if (regenerateKey) return regenerateKey === e.item.key;
       const old = aiSuggestions.get(e.item.key);
-      if (aiApproved.has(e.item.key)) return false;
+      if (aiApproved.has(e.item.key) || userEditedKeys.has(e.item.key)) return false;
       // A rejection belongs to the reviewed evidence. An updated role or uncovered
       // preference may make the same website question answerable on a later pass.
       const previous = requestedRows.get(e.item.key);
@@ -840,6 +844,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           resumeBootstrap,
           {
             aiFirst,
+            siteScope: JSON.stringify([activeTabId, identity, eligible.map(e => [e.q.documentId, e.q.controlKey])]),
             regenerate: !!regenerateKey,
             appRole: primaryFrame(frameResults)?.optionalContext?.jobTitle,
             budget: modelContextBudget(config.provider, config.model)
@@ -897,12 +902,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           if (pageKey !== currentPage || navGen !== navigationGeneration || !sessionActive || phase !== 'active' ||
               !settings.autoFillEnabled || settings.autoFillAiAnswers === false || !settings.pageAiConsent || !settings.aiEnabled) break;
           const key = e.item.key;
-          const live = aiCandidates().find(c => c.item?.key === key);
+          const live = aiCandidates(true, key).find(c => c.item?.key === key);
           const suggestion = aiSuggestions.get(key);
           if (!live?.request || !suggestion || 'validationError' in suggestion.result || !live.item || aiRejected.has(key) || aiApproved.has(key) ||
-              omitted.has(key) || aiReviewDrafts.has(key) || activeFills.has(key) ||
+              userEditedKeys.has(key) || aiReviewDrafts.has(key) || activeFills.has(key) ||
               aiCacheKey(live.request) !== aiCacheKey(suggestion.request)) continue;
-          const ids = 'verifiedIds' in live ? live.verifiedIds as string[] : [];
+          const ids = live.verifiedIds;
           if (!canAutomaticallyFill(live.q, live.item, live.request, suggestion.result, ids || [])) continue;
           const value = suggestion.result.proposedAnswer;
           const reply = await generatedChange(live.q, value, false);
@@ -914,6 +919,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             aiApproved.add(key);
             autoWritten.add(key);
             aiFilledMeta.set(key, { ...suggestion, originalAnswer: value });
+          }
+          else if (reply?.result && !reply.result.questions.some((q: UniversalQuestion) => q.controlKey === key && q.currentValue && q.currentValue !== value)) {
+            outcomes.set(key, { value, ok: false, reason: reply.reason || 'Check the website value.', byApplyZen: true, verification: reply.verification });
+            aiRejected.add(key);
           }
           if (reply?.result) { adoptFrameResult(live.q.frameId, reply.result); mergeFrameResults(); rebuildPlan(); }
         }
@@ -959,6 +968,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       company: submittedMeta?.company || primary?.optionalContext?.company || '',
       questionCount: allQuestions.length,
       phase,
+      checkSubmission: phase === 'submitting' || phase === 'unconfirmed',
       suspended,
       stopped,
       updatedAt: Date.now(),
@@ -975,6 +985,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
 
   function scheduleAutoFill() {
+    if (!sessionActive || phase !== 'active') return;
     const hasAutoFillable = () =>
       plan.some(
         (p) =>
@@ -999,8 +1010,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     visitedUrls.clear();
     websiteContext = undefined;
     requestedRows.clear();
+    userEditedKeys.clear();
     currentPage = '';
     sessionActive = false;
+    submissionAttempted = false;
     phase = nextPhase;
     activeSessionId = '';
     reloadPendingUrl = '';
@@ -1023,6 +1036,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       submittedMeta = undefined;
       knownJobTitle = '';
       knownCompany = '';
+      knownJob = undefined;
     }
     fieldFrameMap.clear();
     plan = [];
@@ -1031,7 +1045,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     resumeOverrides.clear();
     resumeChoice = undefined;
     queuedFills.clear();
-    confirmingPhone.clear();
     drafts.clear();
     validationErrors.clear();
     optionalQuestionsOpen = undefined;
@@ -1072,7 +1085,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       existingValue: false,
       currentValue: ''
     } as DetectedField;
-    const planned = savedState?.knowledge ? buildFillPlan([field], savedState.knowledge)[0] : undefined;
+    const planned = savedState?.knowledge && (a.canonical !== 'whatsapp' || savedState.knowledge.whatsapp)
+      ? buildFillPlan([field], savedState.knowledge)[0] : undefined;
     const matchesProfile =
       !!planned?.autoFillEligible &&
       (answersEquivalent(planned.value || '', a.value, {
@@ -1141,7 +1155,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       activeRegionInfo,
       fieldFrameMap
     } = frames);
-    if (sessionActive && phase !== 'submitted' && phase !== 'unconfirmed') {
+    if (sessionActive && phase === 'active' &&
+        ![...frameResults.values()].some(r => r.submissionOutcome?.status === 'verified')) {
       const app = application();
       learning.observe(allQuestions, app, 'website', new Set());
     }
@@ -1150,7 +1165,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const failedOutcome = [...frameResults.values()]
       .map((r) => r.submissionOutcome)
       .find((o) => o?.status === 'failed');
-    if (failedOutcome && (phase === 'submitting' || phase === 'active')) {
+    if (failedOutcome && ['submitting', 'unconfirmed', 'active', 'validation-failed'].includes(phase)) {
       clearNavTimer();
       cancelPendingAi();
       lastSubmissionOutcome = failedOutcome;
@@ -1167,7 +1182,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       phase = 'submission-failed';
       lastActionNote = failedOutcome.message || 'Submission failed on the website.';
       if (activeSessionId) {
-        void markApplicationSession(activeSessionId, 'unconfirmed', failedOutcome.evidence).catch(() => {});
+        void markApplicationSession(activeSessionId, 'failed', failedOutcome.evidence).catch(() => {});
       }
       onStatus(lastActionNote);
       emitState();
@@ -1176,7 +1191,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
     if (
       phase === 'submitting' ||
-      (phase === 'active' &&
+      (['active', 'unconfirmed', 'validation-failed', 'navigating', 'submission-failed'].includes(phase) &&
         [...frameResults.values()].some((r) => r.submissionOutcome?.status === 'verified'))
     ) {
       const outcome = [...frameResults.values()]
@@ -1200,11 +1215,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           confirmedBy: 'website',
           evidence: outcome.evidence
         };
-        const submissionKey = `${activeSessionId}:${outcome.referenceNumber || title}`;
+        const submissionKey = activeSessionId;
         if (!recordedSubmissions.has(submissionKey)) {
           recordedSubmissions.add(submissionKey);
           void recordHistory({
-            id: crypto.randomUUID(),
+            id: activeSessionId,
             title,
             company,
             origin: urlOrigin(activeTabUrl || p?.url),
@@ -1218,12 +1233,16 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         onStatus('Application submitted successfully.');
         return;
       }
-      if (allValidationIssues.length > 0) {
+      // An intact form with errors can be corrected. A reset form must stay
+      // frozen while the site prepares its receipt.
+      if ([...frameResults.values()].some(r => r.submissionOutcome?.validationBlocked)) {
         clearNavTimer();
         phase = 'validation-failed';
         lastActionNote = 'Fix the highlighted fields before submitting.';
         onStatus(lastActionNote);
+        void markApplicationSession(activeSessionId, 'failed', [lastActionNote]);
       }
+      return;
     } else if (phase === 'navigating') {
       const sig = stepSignature();
       if (sig !== lastStepSignature && allQuestions.length > 0) {
@@ -1248,24 +1267,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       lastActionNote = '';
     }
 
-    if (
-      phase === 'active' &&
-      !navTimer &&
-      [...frameResults.values()].some((r) => r.submissionOutcome?.status === 'unconfirmed')
-    ) {
-      navTimer = setTimeout(() => {
-        navTimer = undefined;
-        if (!sessionActive || phase !== 'active') return;
-        phase = 'unconfirmed';
-        lastSubmissionOutcome = {
-          status: 'unconfirmed',
-          evidence: ['No explicit confirmation was detected after the website submission action.']
-        };
-        render();
-      }, 2200);
-    }
-
     if (sessionActive && phase === 'active') {
+      if (primary?.application && primary.optionalContext?.descriptionPreview)
+        knownJob = { identity: primary.application.identity, description: primary.optionalContext.descriptionPreview };
       if (primary?.optionalContext?.jobTitle) knownJobTitle = primary.optionalContext.jobTitle;
       if (primary?.optionalContext?.company) knownCompany = primary.optionalContext.company;
       if (
@@ -1362,7 +1366,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       resumeOverrides,
       explicitResumeId
     });
-    if (plan.length) queueSessionSnapshot();
+    for (const item of plan) {
+      if (userEditedKeys.has(item.key) && item.status === 'ready') {
+        item.selected = item.autoFillEligible = false;
+        item.status = 'manual';
+        item.decision = 'abstain';
+        item.note = 'You edited this field. Complete it on the website.';
+      }
+    }
+    if (plan.length && phase === 'active') queueSessionSnapshot();
     if (activeSessionId && plan.length && currentPage) {
       const local = plan.filter(p => p.status === 'ready' && p.decision === 'autofill');
       const reused = local.filter(p => p.evidence?.some(e => e.startsWith('answer-memory:') && !e.endsWith(':stale')));
@@ -1476,7 +1488,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           learning.observe(
             (response.result as UniversalExtractionResult).questions.filter(q => q.controlKey === item.key),
             application(),
-            item.evidence?.includes('profile:phone') && /whats\s*app/i.test(item.label) ? 'website' : 'extension'
+            'extension'
           );
       } else {
         outcomes.set(item.key, {
@@ -1521,7 +1533,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     item: FillPlanItem,
     field: DetectedField,
     val: string,
-    input: HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement,
     options: string[],
     allowOverwrite: boolean
   ) {
@@ -1555,10 +1566,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       render();
       return;
     }
-    if (!val.trim() || !input.checkValidity()) {
+    if (!val.trim()) {
       const msg = options.length
         ? `Choose ${options.join(' or ')}.`
-        : input.validationMessage || 'Please enter a valid answer.';
+        : 'Please enter a valid answer.';
       validationErrors.set(item.key, msg);
       onStatus(`${item.label}: ${msg}`);
       render();
@@ -1617,16 +1628,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
   const renderUnansweredCard = questionEditor({
     validationErrors, aiSuggestions, focus: focusQuestion, copyText,
-    confirmPhone: async (q, item) => {
-      const field = allDetectedFields.find(f => f.key === item.key);
-      if (!field || field.existingValue || !plan.includes(item) || q.isConsent || activeFills.has(item.key)) return;
-      confirmingPhone.set(item.key, item.value);
-      try {
-        await fillValueDirect(q, item, field, item.value, [], false);
-      } finally {
-        confirmingPhone.delete(item.key);
-      }
-    }
   });
 
   function renderResumeUploadCard(entry: ResumeUploadRow): HTMLElement {
@@ -1997,8 +1998,19 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       permBanner.hidden = true;
     }
 
+    if (phase === 'submitting') {
+      footer.hidden = true;
+      const pending = document.createElement('p');
+      pending.id = 'submission-pending';
+      pending.setAttribute('role', 'status');
+      pending.textContent = submissionAttempted ? 'Submission attempted. Checking the website…' : 'Waiting for submission confirmation…';
+      output.append(pending);
+      emitState();
+      return;
+    }
     if (phase === 'submitted') {
       footer.hidden = true;
+      footer.replaceChildren();
       const confirmation = submissionReview({
           lastSubmissionOutcome,
           meta: submittedMeta,
@@ -2059,6 +2071,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               evidence: ['Candidate manually confirmed submission'],
               message: 'Submission confirmed by you on the website.'
             };
+            void recordHistory({ id: activeSessionId, title, company, origin: urlOrigin(activeTabUrl),
+              submittedAt, status: 'unconfirmed' }).catch(() => onStatus('Could not save application history.'));
             void stopScan(true, 'submitted');
             render();
           },
@@ -2269,6 +2283,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       validationErrors,
       aiSuggestions,
       aiRejected,
+      aiApproved,
       outcomes,
       filling
     });
@@ -2302,6 +2317,12 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     aiNote.setAttribute('aria-live', 'polite');
     aiNote.textContent = aiStatusText(eligibleRows);
     overview.append(aiNote);
+    if (completedRows.some(({ item, q }) => aiFilledMeta.get(item.key)?.originalAnswer === q.currentValue && q.currentValue)) {
+      const reminder = document.createElement('p');
+      reminder.className = 'review-warning';
+      reminder.textContent = 'Review AI drafts on the website before submitting. Edit any incorrect details.';
+      overview.append(reminder);
+    }
     if (config && (!config.configured || !config.unlocked)) {
       const setupCard = document.createElement('div');
       setupCard.id = 'ai-setup-required';
@@ -2339,7 +2360,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       retry.onclick = () => void requestPageAi(true);
       output.append(retry);
     }
-    // Consolidated filled answers review — editable by default when ApplyZen auto-filled answers.
+    // The website owns the editable value.
     if (completedRows.length > 0) {
       const hasAutoFilled = completedRows.some(
         (entry) => aiFilledMeta.has(entry.item.key) || !!outcomes.get(entry.item.key)?.byApplyZen
@@ -2357,7 +2378,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         const outcome = outcomes.get(entry.item.key);
         const stageLbl = entry.q.questionType === 'file' ? uploadStageLabel(entry.q.uploadStage || outcome?.uploadStage) : undefined;
         const aiMeta = aiFilledMeta.get(entry.item.key);
-        const row = renderCompletedRow(entry.q, entry.item, !!outcome?.byApplyZen || !!aiMeta, copyText, stageLbl);
+        const row = renderCompletedRow(entry.q, entry.item, !!outcome?.byApplyZen || (!!aiMeta && aiMeta.originalAnswer === entry.q.currentValue), copyText, stageLbl);
         row.dataset.fieldKey = entry.item.key;
         if (openCompletedKeys.has(entry.item.key)) (row as HTMLDetailsElement).open = true;
         const actions = document.createElement('div');
@@ -2365,13 +2386,13 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         const focus = document.createElement('button');
         focus.type = 'button';
         focus.className = 'btn-secondary btn-sm';
-        focus.textContent = 'Edit on website';
+        focus.textContent = aiMeta ? 'View or edit on website' : 'Edit on website';
         focus.onclick = () => void focusQuestion(entry.q);
         actions.append(focus);
         if (aiMeta) {
           const badge = document.createElement('small');
           badge.className = 'ui-ai-badge';
-          badge.textContent = 'AI-generated · Review';
+          badge.textContent = entry.q.currentValue === aiMeta.originalAnswer ? 'Generated and filled by AI' : 'Edited on website';
           row.querySelector('summary')?.append(badge);
           const evidence = document.createElement('details');
           if (openEvidenceKeys.has(entry.item.key)) evidence.open = true;
@@ -2385,7 +2406,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             evidence.append(excerpt);
           }
           if (evidence.childElementCount > 1) row.append(evidence);
-          if (autoWritten.has(entry.item.key) && entry.q.currentValue === aiMeta.originalAnswer) {
+          if (autoWritten.has(entry.item.key) && !userEditedKeys.has(entry.item.key) && entry.q.currentValue === aiMeta.originalAnswer &&
+              ['text', 'textarea', 'select'].includes(entry.q.questionType) && !entry.q.widgetAdapter) {
             for (const regenerate of [false, true]) {
               const button = document.createElement('button');
               button.type = 'button';
@@ -2425,19 +2447,18 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           reviewEntries,
           aiSuggestions,
           aiReviewDrafts,
-          omitted,
-          drafts,
           validationErrors,
           allDetectedFields,
           retry: () => void requestPageAi(true),
-          onEdit: persistReview,
+          focus: focusQuestion,
+          copyText,
           reject: (key) => {
             aiRejected.add(key);
             aiReviewDrafts.delete(key);
             persistReview();
             render();
           },
-          approve: async (entry, field, value, input) => {
+          approve: async (entry, field, value) => {
             const key = entry.item.key;
             if (
               page !== currentPage ||
@@ -2451,7 +2472,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
               learning.recordGeneratedAnswer(entry.q.originalText, suggestion.result.proposedAnswer,
                 suggestion.result.supportingEvidenceIds, key);
             }
-            await fillSingleItem(entry.q, entry.item, field, value, input, entry.q.options, false);
+            await fillSingleItem(entry.q, entry.item, field, value, entry.q.options, false);
             if (page !== currentPage || !outcomes.get(key)?.ok) return;
             const s = aiSuggestions.get(key);
             if (s) {
@@ -2686,7 +2707,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             canonical: a.canonical,
             options: a.options
           } as DetectedField;
-          const planned = savedState?.knowledge
+          const planned = savedState?.knowledge && (a.canonical !== 'whatsapp' || savedState.knowledge.whatsapp)
             ? buildFillPlan([{ ...field, existingValue: false, currentValue: '' }], savedState.knowledge)[0]
             : undefined;
           const matchesProfile =
@@ -2955,6 +2976,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       pendingUpdates.clear();
       sessionActive = true;
       phase = opts?.keepPhase || 'active';
+      if (phase === 'submitting') waitForReceipt(false);
 
       await Promise.all(
         frameIds.map(async (fId) => {
@@ -3085,14 +3107,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     // extraction events can start a second submission review.
     if (activeSessionId && allQuestions.length) void saveAiLedger(aiPageKey()).catch(() => {});
     if (nextPhase === 'submitted' && learningSessionCompleted) return;
-    queueSessionSnapshot(
-      nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' ? 'unconfirmed' : 'stopped'
-    );
+    // Confirmation pages and reset controls must not replace the final pre-submit values.
+    if (nextPhase !== 'submitted' && phase !== 'submitting' && phase !== 'unconfirmed' && phase !== 'submission-failed')
+      queueSessionSnapshot('stopped', true);
     const recordedId = activeSessionId,
       recordedEvidence = [...lastSubmissionOutcome.evidence];
     if (recordedId) {
       const state =
-        nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' ? 'unconfirmed' : 'stopped';
+        nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' || phase === 'unconfirmed'
+          ? 'unconfirmed' : phase === 'submission-failed' ? 'failed' : 'stopped';
       void markApplicationSession(recordedId, state, recordedEvidence).catch(() => {});
     }
     phase = nextPhase;
@@ -3210,7 +3233,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
       let count = 0;
       for (const [fId, payload] of byFrame) {
-        if (generation !== scanGeneration || !sessionActive) return;
+        if (generation !== scanGeneration || navGen !== navigationGeneration || !sessionActive) return;
         if (!payload.length) continue;
         const res = (await chrome.tabs.sendMessage(
           activeTabId,
@@ -3281,7 +3304,36 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
   }
 
+  function waitForReceipt(attempted: boolean) {
+    cancelPendingAi();
+    clearNavTimer();
+    submissionAttempted = attempted;
+    phase = 'submitting';
+    lastActionNote = '';
+    onStatus('');
+    render();
+    if (attempted) navTimer = setTimeout(() => {
+      if (phase !== 'submitting') return;
+      void markApplicationSession(activeSessionId, 'pending', []);
+      waitForReceipt(false);
+    }, 250);
+    else navTimer = setTimeout(() => {
+      if (phase !== 'submitting') return;
+      phase = 'unconfirmed';
+      lastSubmissionOutcome = { status: 'unconfirmed', evidence: ['No explicit application confirmation was detected.'] };
+      void markApplicationSession(activeSessionId, 'unconfirmed', lastSubmissionOutcome.evidence);
+      render();
+    }, 4250);
+  }
+
   chrome.runtime.onMessage.addListener((msg, sender) => {
+    if (msg?.type === 'applypilot:draft-inserted' && sessionActive && msg.sessionId === activeSessionId &&
+        sender.tab?.id === activeTabId && sender.frameId === fieldFrameMap.get(msg.key)) {
+      const q = allQuestions.find(q => q.controlKey === msg.key && q.documentId === msg.documentId);
+      const draft = aiSuggestions.get(msg.key)?.result;
+      if (q && draft && !('validationError' in draft) && draft.proposedAnswer)
+        learning.recordGeneratedAnswer(q.originalText, draft.proposedAnswer, draft.supportingEvidenceIds, msg.key);
+    }
     if (
       msg?.type === 'applypilot:website-step-nav' &&
       sessionActive &&
@@ -3308,19 +3360,22 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       msg.sessionId === activeSessionId &&
       sender.tab?.id === activeTabId
     ) {
-      cancelPendingAi();
-      phase = 'submitting';
+      if (phase !== 'submitting') {
+        navigationGeneration++;
+        lastSubmissionOutcome = { status: 'none', evidence: [] };
+        queueSessionSnapshot(msg.submitted ? 'pending' : 'attempted', true);
+      } else if (msg.submitted) void markApplicationSession(activeSessionId, 'pending', []);
+      waitForReceipt(!msg.submitted);
+      void persistSessionMeta();
+    }
+    if (msg?.type === 'applypilot:website-invalid' && sessionActive && phase === 'submitting' &&
+        submissionAttempted && msg.sessionId === activeSessionId && sender.tab?.id === activeTabId) {
       clearNavTimer();
-      navTimer = setTimeout(() => {
-        if (phase === 'submitting') {
-          phase = 'unconfirmed';
-          lastSubmissionOutcome = {
-            status: 'unconfirmed',
-            evidence: ['No explicit application confirmation was detected.']
-          };
-          render();
-        }
-      }, 4500);
+      phase = 'validation-failed';
+      lastActionNote = 'Fix the highlighted fields before submitting.';
+      onStatus(lastActionNote);
+      void markApplicationSession(activeSessionId, 'failed', ['Browser validation blocked submission.']);
+      render();
     }
     if (msg?.type === 'applypilot:extraction-update' && msg.result) {
       if (!sessionActive || msg.sessionId !== activeSessionId || sender.tab?.id !== activeTabId) return;
@@ -3328,11 +3383,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       const frame = msg.result as UniversalExtractionResult;
       if (frame.application?.identity === frameResults.get(fId)?.application?.identity) {
         const edits = new Set<string>(msg.userEdits || []);
-        // The user can submit while the panel is still awaiting readback.
-        // Capture explicit confirmations only if the website reports the exact number.
-        for (const q of frame.questions) {
-          if (q.controlKey && q.currentValue && confirmingPhone.get(q.controlKey) === q.currentValue)
-            edits.add(q.controlKey);
+        for (const key of edits) {
+          userEditedKeys.add(key);
+          validationErrors.delete(key);
+          if (outcomes.get(key)?.ok === false) outcomes.delete(key);
         }
         if (edits.size) learning.observe(frame.questions.filter(q => q.controlKey && edits.has(q.controlKey)),
           application(), 'website', edits);
@@ -3349,12 +3403,16 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           void persistSessionMeta();
         }
       }
-      if (isBusy()) {
+      if (isBusy() && !msg.beforeSubmit && !['verified', 'failed'].includes(frame.submissionOutcome?.status || '')) {
         pendingUpdates.set(fId, msg.result as UniversalExtractionResult);
         return;
       }
       adoptFrameResult(fId, msg.result as UniversalExtractionResult);
       mergeFrameResults();
+      if (!sessionActive || phase === 'submitting' || phase === 'unconfirmed' || phase === 'submission-failed') {
+        render();
+        return;
+      }
       rebuildPlan();
       const current = eligibleAiQuestions();
       for (const [key, old] of aiSuggestions) {
@@ -3407,22 +3465,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         resumeOverrides.clear();
         drafts.clear();
         validationErrors.clear();
-        if (msg.isFinalSubmission) {
-          void startScan({ keepPhase: 'submitting', isStepTransition: true }).then(() => {
-            const outcome = [...frameResults.values()]
-              .map((r) => r.submissionOutcome)
-              .find((o) => o?.status === 'verified' || o?.status === 'failed');
-            if (!outcome && phase === 'submitting') {
-              lastSubmissionOutcome = {
-                status: 'unconfirmed',
-                evidence: [
-                  'No explicit confirmation or thank-you message was detected on the resulting page.'
-                ]
-              };
-              phase = 'unconfirmed';
-              render();
-            }
-          });
+        if (msg.isFinalSubmission || phase === 'submitting' || phase === 'unconfirmed') {
+          void startScan({ keepPhase: 'submitting', isStepTransition: true });
         } else {
           void startScan({ keepPhase: 'active', isStepTransition: true });
         }

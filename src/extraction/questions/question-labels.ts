@@ -1,3 +1,4 @@
+import { promptText } from './prompt-block';
 import { ariaOptionText, optionLabel, resolveWrapperLabel } from '../../content/widget-adapters';
 import { type RawFieldDescriptor } from '../../core/questions/field-classifier';
 import {
@@ -46,7 +47,7 @@ export function explicitLabelCandidates(
   if (describedBy) {
     const parts = describedBy
       .split(/\s+/)
-      .map((id) => cleanText(rootLookupById(el, doc, id)?.textContent, MAX_INSTRUCTIONS_LEN))
+      .map((id) => promptText(rootLookupById(el, doc, id)))
       .filter(Boolean);
     if (parts.length) instructions = cleanText(parts.join(' '), MAX_INSTRUCTIONS_LEN);
   }
@@ -55,10 +56,10 @@ export function explicitLabelCandidates(
   if (labelledBy) {
     const parts = labelledBy
       .split(/\s+/)
-      .map((id) => cleanText(rootLookupById(el, doc, id)?.textContent, 4001))
+      .map((id) => promptText(rootLookupById(el, doc, id)))
       .filter(Boolean);
-    const joined = cleanText(parts.join(' '), 4001);
-    if (joined && isUsableLabel(joined, 4001)) {
+    const joined = cleanText(parts.join(' '), Infinity);
+    if (joined && isUsableLabel(joined, Infinity)) {
       candidates.push({
         text: joined,
         strategy: 'explicit-association',
@@ -69,8 +70,8 @@ export function explicitLabelCandidates(
     }
   }
 
-  const ariaLabel = cleanText(el.getAttribute('aria-label'), 4001);
-  if (ariaLabel && isUsableLabel(ariaLabel, 4001)) {
+  const ariaLabel = cleanText(el.getAttribute('aria-label'), Infinity);
+  if (ariaLabel && isUsableLabel(ariaLabel, Infinity)) {
     candidates.push({
       text: ariaLabel,
       strategy: 'explicit-association',
@@ -84,13 +85,12 @@ export function explicitLabelCandidates(
   if (id) {
     const root = el.getRootNode();
     const labelEl =
-      (root instanceof ShadowRoot ? root.querySelector(`label[for="${CSS.escape(id)}"]`) : null) ||
-      doc.querySelector(`label[for="${CSS.escape(id)}"]`);
-    if (labelEl) {
-      const txt = cleanText(labelEl.textContent, 4001);
+      (root instanceof ShadowRoot ? root : doc).querySelector(`label[for="${CSS.escape(id)}"]`);
+    if (labelEl && !labelEl.closest('[aria-hidden=true],[hidden],[inert]')) {
+      const txt = promptText(labelEl);
       const isGenericUpload =
         el instanceof HTMLInputElement && el.type.toLowerCase() === 'file' && GENERIC_UPLOAD_BTN_RE.test(txt);
-      if (txt && !isGenericUpload && isUsableLabel(txt, 4001)) {
+      if (txt && !isGenericUpload && isUsableLabel(txt, Infinity)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',
@@ -107,7 +107,7 @@ export function explicitLabelCandidates(
     const appLabel = wrapping.querySelector('.application-label');
     if (appLabel && !appLabel.contains(el)) {
       const txt = readCleanHeadingOrLabel(appLabel);
-      if (txt && isUsableLabel(txt, 4001)) {
+      if (txt && isUsableLabel(txt, Infinity)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',
@@ -123,8 +123,8 @@ export function explicitLabelCandidates(
           'input, textarea, select, [role="combobox"], [role="listbox"], button, a, svg, script, style, .application-field, .dropdown-container, .dropdown-no-results, [aria-live], [role="status"], [role="alert"], .resume-upload-failure, .resume-upload-working, .resume-upload-success, [style*="display: none"], [style*="display:none"]'
         )
         .forEach((child) => child.remove());
-      const txt = cleanText(clone.textContent, 4001);
-      if (txt && isUsableLabel(txt, 4001)) {
+      const txt = promptText(clone);
+      if (txt && isUsableLabel(txt, Infinity)) {
         candidates.push({
           text: txt,
           strategy: 'explicit-association',
@@ -143,7 +143,7 @@ export function explicitLabelCandidates(
     (!fieldset?.querySelectorAll('input:not([type="hidden"]), textarea, select').length ||
       fieldset.querySelectorAll('input:not([type="hidden"]), textarea, select').length === 1)
   ) {
-    const txt = cleanText(legend.textContent);
+    const txt = promptText(legend);
     if (txt && isUsableLabel(txt)) {
       candidates.push({
         text: txt,
@@ -172,7 +172,7 @@ function questionHeadings(container: Element): Element[] {
           (rootLookupById(h, h.ownerDocument, h.htmlFor) as HTMLInputElement | null)?.type || ''
         )
       ) &&
-      isUsableLabel(readCleanHeadingOrLabel(h))
+      isUsableLabel(readCleanHeadingOrLabel(h), Infinity)
   );
 }
 export function questionHeadingIn(container: Element, before?: Element): Element | null {
@@ -315,7 +315,7 @@ export function structuralLabelCandidates(
   const card = el.closest(
     '[role="listitem"], [data-question-id], [data-automation-id*="formField"], .question-card, .form-field, .application-question, .form-group, .field, [class*="fieldEntry"]'
   );
-  if (card) {
+  if (card && ownControlCount(card) <= 1) {
     const heading = Array.from(
       card.querySelectorAll(
         '.application-label, [role="heading"], label:not(.w-file-upload-label), legend, .field-label, .question-title, h3, h4, strong'
@@ -353,15 +353,15 @@ export function structuralLabelCandidates(
     for (const child of Array.from(directParent.childNodes)) {
       if (child === el || (child instanceof Element && child.contains(el))) break;
       if (child.nodeType === Node.TEXT_NODE) {
-        const t = cleanText(child.textContent, 120);
+        const t = cleanText(child.textContent, Infinity);
         if (t) leadParts.push(t);
       } else if (child instanceof Element && ['B', 'STRONG', 'SPAN', 'EM'].includes(child.tagName)) {
         const t = readCleanHeadingOrLabel(child);
         if (t) leadParts.push(t);
       }
     }
-    const inlineTxt = cleanText(leadParts.join(' '), 120);
-    if (inlineTxt && isUsableLabel(inlineTxt) && !GENERIC_UPLOAD_BTN_RE.test(inlineTxt)) {
+    const inlineTxt = cleanText(leadParts.join(' '), Infinity);
+    if (inlineTxt && isUsableLabel(inlineTxt, Infinity) && !GENERIC_UPLOAD_BTN_RE.test(inlineTxt)) {
       candidates.push({
         text: inlineTxt,
         strategy: 'structural-association',
@@ -396,11 +396,11 @@ export function structuralLabelCandidates(
     const prev = cur.previousElementSibling;
     if (
       prev &&
-      ['LABEL', 'SPAN', 'P', 'DIV', 'H3', 'H4', 'H5', 'STRONG', 'B'].includes(prev.tagName) &&
+      ['LABEL', 'SPAN', 'P', 'DIV', 'DT', 'H2', 'H3', 'H4', 'H5', 'STRONG', 'B'].includes(prev.tagName) &&
       !prev.matches('[role="alert"], [role="status"], .alert, .notice, .banner')
     ) {
       const txt = readCleanHeadingOrLabel(prev);
-      if (txt && txt.length <= 160 && isUsableLabel(txt) && !GENERIC_UPLOAD_BTN_RE.test(txt)) {
+      if (txt && isUsableLabel(txt, Infinity) && !GENERIC_UPLOAD_BTN_RE.test(txt)) {
         candidates.push({
           text: txt,
           strategy: 'structural-association',
@@ -490,7 +490,7 @@ export function spatialLabelCandidates(el: Element, win: Window): LabelCandidate
 
   for (const node of nodes) {
     if (node === el || node.contains(el) || el.contains(node)) continue;
-    if (node.closest('nav, footer, [role="option"], [role="listbox"], [role="menu"]')) continue;
+    if (node.closest('aside, [role=complementary], [hidden], [aria-hidden=true], nav, footer, [role="option"], [role="listbox"], [role="menu"]')) continue;
     if (node.children.length > 3) continue;
     if (node.id && claimedByOtherLabel.has(node.id)) continue;
     const myCard = el.closest(
@@ -641,7 +641,8 @@ export function extractTextFallbackCandidates(
   frameId: number,
   frameUrl: string,
   documentId: string,
-  startOrder: number
+  startOrder: number,
+  inScope: (el: Element) => boolean
 ): UniversalQuestion[] {
   const candidates: UniversalQuestion[] = [];
   const seen = new Set<string>(matchedNorms);
@@ -650,6 +651,7 @@ export function extractTextFallbackCandidates(
 
   for (const node of nodes) {
     if (candidates.length >= 25) break;
+    if (!inScope(node)) continue;
     if (
       node.closest(
         'nav, footer, script, style, noscript, [data-applypilot-indicator], [role="option"], [role="radio"], [role="checkbox"], [role="menu"]'
@@ -660,8 +662,9 @@ export function extractTextFallbackCandidates(
     if (node.children.length > 2) continue;
     if (!isRenderedVisible(node, win)) continue;
 
-    const raw = cleanText(node.textContent, 220);
-    if (raw.length < 4 || raw.length > 200) continue;
+    const raw = promptText(node);
+    if (!isUsableLabel(raw, Infinity)) continue;
+    if (raw.length < 4) continue;
     const isInterrogative = raw.endsWith('?') && raw.length >= 8;
     const hasPromptCue = TEXT_PROMPT_CUE_RE.test(stripTrailingMarkers(raw));
     if (!isInterrogative && !hasPromptCue) continue;
@@ -669,7 +672,7 @@ export function extractTextFallbackCandidates(
     if (SENSITIVE_NAME_RE.test(raw)) continue;
 
     const norm = normalizeQuestionText(raw);
-    if (!norm || seen.has(norm)) continue;
+    if (!norm || seen.has(norm) || [...matchedNorms].some(s => s.length > norm.length && (' ' + s + ' ').includes(' ' + norm + ' '))) continue;
     seen.add(norm);
 
     candidates.push({

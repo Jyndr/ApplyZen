@@ -367,7 +367,7 @@ test.describe('compatibility', () => {
                 role: 'Backend Intern',
                 employmentType: 'Internship',
                 startDate: '2025-05',
-                endDate: '2025-08',
+                endDate: 'Present',
                 responsibilities: 'Built APIs'
               }
             ],
@@ -691,11 +691,11 @@ test.describe('Select2 and international contact fields', () => {
             documents: [],
             projects: [],
             knowledge: {
-              name: 'Jayendra Patel',
-              email: 'jayendra@example.test',
+              name: 'Sorevan Patel',
+              email: 'sorevan@example.test',
               phone: '+91 9876543210',
               location: { country: 'India', state: 'MP', city: 'Jabalpur', postalCode: '', street: '' },
-              links: [{ type: 'LinkedIn', url: 'https://linkedin.com/in/jayendra' }],
+              links: [{ type: 'LinkedIn', url: 'https://linkedin.com/in/sorevan' }],
               skills: ['TypeScript', 'Node.js'],
               education: [
                 {
@@ -731,14 +731,14 @@ test.describe('Select2 and international contact fields', () => {
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
 
       // Automatic safe autofill runs immediately on one-click activation!
-      await expect(page.locator('#first-name')).toHaveValue('Jayendra');
+      await expect(page.locator('#first-name')).toHaveValue('Sorevan');
       await expect(page.locator('#last-name')).toHaveValue('Patel');
-      await expect(page.locator('#email')).toHaveValue('jayendra@example.test');
+      await expect(page.locator('#email')).toHaveValue('sorevan@example.test');
       await expect(page.locator('[id="1250"]')).toHaveValue('+91');
       await expect(page.locator('#mobile')).toHaveValue('9876543210');
       await expect(page.locator('[id="1262_7_0"]')).toHaveValue('India');
       await expect(page.locator('[id="1262_9_0"]')).toHaveValue('Computer Science');
-      await expect(page.locator('#linkedin-url')).toHaveValue('https://linkedin.com/in/jayendra');
+      await expect(page.locator('#linkedin-url')).toHaveValue('https://linkedin.com/in/sorevan');
 
       // Preferred Name is never overwritten with legal first name.
       await expect(page.locator('#pref-name')).toHaveValue('');
@@ -772,7 +772,7 @@ test.describe('Select2 and international contact fields', () => {
       await expect(completed).not.toHaveAttribute('open', '');
       await completed.locator('> summary').click();
       await expect(completed).toContainText('First Name');
-      await expect(completed).toContainText('Jayendra');
+      await expect(completed).toContainText('Sorevan');
       await expect(completed).toContainText('Last Name');
       await expect(completed).toContainText('Patel');
       await expect(completed).toContainText('Country Phone Code');

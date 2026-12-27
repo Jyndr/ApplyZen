@@ -50,26 +50,27 @@ export interface ApplicationSessionRecord {
   updatedAt: string;
   currentPageId: string;
   pages: ApplicationPageRecord[];
-  submissionState: 'active' | 'submitted' | 'unconfirmed' | 'stopped';
+  submissionState: 'active' | 'attempted' | 'pending' | 'failed' | 'submitted' | 'unconfirmed' | 'stopped';
   submissionEvidence?: string[];
 }
 
 let queue: Promise<void> = Promise.resolve();
-const terminalStates = new Map<
-  string,
-  { state: ApplicationSessionRecord['submissionState']; evidence: string[] }
->();
+function sessionWrite(write: () => Promise<void>) {
+  const work = queue.then(async () => { await navigator.locks.request('applyzen-session-write', write); });
+  queue = work.catch(() => {});
+  return work;
+}
 export async function waitForApplicationSessionWrites() {
   await queue;
 }
 export function saveApplicationSession(snapshot: ApplicationSessionRecord): Promise<void> {
-  const work = queue.then(async () => {
+  return sessionWrite(async () => {
     const all = await listSessions();
     const previous = all.find((s) => s.id === snapshot.id);
+    if (previous?.submissionState === 'submitted') return;
     const pages = previous?.pages || [];
     const current = snapshot.pages[0];
     const old = pages.find((p) => p.id === current.id);
-    const terminal = terminalStates.get(snapshot.id);
     const merged = {
       ...snapshot,
       identity: previous?.identity || snapshot.identity,
@@ -79,15 +80,11 @@ export function saveApplicationSession(snapshot: ApplicationSessionRecord): Prom
       startedAt: previous?.startedAt || snapshot.startedAt,
       pages: old
         ? pages.map((p) => (p.id === current.id ? { ...current, visitedAt: old.visitedAt } : p))
-        : [...pages, current],
-      submissionState: terminal?.state || snapshot.submissionState,
-      submissionEvidence: terminal?.evidence || snapshot.submissionEvidence
+        : [...pages, current]
     };
     const next = [merged, ...all.filter((s) => s.id !== snapshot.id)].slice(0, 50);
     await chrome.storage.local.set({ applypilotApplicationSessions: next });
   });
-  queue = work.catch(() => {});
-  return work;
 }
 
 export function markApplicationSession(
@@ -95,11 +92,14 @@ export function markApplicationSession(
   state: ApplicationSessionRecord['submissionState'],
   evidence: string[]
 ): Promise<void> {
-  if (state !== 'stopped') terminalStates.set(id, { state, evidence });
-  const work = queue.then(async () => {
+  return sessionWrite(async () => {
     const all = await listSessions();
     const index = all.findIndex((s) => s.id === id);
-    if (index < 0) return;
+    if (index < 0 || all[index].submissionState === 'submitted') return;
+    if (state === 'submitted') {
+      for (const page of all[index].pages)
+        for (const question of page.questions) delete question.validationFailure;
+    }
     all[index] = {
       ...all[index],
       submissionState: state,
@@ -108,8 +108,6 @@ export function markApplicationSession(
     };
     await chrome.storage.local.set({ applypilotApplicationSessions: all });
   });
-  queue = work.catch(() => {});
-  return work;
 }
 
 export async function listSessions(): Promise<ApplicationSessionRecord[]> {
@@ -124,18 +122,11 @@ export async function listHistory(): Promise<ApplicationHistoryEntry[]> {
   );
 }
 export async function recordHistory(entry: ApplicationHistoryEntry) {
-  const prev = await listHistory();
-  const next = [
-    entry,
-    ...prev.filter(
-      (h) =>
-        !(
-          h.origin === entry.origin &&
-          h.title === entry.title &&
-          h.referenceNumber &&
-          h.referenceNumber === entry.referenceNumber
-        )
-    )
-  ].slice(0, 100);
-  await chrome.storage.local.set({ applypilotHistory: next });
+  return sessionWrite(async () => {
+    const prev = await listHistory();
+    if (prev.some(h => h.id === entry.id)) return;
+    const next = [entry, ...prev.filter(h => !(h.origin === entry.origin && h.title === entry.title &&
+      h.referenceNumber && h.referenceNumber === entry.referenceNumber))].slice(0, 100);
+    await chrome.storage.local.set({ applypilotHistory: next });
+  });
 }

@@ -56,7 +56,7 @@ export function validateAnswerFormat(
     throw Error('Include one verified paper link.');
   if (question.options.length) return;
   if (
-    /^(?:[\[{]|```)/.test(value) ||
+    /^(?:[[{]|```)/.test(value) ||
     rawFields.test(value) ||
     inlineReference.test(value) ||
     references.some(({ id }) => id.length >= 4 && value.includes(id))

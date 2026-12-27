@@ -10,7 +10,19 @@ export async function changeGenerated(binding: Binding, scan: UniversalExtractio
   const targets = elements.get(binding.key);
   const el = targets?.[0];
   const unavailable = { ok: false, reason: 'The website field changed. Review its current answer.' };
-  if (!q || q.isConsent || !el?.isConnected || targets?.length !== 1 ||
+  if (!q || q.isConsent || !el?.isConnected || !targets || q.subFields?.length) return unavailable;
+  const choice = q.widgetAdapter === 'generic-combobox' || q.questionType === 'radio' || q.widgetAdapter === 'aria-radiogroup' || q.widgetAdapter === 'aria-listbox';
+  if (!binding.undo && (choice || q.widgetAdapter === 'contenteditable')) {
+    if (scan?.optionalContext?.prohibitsAi || q.answerState !== 'empty' || q.certainty !== 'clear' ||
+        (choice && !q.options.includes(binding.value)) || !withinLimits(q, binding.value) ||
+        targets.some(target => target.matches('button:not([type=button]), input[type=submit], :disabled, [aria-disabled=true]'))) return unavailable;
+    const [result] = await applyFill(el.ownerDocument, [{
+      key: binding.key, type: q.questionType, value: binding.value, widgetAdapter: q.widgetAdapter,
+      matchedOption: choice ? binding.value : undefined
+    }], elements, new Map());
+    return { ...result, ok: result.ok && !!result.verification && Object.values(result.verification).every(Boolean) };
+  }
+  if (targets.length !== 1 ||
       !(el instanceof HTMLTextAreaElement || (el instanceof HTMLInputElement && el.type === 'text') ||
         (el instanceof HTMLSelectElement && !el.multiple)) || el.matches(':disabled,[readonly],[aria-disabled=true]')) return unavailable;
   if (binding.undo) {

@@ -103,7 +103,7 @@ const SEMANTIC_EQUIVALENTS: string[][] = [
   ['postgresql', 'postgres']
 ];
 
-const OTHER_OPTION_RE = /^other(?:\s*[:(\-].*|\s+please\s+specify)?$/i;
+const OTHER_OPTION_RE = /^other(?:\s*[:(-].*|\s+please\s+specify)?$/i;
 
 function equivalentGroup(norm: string): string[] | undefined {
   return SEMANTIC_EQUIVALENTS.find((g) => g.includes(norm));
@@ -147,8 +147,9 @@ export function matchOption(options: string[] | undefined, candidates: string[])
 
   // Level 1: Exact match
   for (const candidate of cleaned) {
-    const exact = nonOther.find((o) => o.trim() === candidate);
-    if (exact) return exact;
+    const exact = nonOther.filter((o) => o.trim() === candidate);
+    if (exact.length > 1) return undefined;
+    if (exact.length === 1) return exact[0];
   }
 
   // Level 2: Normalized exact match

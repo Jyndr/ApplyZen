@@ -4,13 +4,12 @@ import type { UniversalQuestion } from '../../core/questions/question-model';
 import { formatLimits } from './answer-controls';
 
 interface EditorActions {
-  confirmPhone: (q: UniversalQuestion, item: FillPlanItem) => Promise<void>;
   validationErrors: Map<string, string>;
   aiSuggestions: ReadonlyMap<string, { result: AiResult }>;
   focus: (q: UniversalQuestion) => Promise<void>;
   copyText: (value: string, button: HTMLButtonElement) => Promise<void>;
 }
-export function questionEditor({ validationErrors, aiSuggestions, focus, copyText, confirmPhone }: EditorActions) {
+export function questionEditor({ validationErrors, aiSuggestions, focus, copyText }: EditorActions) {
   return function renderUnansweredCard(
     q: UniversalQuestion,
     item: FillPlanItem,
@@ -102,22 +101,17 @@ export function questionEditor({ validationErrors, aiSuggestions, focus, copyTex
       card.append(note);
     }
 
-    if (!card.querySelector('.ui-q-note, .helper-text') && !clarification) {
+    if (!card.querySelector('.ui-q-note, .helper-text')) {
       const hint = document.createElement('p');
       hint.className = 'ui-q-note';
       hint.textContent = item.note || 'Open this question to answer on the website.';
       card.append(hint);
     }
-    if (item.decision === 'suggest' && item.evidence?.includes('profile:phone') &&
-        /whats\s*app/i.test(item.label) && !q.currentValue && !q.isConsent) {
-      const confirm = document.createElement('button');
-      confirm.type = 'button';
-      confirm.className = 'btn-secondary btn-sm';
-      confirm.textContent = 'Use ' + item.value + ' for WhatsApp';
-      confirm.onclick = () => void confirmPhone(q, item);
-      card.append(confirm);
-    }
     if (item.value) {
+      const preview = document.createElement('p');
+      preview.className = 'ai-preview';
+      preview.textContent = item.value;
+      card.append(preview);
       const copy = document.createElement('button');
       copy.type = 'button';
       copy.className = 'btn-secondary btn-sm';

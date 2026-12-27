@@ -7,6 +7,7 @@ export type Generation = {
   schema: Record<string, unknown>;
   schemaName: string;
   maxOutputTokens: number;
+  signal?: AbortSignal;
   beforePost?: () => Promise<void>;
 };
 export type Generated = { value: unknown; usage: AiUsage; usageUnavailable?: boolean };

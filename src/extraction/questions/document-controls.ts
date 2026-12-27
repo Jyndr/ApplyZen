@@ -28,7 +28,7 @@ export const TEXT_PROMPT_CUE_RE =
   /^(?:full\s+name|first\s+name|last\s+name|your\s+name|email(?:\s+address)?|phone(?:\s+number)?|mobile(?:\s+number)?|current\s+location|address|city|country|linked\s*-?\s*in(?:\s+url|\s+profile)?|git\s*-?\s*hub(?:\s+url|\s+profile)?|portfolio(?:\s+url|\s+website)?|expected\s+(?:salary|ctc|compensation|lpa)|current\s+(?:salary|ctc|compensation|lpa)|notice\s+period|expected\s+graduation(?:\s+year)?|graduation\s+year|cgpa|gpa|university|college|institution|degree|skills?|work\s+authori[sz]ation|visa\s+sponsorship|willing\s+to\s+relocate|earliest\s+start\s+date|availability|cover\s+letter|resume|upload\s+(?:your\s+)?(?:resume|cv|cover\s+letter)|tell\s+us\s+(?:about|more)|describe\s+your|explain\s+(?:your|how|why)|share\s+(?:your|a\s+link)|why\s+(?:do\s+you|should\s+we|are\s+you|this)|what\s+(?:is|are|makes|projects?|motivates?)|how\s+many\s+years|are\s+you\s+(?:available|authorized|eligible|willing|legally))/i;
 
 const MAX_TEXT_LEN = 400;
-export const MAX_INSTRUCTIONS_LEN = 2001;
+export const MAX_INSTRUCTIONS_LEN = Infinity;
 export const MAX_OPTIONS = 250;
 
 export function cleanText(raw: string | null | undefined, max = MAX_TEXT_LEN): string {
@@ -38,7 +38,7 @@ export function cleanText(raw: string | null | undefined, max = MAX_TEXT_LEN): s
 export function stripTrailingMarkers(text: string): string {
   return text
     .replace(/\s*\(\s*(?:required|optional)\s*\)\s*$/i, '')
-    .replace(/\s*[\*\u2731:]+$/g, '')
+    .replace(/\s*[*\u2731:]+$/g, '')
     .replace(/\s+/g, ' ')
     .trim();
 }
@@ -53,7 +53,7 @@ export function normalizeQuestionText(raw: string): string {
 
 export function isUsableLabel(text: string, max = 220): boolean {
   const cleaned = stripTrailingMarkers(text);
-  if (!cleaned || cleaned.length < 2 || cleaned.length > max) return false;
+  if (!cleaned || cleaned.length < 2 || cleaned.length > max || /\S{4001}/.test(cleaned)) return false;
   if (NON_LABEL_UI_RE.test(cleaned)) return false;
   if (/^__.*__$/.test(cleaned) || isGeneratedIdLabel(cleaned)) return false;
   if (/^\d+$/.test(cleaned)) return false;
@@ -64,7 +64,7 @@ export function rootLookupById(el: Element, doc: Document, id: string): Element 
   const root = el.getRootNode();
   if (root instanceof ShadowRoot) {
     const inside = root.getElementById(id);
-    if (inside) return inside;
+    return inside;
   }
   return doc.getElementById(id);
 }
@@ -82,7 +82,7 @@ export function walkDocumentRoots(doc: Document): RootWalk {
   const seenIframes = new Set<string>();
 
   const visit = (root: Document | ShadowRoot, depth: number) => {
-    if (depth > 6) return;
+    if (depth > 32) return;
     for (const el of root.querySelectorAll('*')) {
       const tag = el.tagName.toLowerCase();
       if (tag === 'iframe') {
@@ -125,6 +125,16 @@ function sanitizeFrameLabel(src: string): string {
   }
 }
 
+export function inComposedRegion(region: Element | null, el: Element): boolean {
+  if (!region) return true;
+  while (!region.contains(el)) {
+    const root = el.getRootNode();
+    if (!(root instanceof ShadowRoot)) return false;
+    el = root.host;
+  }
+  return true;
+}
+
 export function qAll(roots: Array<Document | ShadowRoot>, selector: string): Element[] {
   const out: Element[] = [];
   for (const root of roots) {
@@ -138,7 +148,7 @@ export function isRenderedVisible(el: Element, win: Window): boolean {
   let cur: Element | null = el;
   while (cur) {
     if (cur instanceof HTMLElement) {
-      if (cur.hidden) return false;
+      if (cur.hidden || cur.inert) return false;
       if (
         cur.getAttribute('aria-hidden') === 'true' &&
         cur.matches('.w-slide, [role="tabpanel"], [aria-roledescription="slide"]')
@@ -204,12 +214,13 @@ export function ownControlCount(container: Element): number {
 }
 
 export function readCleanHeadingOrLabel(node: Element): string {
-  if (node.querySelector('input, select, textarea')) return '';
+  if (node.closest('[hidden],[aria-hidden=true],aside,[role=complementary],nav,footer') ||
+      node.querySelector('input, select, textarea')) return '';
   const clone = node.cloneNode(true) as HTMLElement;
   clone
     .querySelectorAll(
-      'script, style, small, .help-text, [class*="hint"], [class*="description"], [class*="helper"], rec-form-tooltip, lyte-drop-box, lyte-dropdown, [role="tooltip"]'
+      'script, style, aside, [role=complementary], [hidden], [aria-hidden=true], small, .help-text, [class*="hint"], [class*="description"], [class*="helper"], rec-form-tooltip, lyte-drop-box, lyte-dropdown, [role="tooltip"]'
     )
     .forEach((n) => n.remove());
-  return cleanText(clone.textContent, 200);
+  return cleanText(clone.textContent, Infinity);
 }

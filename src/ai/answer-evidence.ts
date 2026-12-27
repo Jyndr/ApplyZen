@@ -6,7 +6,7 @@ function referenceKey(id: string) {
   return id
     .trim()
     .toLowerCase()
-    .replace(/^\[([^\[\]]+)\]$/, '$1')
+    .replace(/^\[([^[\]]+)\]$/, '$1')
     .replace(/\[\s*(\d+)\s*\]/g, '.$1')
     .replace(/\s*([.:])\s*/g, '$1');
 }

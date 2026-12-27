@@ -70,7 +70,7 @@ export function knowledgeEntries(state: State, sourceId?: string): KnowledgeEntr
   const k = state.knowledge;
   if (k)
     for (const [section, value] of Object.entries(k)) {
-      if (section === 'provenance') continue;
+      if (section === 'provenance' || section === 'whatsapp') continue;
       const reviewed = (path: string) =>
         !Object.entries(k.provenance).some(
           ([key, e]) =>

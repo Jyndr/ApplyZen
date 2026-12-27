@@ -1,3 +1,4 @@
+import { validateDeliverable } from './deliverable';
 import { recordUsage } from '../storage/provider-usage';
 import { checkGeneralAnswer, generalQuestion } from './general-knowledge';
 import { scopedKnowledge } from '../features/resume/scoped-knowledge';
@@ -130,6 +131,7 @@ export type AiRequest = {
     options: string[];
     limits: {
       minWords?: number;
+      minLength?: number;
       wordLimit?: number;
       characterLimit?: number;
       maxLength?: number;
@@ -152,7 +154,7 @@ export type AiResponse = {
 const sensitive =
   /\b(password|passcode|otp|verification code|captcha|social security|ssn|passport|credit card|cvv|bank account|routing number|date of birth|birthdate|gender|disability|race|ethnicity|veteran|medical|health|consent|agree to terms|signature)\b/i;
 const personal =
-  /\b(email|phone|mobile|address|postal code|zip code|first name|last name|full name|legal name|nationality|citizenship|salary|compensation|visa|sponsorship)\b/i;
+  /\b(email|phone|mobile|whats\s*app|address|postal code|zip code|first name|last name|full name|legal name|nationality|citizenship|salary|compensation|visa|sponsorship)\b/i;
 const redact = (s: string) =>
   s
     .replace(/[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/g, '[email omitted]')
@@ -616,9 +618,9 @@ export function prepareAiRequest(
   answers: Record<string, StoredAnswer>,
   jobDescription = '',
   resumeContext?: { intelligence?: ResumeIntelligenceRecord; source?: Source }
-): { request?: AiRequest; reason: string; localOnly?: boolean } {
+): { request?: AiRequest; reason: string; localOnly?: boolean; verifiedIds?: string[] } {
   const full = [q.originalText, q.instructions, ...q.options].join(' ');
-  if (item.status === 'failed' || q.autofillStatus === 'unsupported' || q.autofillStatus === 'manual-copy')
+  if (item.status === 'failed' || ((q.autofillStatus === 'unsupported' || q.autofillStatus === 'manual-copy') && (!!item.value || !q.hasControl)))
     return { reason: 'Website interaction needs manual attention' };
   if (
     q.certainty === 'unresolved' &&
@@ -631,7 +633,7 @@ export function prepareAiRequest(
     return { reason: 'Too many or oversized choices for a safe request' };
   if (
     q.isConsent ||
-    sensitive.test(full) || isAcademicIdentifier(full) ||
+    q.canonical === 'whatsapp' || /\bwhats\s*app\b/i.test(full) || sensitive.test(full) || isAcademicIdentifier(full) ||
     personal.test(full) ||
     /^(?:name|contact number)$/i.test(q.originalText) ||
     /\b(?:religion|caste|sexual orientation|marital status|government id|work authori[sz]ation|api key|access token)\b/i.test(
@@ -661,7 +663,7 @@ export function prepareAiRequest(
   const questionText = minimize(q.originalText);
   const instructions = minimize(q.instructions || '');
   if (!questionText) return { reason: 'Question text contains only instructions' };
-  if (questionText.length > 4000 || instructions.length > 2000)
+  if (/\S{4001}/.test(questionText) || questionText.length > 12000 || instructions.length > 6000)
     return { reason: 'Question or instructions too long for a safe request. Review manually.' };
   const prompt = [questionText, instructions].filter(Boolean).join(' ');
   const general = generalQuestion(prompt);
@@ -782,6 +784,7 @@ export function prepareAiRequest(
       options: [...q.options],
       limits: {
         minWords: q.limits.minWords,
+        minLength: q.limits.minLength,
         wordLimit: q.limits.wordLimit,
         characterLimit: q.limits.charLimit ?? q.limits.maxLength,
         maxLength: q.limits.maxLength,
@@ -797,7 +800,7 @@ export function prepareAiRequest(
   };
   // Keep all question text and choices. Avoid failing a whole page if one
   // field with a long option list cannot fit in the worker's per-item budget.
-  while (JSON.stringify(request).length > 15000) {
+  while (JSON.stringify(request).length > 24000) {
     const last = evidence.at(-1);
     if (!last || evidence.length === 1 || kind)
       return { reason: 'Question context too large — review manually' };
@@ -806,6 +809,7 @@ export function prepareAiRequest(
   }
   return {
     request,
+    verifiedIds: [...chosenCandidates.filter(e => e.approved), ...priorEvidence].map(e => e.id),
     localOnly,
     reason: localOnly ? 'Needs your input — no verified personal fact' : 'Eligible for optional AI assistance'
   };
@@ -891,7 +895,7 @@ export function validateAiResult(
     if (!generalQuestion([request.question.text, request.question.description].join(' ')))
       throw Error('Personal questions require candidate evidence.');
     if (references.length) throw Error('General knowledge cannot cite candidate facts.');
-    checkGeneralAnswer(withoutLinks(value));
+    checkGeneralAnswer(withoutLinks(value), [request.question.text, request.question.description].join(' '));
   } else if (value && !selected && !fact && !skillSelection) {
     value = validateNarrative(value, references, result.unsupportedClaims, result.uncertainClaims);
     if (value !== rawValue) {
@@ -900,6 +904,8 @@ export function validateAiResult(
       result.uncertainClaims = [];
     }
   }
+  if (value && limits.minLength && value.length < limits.minLength) throw Error('AI response is below the minimum length.');
+  validateDeliverable(value, request, references);
   if (value && limits.minWords !== undefined && value.split(/\s+/).length < limits.minWords)
     throw Error('AI response is below the minimum word count.');
   if (result.unsupportedClaims.length) throw Error('AI response includes unsupported claims.');
@@ -984,6 +990,7 @@ export async function requestAiBatch(
   retry = false,
   resume?: ResumeBootstrapPayload,
   options?: {
+    siteScope?: string;
     regenerate?: boolean;
     aiFirst?: boolean;
     appRole?: string;
@@ -1021,7 +1028,7 @@ async function sendChunk(
   onStage: ((stage: string) => void) | undefined,
   retry: boolean,
   resume?: ResumeBootstrapPayload,
-  options?: { aiFirst?: boolean; appRole?: string; regenerate?: boolean }
+  options?: { siteScope?: string; aiFirst?: boolean; appRole?: string; regenerate?: boolean }
 ): Promise<BatchAiResponse> {
   const aiFirst = options?.aiFirst === true;
   const keyFor = (r: AiRequest) =>
@@ -1060,6 +1067,7 @@ async function sendChunk(
         usage?: unknown;
         revision?: string;
       }>('assist-batch', {
+        ...(options?.siteScope && !retry && !options.regenerate ? { siteScope: options.siteScope } : {}),
         body: {
           applicationIdentity: requests[0].applicationIdentity,
           applicationSession: requests[0].applicationSession,

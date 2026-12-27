@@ -4,7 +4,7 @@ const personal =
   /\b(?:you(?:r|rs)?|yourself|i|me|my|we|our|candidate|applicant|personal(?:ly)?|preferences?|salary|availability|employment|resume|cv|experience|projects?|company|role(?!\s+(?:of|in)\b)|accomplishments?|achievements?|obstacles?|background|career|worked|previously|built|implemented|contributed)\b/i;
 const personalChallenge = /\b(?:challenges?|solved)\b/i;
 const technical =
-  /\b(?:programming|engineering|technical|code|systems?|services?|architecture|models?|technolog(?:y|ies)|transformers?|attention|neural|learning|apis?|scal\w*|streaming|hls|rest|graphql|grpc|websocket\w*|oauth|jwt|rate limit\w*|sharding|partition\w*|consensus|quorum|webhook\w*|cdn|proxy|tls|databases?|kafka|redis|mongodb|postgres\w*|mysql|docker\w*|kubernetes|erasure coding|reed.solomon|load balanc\w*|microservices?|cach\w*|queues?|algorithms?|structures?|recursion|protocols?|containers?|concurrency|replication|latency|complexity|storage|requests?|networks?|software|functions?|threads?|indexes|indexing|iteration)\b/i;
+  /\b(?:programming|engineering|technical|code|systems?|services?|architecture|models?|technolog(?:y|ies)|transformers?|attention|neural|learning|apis?|scal\w*|streaming|hls|rest|graphql|grpc|websocket\w*|oauth|jwt|pipelines?|web apps?|applications?|frontend|backend|dashboards?|rate limit\w*|sharding|partition\w*|consensus|quorum|webhook\w*|cdn|proxy|tls|databases?|kafka|redis|mongodb|postgres\w*|mysql|docker\w*|kubernetes|erasure coding|reed.solomon|load balanc\w*|microservices?|cach\w*|queues?|algorithms?|structures?|recursion|protocols?|containers?|concurrency|replication|latency|complexity|storage|requests?|networks?|software|functions?|threads?|indexes|indexing|iteration)\b/i;
 const reasoning = /\b(?:compare|contrast|difference|trade.offs?|distinguish|solve|design|implement|recommend|approach|optimi[sz]e)\b/i;
 const explain =
   /^(?:please )?(?:what (?:is|are|does)|how (?:does|do|is|are)|why (?:is|are|does|do)|compare|contrast|explain|define|distinguish|difference between)\b/i;
@@ -12,9 +12,10 @@ const reference = /\b(?:papers?|articles?|books?|publications?|resources?)\b/i;
 export function questionKind(prompt: string) {
   if (isCoverLetter(prompt)) return 'candidate-description';
   const text = prompt.replace(/Attention Is All You Need/gi, 'Transformer paper').trim();
-  const hypothetical = /\b(?:how would you|how might you|how would one|you are (?:asked|tasked) to|you would|would you (?:design|implement|scale))\b/gi;
-  const isHypothesis = new RegExp(hypothetical.source, 'i').test(text) && technical.test(text);
-  const scrubbed = isHypothesis ? text.replace(hypothetical, 'design') : text;
+  const hypothetical = /\b(?:how (?:would|might|could) you|what would you|you (?:need|have) to|suppose you|imagine you|how would one|you are (?:asked|tasked) to|you would|would you (?:design|implement|scale))\b/gi;
+  const isHypothesis = technical.test(text) && (new RegExp(hypothetical.source, 'i').test(text) ||
+    /^(?:please )?(?:design|propose|architect|outline|implement)\b/i.test(text));
+  const scrubbed = isHypothesis ? text.replace(hypothetical, 'design').replace(/\byour (?:approach|design|solution|reasoning|strategy|plan)\b/gi, 'approach') : text;
   const hasPersonal = personal.test(scrubbed) || (!isHypothesis && personalChallenge.test(scrubbed));
   const external =
     reference.test(text) &&

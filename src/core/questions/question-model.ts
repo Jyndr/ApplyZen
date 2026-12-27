@@ -84,6 +84,7 @@ export interface SubmissionOutcome {
   referenceNumber?: string;
   message?: string;
   formReplaced?: boolean;
+  validationBlocked?: boolean;
 }
 
 export interface ApplicationHistoryEntry {

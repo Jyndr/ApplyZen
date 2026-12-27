@@ -617,9 +617,9 @@
       "category": "Phones and contact",
       "layer": "question",
       "scenario": "WhatsApp number",
-      "expected_action": "ask",
-      "expected_value": null,
-      "rule": "Phone does not imply WhatsApp",
+      "expected_action": "fill",
+      "expected_value": "+1 202-555-0142",
+      "rule": "Default ordinary WhatsApp contact fields to the known mobile when no separate number exists",
       "split": "development"
     },
     {

@@ -2,9 +2,10 @@ node_modules/
 dist/
 dist-diagnostics/
 .env*
-!.env.example
 test-results/
 playwright-report/
+release/artifacts/
+release/ApplyZen-*-chrome-web-store.zip
 *.log
 # Never commit personal regression material
 private-fixtures/

@@ -36,13 +36,15 @@ export const openaiProvider: AiProvider = {
         max_output_tokens: request.maxOutputTokens,
         store: false
       },
-      request.beforePost
+      request.beforePost, request.signal
     )) as {
       status?: string;
-      output?: { content?: { type?: string; text?: string }[] }[];
+      incomplete_details?: unknown;
+      output?: { status?: string; content?: { type?: string; text?: string }[] }[];
       usage?: { input_tokens?: number; output_tokens?: number };
     };
-    if (raw.status && raw.status !== 'completed')
+    if (raw.incomplete_details || (raw.status && raw.status !== 'completed') ||
+        raw.output?.some(o => (o.status && o.status !== 'completed') || o.content?.some(c => c.type === 'refusal')))
       throw new ProviderError('response', 'OpenAI did not complete the response.');
     const output =
       raw.output

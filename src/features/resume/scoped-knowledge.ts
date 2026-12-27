@@ -33,7 +33,7 @@ export function scopedKnowledge(original: Knowledge, sourceId?: string): Knowled
     } else if (section === 'preferences') {
       if (part) delete k.preferences[part];
       else k.preferences = {};
-    } else if (['name', 'firstName', 'middleName', 'lastName', 'phone', 'email'].includes(section))
+    } else if (['name', 'firstName', 'middleName', 'lastName', 'phone', 'whatsapp', 'email'].includes(section))
       k[section as 'name'] = '';
   }
   const keep = sourceFilter(original, sourceId);

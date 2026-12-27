@@ -1,8 +1,8 @@
 # ApplyZen privacy policy
 
-ApplyZen 1.0.0 · Updated 27 December 2026
+ApplyZen 1.0.0 beta · Draft updated 27 December 2026
 
-ApplyZen helps you review and complete job applications. It has no ApplyZen account server, advertising, telemetry service or data broker integration. It uses information from browser APIs for application assistance, local history and the features you choose. It does not sell your information or use it for advertising.
+ApplyZen helps you review and complete job applications. It uses browser data for application assistance, local history, and the features you choose. ApplyZen has no account server, advertising, telemetry service, or data broker integration. ApplyZen does not sell your information or use it for advertising.
 
 ## What stays on your device
 

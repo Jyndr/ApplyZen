@@ -2,6 +2,7 @@ import { it, expect, vi, afterEach } from 'vitest';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { app, candidateA, field, missing, pages, response } from './candidate-a';
 import { prepareAiRequest, requestAiBatch, clearAiCache, type AiRequest } from '../src/ai/answer-assistance';
+import { modelContextBudget } from '../src/ai/types';
 import { assistBatch } from '../src/ai/orchestrator';
 import { isFitQuestion } from '../src/ai/answer-context';
 import type { FillPlanItem } from '../src/core/answers/answer-resolver';
@@ -46,7 +47,8 @@ it('GATE-04 / OPT-01,18,21,22,23 · CANDIDATE_A v1 production pipeline with scri
   const failures: string[] = [];
   for (const [n, examples] of pages.entries()) {
     const start = performance.now();
-    let wire: { input: string; output: string; questions: number } | undefined;
+    const wires: { input: string; output: string; questions: number }[] = [];
+    const options = { budget: modelContextBudget('openai', 'mock-v1') };
     const requests: AiRequest[] = [];
     for (const [i, [id, text, answer, , hint]] of examples.entries()) {
       const q = {
@@ -85,19 +87,20 @@ it('GATE-04 / OPT-01,18,21,22,23 · CANDIDATE_A v1 production pipeline with scri
           })
           .reverse()
       });
-      wire = {
+      wires.push({
         questions: input.questions.length,
         input: instructions + body.input + JSON.stringify(body.text.format.schema),
         output
-      };
+      });
       return Response.json({
         status: 'completed',
         output: [{ content: [{ type: 'output_text', text: output }] }]
       });
     });
-    const batch = requests.length ? await requestAiBatch(requests) : undefined;
+    const batch = requests.length ? await requestAiBatch(requests, undefined, false, undefined, options) : undefined;
     latencies.push(Number((performance.now() - start).toFixed(2)));
-    if (wire)
+    expect(wires.length).toBe(batch?.calls || 0);
+    for (const wire of wires)
       measurements.push({
         page: n,
         questions: wire.questions,
@@ -126,7 +129,11 @@ it('GATE-04 / OPT-01,18,21,22,23 · CANDIDATE_A v1 production pipeline with scri
       if (issues.length) failures.push(id + ' ' + text.slice(0, 36) + ' ' + issues.join(', '));
       outcomes.push({ id, question: text, answerable: !!answer, exact: actual === answer, issues });
     }
-    if (requests.length) expect((await requestAiBatch(requests)).calls).toBe(0);
+    if (requests.length) {
+      const posts = wires.length;
+      expect((await requestAiBatch(requests, undefined, false, undefined, options)).calls).toBe(0);
+      expect(wires).toHaveLength(posts);
+    }
   }
   if (process.env.AP_MEASURE) {
     mkdirSync('benchmark-results', { recursive: true });

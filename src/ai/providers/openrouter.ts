@@ -56,7 +56,7 @@ export const openrouterProvider: AiProvider = {
       },
       provider: { require_parameters: true },
       max_tokens: request.maxOutputTokens
-    }, request.beforePost)) as {
+    }, request.beforePost, request.signal)) as {
       choices?: { finish_reason?: string; message?: { content?: string } }[];
       usage?: { prompt_tokens?: number; completion_tokens?: number };
     };

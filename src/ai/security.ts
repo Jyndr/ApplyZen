@@ -91,7 +91,7 @@ export const HARD_SENSITIVE_RE =
  * These are handled locally with deterministic exact lookup (and safely redacted if ever referenced).
  */
 export const DIRECT_PII_RE =
-  new RegExp(localizedContactToken.source + '|' + /\b(?:e[- ]?mail|phone|mobile|cell(?:\s+phone)?|telephone|whatsapp|street(?:\s+address)?|residential address|mailing address|permanent address|first name|forename|middle name|last name|full name|legal name|given name|family name|surname)\b/.source, 'i');
+  new RegExp(localizedContactToken.source + '|' + /\b(?:e[- ]?mail|phone|mobile|cell(?:\s+phone)?|telephone|whats\s*app|street(?:\s+address)?|residential address|mailing address|permanent address|first name|forename|middle name|last name|full name|legal name|given name|family name|surname)\b/.source, 'i');
 
 /**
  * Sensitive legal / compensation questions that must NEVER be fabricated or guessed by AI.

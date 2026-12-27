@@ -1,30 +1,23 @@
-# ApplyZen 1.0.0 release checklist
+# Chrome Web Store submission checklist
 
-**Publication on hold.** Review the [build report](PRODUCTION-BUILD-REPORT.md) for current results, the package digest and limitations. No public submission has been made.
+ApplyZen 1.0.0 beta. Publisher review and confirmation are required before public distribution. See the [release report](PRODUCTION-BUILD-REPORT.md) for local verification and remaining issues.
 
-## Local checks
+## Before upload
 
-- Build production and diagnostics separately. Run the unit suite, generated browser matrix, scripted benchmarks and million-case stress check.
-- Keep a private copy of the previous ZIP before rebuilding. Run `npm run package:release` with Node 24 and Info-ZIP. The script checks paths, manifest, selected secret patterns, ZIP integrity and extracted bytes against `dist/`.
-- Exercise the extracted ZIP on disposable profiles in each target browser using the [release test procedure](../TESTING.md). Confirm persistent keys after restart without a password, old-profile upgrade without reinstall, saved originals, review persistence, accepted website values and reuse.
-- Review the [privacy policy draft](PRIVACY_POLICY.md), [listing](CHROME_WEB_STORE_LISTING.md) and [installation instructions](INSTALL.md). The persistent key is restricted to trusted extension contexts and has no password-based encryption.
+- [ ] Confirm which open upstream source conditions apply to the bundled location names. Resolve any applicable attribution or redistribution gaps before distributing the ZIP. [Data and licensing notes](../THIRD_PARTY.md)
+- [ ] Run bounded live connection and generation checks with authorized test keys and fictional data for Gemini, OpenAI, and OpenRouter. The automated release tests use simulated provider responses.
+- [ ] Confirm the publisher's support address, replace `[PUBLISHER_CONTACT_EMAIL]`, and host the privacy policy at a public HTTPS URL. Disclose the local profile, files and history, the provider key, and optional AI transfers. Complete the data handling, Limited Use, and remote code declarations in the dashboard. [Privacy policy draft](PRIVACY_POLICY.md) · [Chrome privacy practices](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) · [User data policy](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)
+- [ ] Set up the verified Chrome Web Store developer account and review the listing, category, support information, icon, screenshots, and reviewer instructions. [Listing draft](CHROME_WEB_STORE_LISTING.md) · [Chrome listing guidance](https://developer.chrome.com/docs/webstore/cws-dashboard-listing)
+- [ ] After publisher confirmation, upload the [production ZIP](artifacts/ApplyZen-1.0.0-chrome-web-store.zip), check the dashboard validation and distribution settings, and request review. [ZIP requirements](https://developer.chrome.com/docs/webstore/prepare) · [Chrome publishing instructions](https://developer.chrome.com/docs/webstore/publish)
 
-## Publisher checks before requesting review
+## Permission justifications
 
-- [ ] Use an authorized Chrome Web Store developer account and complete its verification and account setup. [Chrome Web Store publishing instructions](https://developer.chrome.com/docs/webstore/publish)
-- [ ] Complete one bounded live model-discovery and generation check per supported provider using approved test keys and fictional inputs. Local verification used simulated provider responses because live credentials were unavailable. Keep credentials in the extension’s BYOK inputs.
-- [ ] Replace `[PUBLISHER_CONTACT_EMAIL]` with the publisher's verified support address. Publish the product’s privacy policy at a public URL and enter it under **Privacy practices**. Disclose local processing as well as optional transmission to the chosen provider. Cover candidate contact details, résumé and other imported content, application pages and user activity, local history and remembered answers, and the provider credential. Describe storage, deletion, export, encryption scope, provider handling, and how these uses satisfy Chrome Web Store Limited Use requirements. [Chrome Web Store privacy fields](https://developer.chrome.com/docs/webstore/cws-dashboard-privacy) · [User data and Limited Use guidance](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq)
-- [ ] Complete the listing with accurate product copy, the 128 × 128 ApplyZen icon from the ZIP, and at least one screenshot. The [résumé review](screenshots/review.png) and [learning](screenshots/learning.png) PNGs use fictional inputs and are each 1280 × 800. Explain that first-run setup requires a user-supplied provider key, and provide review steps for the local workflow as well as optional AI. [Chrome Web Store listing guidance](https://developer.chrome.com/docs/webstore/cws-dashboard-listing)
-- [ ] Upload only [ApplyZen-1.0.0-chrome-web-store.zip](ApplyZen-1.0.0-chrome-web-store.zip), review the dashboard’s package validation, verify privacy disclosures, and request review manually. [ZIP requirements](https://developer.chrome.com/docs/webstore/prepare)
-
-## Permission justifications for the dashboard
-
-| Permission | Current user-facing purpose |
+| Manifest permission | Purpose |
 | --- | --- |
-| `storage` | Store the candidate profile, history, settings, approved answers, and your saved API key locally (trusted extension contexts only, never synced). Hold temporary tab/session state in session storage. |
-| `sidePanel` | Display the ApplyZen workspace, detected fields, review controls, and settings alongside the application. |
-| `activeTab` | Give temporary access to the selected tab only when the user activates ApplyZen. |
-| `scripting` | Inject the packaged content script into the authorized application tab to detect controls, fill approved or validated values, and verify the result. |
-| Optional HTTP and HTTPS host patterns | Support a specific application origin chosen at runtime when temporary access is insufficient. The same patterns cover the selected HTTPS AI provider. Requests target one identified origin at a time. The package grants no host access by default. |
+| `storage` | Keeps the candidate profile, settings, provider key, history, and remembered answers local. Keeps tab-session state in session storage. |
+| `sidePanel` | Displays questions, answers, and review controls alongside the application. |
+| `activeTab` | Provides temporary access to the active tab when the user clicks ApplyZen's toolbar icon. |
+| `scripting` | Runs the packaged content script to scan eligible fields, fill values, and verify form state. |
+| Optional HTTP and HTTPS host patterns | Let the user grant access to an individual application origin or the configured HTTPS AI endpoint. Install-time host access is empty. |
 
-**Single purpose:** Help job seekers review and complete job application forms using their own candidate information. Optional AI assistance uses the provider they configure. [Chrome permission guidance](https://developer.chrome.com/docs/extensions/develop/concepts/declare-permissions)
+**Single purpose** · Help job seekers fill and review supported job application forms using their own information.

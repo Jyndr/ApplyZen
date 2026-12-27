@@ -77,7 +77,16 @@ it('limits contact aliases to the candidate and the approved scope', () => {
   const k = blankKnowledge(); k.phone = '+1 2025550111';
   k.provenance.phone = {origin:'user-reviewed'};
   expect(buildFillPlan(fields('WhatsApp phone number','Phone or WhatsApp number'),k).map(p=>p.decision))
-    .toEqual(['suggest','autofill']);
+    .toEqual(['autofill','autofill']);
+});
+it('distinguishes an explicit personal account from the same words in repository documentation', () => {
+  const description = 'I built a distributed cache using Redis.';
+  const candidate = sourceFacts({id:'projects.0',text:JSON.stringify({name:'Cache',description})});
+  const repo = sourceFacts({id:'report.cache.overview',text:description});
+  expect(technicalSupport(description,[candidate])).toEqual({grounded:true});
+  expect(technicalSupport(description,[repo]).error).toMatch(/authorship/);
+  expect(technicalSupport(description,[sourceFacts({id:'projects.0',text:JSON.stringify({
+    name:'Cache',description:'A distributed cache using Redis.'})})]).error).toMatch(/authorship/);
 });
 it('distinguishes a specific contribution from credit for an entire project', () => {
   const source = sourceFacts({id:'projects.0',text:JSON.stringify({name:'StreamCache',technologies:'Redis, Kafka, PostgreSQL',

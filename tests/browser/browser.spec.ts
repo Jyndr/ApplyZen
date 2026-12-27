@@ -79,22 +79,20 @@ test.describe('extension', () => {
       await page.screenshot({ path: '/tmp/applyzen-import.png', fullPage: true });
       await page.locator('#learn-profile').click();
       const review = page.getByRole('dialog');
-      await expect(review).toContainText('Review your extracted profile');
-      await expect(review).toContainText('Personal details');
-      await expect(review).toContainText('Skills');
-      await expect(review).toContainText('Projects');
-      await expect(review).toContainText('Professional links');
-      await expect(review.locator('[data-path="name"]')).toBeChecked();
-      await expect(review.locator('[data-path="email"]')).toBeChecked();
-      await expect(review).toContainText('Cloud storage');
+      await expect(review).toContainText('Have you reviewed your profile?');
+      await expect(review).toContainText('ApplyZen will use this information to personalize future applications. You can edit it anytime.');
+      await expect(review.locator('input, .fact-row')).toHaveCount(0);
+      await expect(review).not.toContainText('Cloud storage');
+      await expect(page.locator('#profile')).toContainText('Cloud storage');
+      for (const section of ['skills','projects','links']) await expect(page.locator('[data-section="' + section + '"]')).toHaveCount(1);
       expect(
         await worker.evaluate(async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate)
       ).toMatchObject({ documents: [expect.objectContaining({ pendingReview: true })], knowledge: { name: '' } });
-      await review.getByRole('button', { name: 'Go back and edit' }).click();
+      await review.getByRole('button', { name: 'Review again' }).click();
       await page.getByLabel('Full name', { exact: true }).fill('Alex Lee');
       await page.locator('#learn-profile').click();
-      await expect(review).toContainText('Review your extracted profile');
-      await review.getByRole('button', { name: 'Confirm and continue' }).click();
+      await expect(review).toContainText('Have you reviewed your profile?');
+      await review.getByRole('button', { name: 'Yes, learn my profile' }).click();
       await expect(page.locator('#status')).toContainText('saved locally');
       const profile = await worker.evaluate(
         async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge
@@ -594,8 +592,8 @@ test.describe('extension', () => {
       expect(updated.provenance['achievements.0'].origin).toBe('resume-extracted');
       await expect(page.locator('#profile')).toContainText('1 unassigned link');
       await page.locator('#learn-profile').click();
-      await page.locator('dialog [data-path="achievements.0.title"]').check();
-      await page.getByRole('button', { name: 'Confirm and continue' }).click();
+      await expect(page.locator('dialog input')).toHaveCount(0);
+      await page.getByRole('button', { name: 'Yes, learn my profile' }).click();
       await expect(page.getByRole('dialog')).toBeHidden();
       const reviewed = await worker.evaluate(
         async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge

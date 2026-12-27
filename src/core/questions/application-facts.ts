@@ -13,7 +13,7 @@ export function applicationFact(label: string) {
   )
     return 'priorExperience';
   if (
-    /^(?:are you (?:currently|presently) (?:working|employed)(?: somewhere)?|are you employed(?: currently| right now)?|(?:what is your )?current employment status|do you have a (?:current )?job)$/i.test(
+    /^(?:(?:are you )?(?:currently|presently) (?:working|employed)(?: somewhere| in any (?:role|capacity))?|are you employed(?: currently| right now)?|(?:what is your )?current employment status|do you have a (?:current )?job)$/i.test(
       text
     )
   )
@@ -25,7 +25,7 @@ export function applicationFact(label: string) {
   )
     return 'workPreference';
   if (
-    /^(?:how soon can you (?:join|start|begin)(?: us)?|when can you (?:join|start|begin)(?: us)?|joining timeline|availability|(?:your )?earliest (?:possible )?start date|when are you available to (?:start|join))$/i.test(
+    /^(?:how soon(?: after (?:an? |the )?(?:offer|acceptance))? can you (?:join|start|begin)(?: us)?|when can you (?:join|start|begin)(?: us)?|joining timeline|availability|(?:your )?(?:earliest|soonest) (?:possible )?(?:start|joining) date|(?:(?:what is )?(?:the |your )?)?(?:earliest|soonest) (?:calendar )?date you can (?:start|join|be onboarded)|when are you available to (?:start|join))$/i.test(
       text
     )
   )

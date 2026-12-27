@@ -93,7 +93,7 @@ async function saveAnswer(
   }
   const state = await load();
   const k = state.knowledge!;
-  const scalar: Record<string, string> = { firstName: 'firstName', middleName: 'middleName', lastName: 'lastName', fullName: 'name', email: 'email', phone: 'phone' };
+  const scalar: Record<string, string> = { firstName: 'firstName', middleName: 'middleName', lastName: 'lastName', fullName: 'name', email: 'email', phone: 'phone', whatsapp: 'whatsapp' };
   const location: Record<string, string> = {
     city: 'city',
     state: 'state',
@@ -118,7 +118,7 @@ async function saveAnswer(
   let old = '',
     set: (() => void) | undefined;
   if (scalar[canonical]) {
-    const key = scalar[canonical] as 'name' | 'firstName' | 'middleName' | 'lastName' | 'email' | 'phone';
+    const key = scalar[canonical] as 'name' | 'firstName' | 'middleName' | 'lastName' | 'email' | 'phone' | 'whatsapp';
     if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
       throw new LearningValidationError('Enter a valid email.');
     old = k[key] || '';

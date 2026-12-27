@@ -23,7 +23,7 @@ test.describe('ai byok', () => {
           if (resume) calls.push(JSON.parse(body.input).resumeText);
           const result = resume ? {
             facts: [
-              { path: 'name', value: 'Jayendra Patel', sourceExcerpt: calls.length === 1 ? 'Absent' : 'Jayendra Patel', uncertain: false },
+              { path: 'name', value: 'Sorevan Patel', sourceExcerpt: calls.length === 1 ? 'Absent' : 'Sorevan Patel', uncertain: false },
               { path: 'education.0.institution', value: 'Example University', sourceExcerpt: 'Example University', uncertain: false },
               { path: 'education.0.graduationYear', value: '2024', sourceExcerpt: 'Example University 2024', uncertain: true }
             ], warnings: []
@@ -53,7 +53,7 @@ test.describe('ai byok', () => {
       await panel.locator('#ai-model').selectOption('gpt-test');
       await panel.locator('#ai-save').click();
       await panel.locator('#setup-continue').click();
-      const source = 'Jayendra Patel\nfixture@example.test\nEDUCATION\nExample University 2024\nSKILLS\nTypeScript';
+      const source = 'Sorevan Patel\nfixture@example.test\nEDUCATION\nExample University 2024\nSKILLS\nTypeScript';
       const upload = (text: string, name = 'original.txt') =>
         panel.locator('#document').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from(text) });
       await upload(source);
@@ -62,10 +62,10 @@ test.describe('ai byok', () => {
       expect((await candidate()).documents[0]).toMatchObject({ pendingReview: true, interpretationFailed: true });
       await panel.getByRole('button', { name: 'Retry AI extraction' }).click();
       await expect(panel.locator('#status')).toContainText('Review the extracted facts');
-      await panel.getByText('Sources and individual approvals').click();
-      await panel.getByText('name · Jayendra Patel', { exact: true }).locator('..').getByRole('button').click();
+      await expect(panel.getByText('Sources and individual approvals')).toHaveCount(0);
+      await expect(panel.getByLabel('Full name', {exact:true})).toHaveValue('Sorevan Patel');
       await panel.locator('#learn-profile').click();
-      await panel.getByRole('button', { name: 'Confirm and continue' }).click();
+      await panel.getByRole('button', { name: 'Yes, learn my profile' }).click();
       await expect(panel.locator('#start-scan-btn')).toBeVisible();
       const saved = await candidate();
       expect(saved.documents).toHaveLength(1);
@@ -100,7 +100,7 @@ test.describe('ai byok', () => {
       expect(usage.reduce((n, r) => n + r.posts, 0)).toBe(3);
       expect(usage.reduce((n, r) => n + r.extractionHits, 0)).toBe(1);
       expect(usage.reduce((n, r) => n + r.inputTokens, 0)).toBe(180);
-      expect(JSON.stringify(usage)).not.toContain('Jayendra');
+      expect(JSON.stringify(usage)).not.toContain('Sorevan');
       const originals = await panel.evaluate(async () => {
         const db = await new Promise<IDBDatabase>(resolve => {
           const req = indexedDB.open('applypilot-files');
@@ -526,7 +526,9 @@ test.describe('Page assistance', () => {
           return {
             questionId: r.question.id,
             interpretation,
-            proposedAnswer: 'I built a distributed cache using Redis.',
+            proposedAnswer: /challenges?/i.test(r.question.text)
+              ? 'I built a distributed cache using Redis and solved recovery challenges.'
+              : 'I built a distributed cache using Redis.',
             supportingEvidenceIds: ev.length ? [ev[0].id] : [],
             unsupportedClaims: [],
             uncertainClaims: [],
@@ -632,14 +634,15 @@ test.describe('Page assistance', () => {
         globalThis.fetch = async (_input, init) => {
           const payload = JSON.parse(JSON.parse(String(init?.body)).input);
           const results = payload.questions
-            .map(({ question: q }: any) => {
+            .map(({ question: q, correctionHint }: any) => {
+              const corrected = q.id === 'q7' && !!correctionHint;
               const missing = q.text.startsWith('Are you currently');
               const fit = q.text.includes('good fit');
               const prior = q.text.includes('prior experience');
               const position = q.text.includes('position');
               const mode = q.text.includes('work type');
               const join = q.text.includes('how soon') || q.text.toLowerCase().includes('how soon');
-              const proposedAnswer = missing
+              const proposedAnswer = corrected ? 'StreamCache is a distributed Redis cache service.' : missing
                 ? ''
                 : position
                   ? 'Software Engineer'
@@ -663,7 +666,7 @@ test.describe('Page assistance', () => {
                             ? 'preferences.noticePeriod'
                             : fit
                               ? ' Projects[0] '
-                              : 'projects.99'
+                              : corrected ? 'projects.0' : 'projects.99'
                   ];
               return {
                 questionId: q.id,
@@ -701,7 +704,8 @@ test.describe('Page assistance', () => {
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await expect(panel.locator('#scan-results')).toContainText('Current employment status', { timeout: 9000 });
       const batches = await worker.evaluate(() => (globalThis as any).__aiRequests);
-      expect(batches).toHaveLength(1);
+      expect(batches).toHaveLength(2);
+      expect(batches[1].map((r: { id: string }) => r.id)).toEqual(['q7']);
       expect(batches[0].map((row: { id: string }) => row.id)).toEqual(['q5', 'q6', 'q7']);
       expect(batches[0][1].evidence).toContain('projects.0');
       await expect(page.locator('#position')).toHaveValue('Software Engineer');
@@ -717,7 +721,7 @@ test.describe('Page assistance', () => {
       );
       await expect(panel.locator('.ai-review-item')).toHaveCount(2);
       const review = panel.locator('.ai-review-item').filter({ hasText: 'good fit' });
-      await expect(review.locator('textarea')).toHaveValue(
+      await expect(review.locator('.ai-preview')).toHaveText(
         'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
       );
       await expect(review.locator('details p')).toBeHidden();
@@ -727,7 +731,10 @@ test.describe('Page assistance', () => {
       await expect(review).not.toContainText('github.com');
       await expect(review).not.toContainText('Example College');
       await expect(page.locator('#fit')).toHaveValue('');
-      await panel.getByRole('button', { name: 'Approve selected & fill', exact: true }).click();
+      for (let i = 0; i < 2; i++) {
+        await panel.getByRole('button', { name: 'Fill on website', exact: true }).first().click();
+        await expect(panel.locator('.ai-review-item')).toHaveCount(1-i);
+      }
       await expect(page.locator('#position')).toHaveValue('Software Engineer');
       await expect(page.locator('[name=prior]:checked')).toHaveValue('Yes');
       await expect(page.locator('#mode')).toHaveValue('Work from home');
@@ -736,7 +743,7 @@ test.describe('Page assistance', () => {
         'I have hands-on experience building backend systems. I could use that experience to help keep your services responsive.'
       );
       await expect(page.locator('#current')).toHaveValue('');
-      await expect(page.locator('#invalid')).not.toHaveValue('');
+      await expect(page.locator('#invalid')).toHaveValue('StreamCache is a distributed Redis cache service.');
     } finally {
       await context.close();
       cleanup();
@@ -783,7 +790,7 @@ test.describe('Page assistance', () => {
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
       await expect(page.locator('#name')).toHaveValue('Test Person', { timeout: 6000 });
       await expect(page.locator('#story')).toHaveValue('');
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 6000 });
       await expect(page.locator('#story')).toHaveValue('');
       const requests = await worker.evaluate(() => (globalThis as any).__aiRequests);
       const assist = requests.find((r: any) => r.kind === 'applyzen_batch');
@@ -791,7 +798,7 @@ test.describe('Page assistance', () => {
       expect((sent.evidence || []).length + (sent.evidenceIds || []).length).toBeLessThanOrEqual(5);
       expect(JSON.stringify(assist)).toContain('distributed cache');
       expect(JSON.stringify(assist)).not.toContain('unreviewed secret claim');
-      await panel.getByRole('button', { name: 'Approve & fill' }).click();
+      await panel.getByRole('button', { name: 'Fill on website' }).click();
       await expect(page.locator('#story')).toHaveValue('I built a distributed cache using Redis.', {
         timeout: 6000
       });
@@ -862,10 +869,10 @@ test.describe('Page assistance', () => {
         });
       await expect(panel.locator('#status')).toContainText('Review the extracted facts');
       await panel.locator('#learn-profile').click();
-      await expect(panel.getByRole('dialog')).toContainText('Review your extracted profile');
-      await expect(panel.getByRole('dialog')).toContainText('RareToolX');
-      await expect(panel.getByRole('dialog').locator('[data-path="skills.0"]')).toBeChecked();
-      await panel.getByRole('button', { name: 'Go back and edit' }).click();
+      await expect(panel.getByRole('dialog')).toContainText('Have you reviewed your profile?');
+      await expect(panel.getByRole('dialog')).not.toContainText('RareToolX');
+      await expect(panel.getByRole('dialog').locator('input')).toHaveCount(0);
+      await panel.getByRole('button', { name: 'Review again' }).click();
       await panel.locator('#save-profile-btn').click();
       await expect(panel.getByRole('status')).toContainText('Profile saved locally');
       await expect
@@ -922,7 +929,7 @@ test.describe('Page assistance', () => {
       await page.goto(`http://127.0.0.1:${(site.address() as { port: number }).port}/`);
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toHaveCount(2, { timeout: 6000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toHaveCount(2, { timeout: 6000 });
       const requests = await worker.evaluate(() => (globalThis as any).__aiRequests);
       expect(requests.filter((r: any) => r.kind === 'applyzen_batch')).toHaveLength(1);
       expect(requests.find((r: any) => r.kind === 'applyzen_batch').payload.questions).toHaveLength(2);
@@ -976,12 +983,12 @@ test.describe('Page assistance', () => {
           )
         )
         .toBe(1);
-      const firstDraft = panel.locator('#ai-review-section textarea').first();
-      await firstDraft.fill('I built a distributed cache using Redis. Edited by candidate.');
+      const firstDraft = panel.locator('#ai-review-section .ai-preview').first();
+      await expect(firstDraft).toContainText('distributed cache');
+      const initial = await firstDraft.textContent();
       await panel.reload();
-      await expect(panel.locator('#ai-review-section textarea').first()).toHaveValue(
-        'I built a distributed cache using Redis. Edited by candidate.'
-      );
+      await expect(firstDraft).toHaveText(initial!);
+      await expect(panel.locator('#ai-review-section textarea')).toHaveCount(0);
       await panel.locator('#rescan-btn').click();
       await expect
         .poll(async () =>
@@ -1027,14 +1034,14 @@ test.describe('Page assistance', () => {
       );
       expect(recorded.map((p: any) => p.aiAttempts)).toEqual([1, 1]);
       await panel.reload();
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 6000 });
       expect(
         await worker.evaluate(
           () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
         )
       ).toBe(2);
       await page.reload();
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 6000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 6000 });
       expect(
         await worker.evaluate(
           () => (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch').length
@@ -1086,7 +1093,7 @@ test.describe('Page assistance', () => {
         await page.goto(`http://127.0.0.1:${(site.address() as { port: number }).port}/`);
         const panel = await context.newPage();
         await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-        await expect(panel.getByRole('button', { name: 'Approve & fill' })).toHaveCount(count, { timeout: 10000 });
+        await expect(panel.getByRole('button', { name: 'Fill on website' })).toHaveCount(count, { timeout: 10000 });
         const requests = await worker.evaluate(() =>
           (globalThis as any).__aiRequests.filter((r: any) => r.kind === 'applyzen_batch')
         );
@@ -1386,7 +1393,7 @@ test.describe('internship', () => {
   for (const custom of [false, true])
     test(
       'internship workflow ' + (custom ? 'ARIA SPA with protected upload' : 'native cross-document'),
-      async ({}, testInfo) => {
+      async () => {
         const server = http.createServer((req, res) => {
           res.setHeader('content-type', 'text/html');
           res.end(fixture(custom ? 901 : 457, custom, req.url === '/apply/next'));
@@ -1545,7 +1552,7 @@ test.describe('internship', () => {
           await expect(panel.locator('#scan-results')).toContainText('Candidate ranking');
           await expect(panel.locator('#scan-results')).not.toContainText('__other_option__');
           await expect(site.locator('textarea').first()).toHaveValue('');
-          await panel.screenshot({ path: testInfo.outputPath('review.png'), fullPage: true });
+          await panel.screenshot({ path: test.info().outputPath('review.png'), fullPage: true });
           expect(await panel.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(380);
           if (custom) {
             await expect(panel.locator('#scan-results')).toContainText('No associated file input or drop area was found');
@@ -1582,21 +1589,20 @@ test.describe('internship', () => {
           await expect.poll(checked).toEqual(['2028']);
           expect(await session()).toBe(original);
           const paper = panel.locator('.ai-review-item').filter({ hasText: 'research paper' });
-          const includePaper = paper.locator('input[type=checkbox]');
-          await expect(includePaper).toBeChecked();
-          await includePaper.uncheck({ timeout: 7000 });
-          await expect(includePaper).not.toBeChecked();
-          await panel
-            .locator('.ai-review-item textarea')
-            .first()
-            .fill('Vision AI detects labels. https://example.test/vision (demo)');
-          await panel.getByText('Approve selected & fill', { exact: true }).click();
+          await expect(paper.locator('input, textarea')).toHaveCount(0);
+          for (let i = 0; i < 2; i++) {
+            await panel.locator('.ai-review-item').filter({hasNotText:'research paper'}).first()
+              .getByText('Fill on website', {exact:true}).click();
+            await expect(panel.locator('.ai-review-item')).toHaveCount(2-i);
+          }
+          await expect(site.locator('textarea').first()).not.toHaveValue('');
+          await site.locator('textarea').first().fill('Vision AI detects labels. https://example.test/vision (demo)');
           await expect(site.locator('textarea').first()).toHaveValue(/demo/);
           await expect(
             site.locator(custom ? '[role=checkbox][aria-checked=true]' : 'input[type=checkbox]:checked')
           ).toHaveCount(3);
           await expect(site.locator('textarea').last()).toHaveValue('');
-          await paper.getByText('Approve & fill', { exact: true }).click();
+          await paper.getByText('Fill on website', { exact: true }).click();
           await expect(site.locator('textarea').last()).toHaveValue(/Attention/);
           expect(await checked()).toEqual(['2028']);
           expect(await batches()).toHaveLength(1);
@@ -1666,9 +1672,9 @@ test.describe('internship', () => {
       await expect(site.getByLabel('Clg')).toHaveValue('Correct College');
       await expect(site.getByLabel('Graduation Year')).toHaveValue('');
       await panel.locator('#learn-profile').click();
-      await expect(panel.locator('.import-review')).toContainText('Review your extracted profile');
-      await expect(panel.locator('.import-review')).toContainText('Education');
-      await panel.getByText('Confirm and continue', { exact: true }).click();
+      await expect(panel.locator('.import-review')).toContainText('Have you reviewed your profile?');
+      await expect(panel.locator('.import-review input')).toHaveCount(0);
+      await panel.getByText('Yes, learn my profile', { exact: true }).click();
       await expect
         .poll(() => site.locator('input').evaluateAll((nodes) => nodes.map((n) => (n as HTMLInputElement).value)))
         .toEqual([
@@ -1698,7 +1704,7 @@ test.describe('internship', () => {
     }
   });
 
-  test('visible AI gates, worker restart, single failed POST, explicit retry and rejection', async ({}, testInfo) => {
+  test('visible AI gates, worker restart, single failed POST, explicit retry and rejection', async () => {
     const server = http.createServer((_req, res) =>
       res.end(
         '<!doctype html><form><label>Recommend a research paper<textarea></textarea></label><label>Describe your disability<textarea></textarea></label></form>'
@@ -1741,7 +1747,7 @@ test.describe('internship', () => {
       await panel.locator('#nav-settings').click();
       await expect(panel.locator('#ai-unlock')).toBeHidden();
       await expect(panel.locator('#ai-connection-status')).toContainText('ready');
-      await panel.screenshot({ path: testInfo.outputPath('settings.png'), fullPage: true });
+      await panel.screenshot({ path: test.info().outputPath('settings.png'), fullPage: true });
       await mock(active);
       await expect(status).toContainText('Consent required');
       await active.evaluate(() => {
@@ -1928,7 +1934,7 @@ test.describe('internship', () => {
         job1.url()
       );
       await panel.goto(`${ext}?tabId=${job1Tab}`);
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 8000 });
       await expect(job1.locator('#proj')).toHaveValue('');
 
       const firstBatch = await worker.evaluate(() => (globalThis as any).__resumeBatches[0]);
@@ -1949,7 +1955,7 @@ test.describe('internship', () => {
 
       // Reload panel on job1 — suggestion must persist with zero duplicate AI requests.
       await panel.reload();
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 8000 });
       expect(await worker.evaluate(() => (globalThis as any).__resumeBatches.length)).toBe(1);
 
       // Step 3: Subsequent application reuses saved intelligence and does NOT resend resumeText.
@@ -1960,7 +1966,7 @@ test.describe('internship', () => {
         job2.url()
       );
       await panel.goto(`${ext}?tabId=${job2Tab}`);
-      await expect(panel.getByRole('button', { name: 'Approve & fill' })).toBeVisible({ timeout: 8000 });
+      await expect(panel.getByRole('button', { name: 'Fill on website' })).toBeVisible({ timeout: 8000 });
       const batches = await worker.evaluate(() => (globalThis as any).__resumeBatches);
       expect(batches).toHaveLength(2);
       expect(batches[1].hasResumeSchema).toBe(false);

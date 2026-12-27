@@ -39,7 +39,7 @@ import {
   validateAssistRequest,
   validateResumeOutput,
   validateResumeRequest
-} from '../server/ai-policy.mjs';
+} from './legacy/ai-policy.mjs';
 
 describe('ai assistance', () => {
   const app = { identity: 'application-A', session: 'session-A', company: 'Acme', role: 'Engineer' };
@@ -1480,7 +1480,7 @@ describe('ai resume', () => {
   });
   it('binds project technologies and education years to stable source rows and rejects unsupported splits', () => {
     const lines = [
-      'Jayendra Patel', 'Example University 2020 - 2024', 'Cache service using Redis',
+      'Sorevan Patel', 'Example University 2020 - 2024', 'Cache service using Redis',
       'Portal built in Vue', 'Engineer at Example Labs', 'Publication: Compiler design',
       'https://github.com/example/cache'
     ];
@@ -1494,14 +1494,14 @@ describe('ai resume', () => {
     expect(() => validate(fact('education.0.graduationYear', '2024', 1),
       fact('education.0.graduationYear', '2020', 1))).toThrow(/Conflicting/);
     const draft = mergeResumeSuggestions(blankKnowledge(), validate(
-      fact('name', 'Jayendra Patel', 0), fact('firstName', 'Jayendra', 0), fact('lastName', 'Patel', 0),
+      fact('name', 'Sorevan Patel', 0), fact('firstName', 'Sorevan', 0), fact('lastName', 'Patel', 0),
       fact('education.0.institution', 'Example University', 1), fact('education.0.graduationYear', '2024', 1),
       fact('projects.0.name', 'Cache service', 2), fact('projects.1.name', 'Portal', 3),
       fact('projects.1.technologies', 'Vue', 3), fact('projects.0.technologies', 'Redis', 2),
       fact('experience.0.company', 'Example Labs', 4), fact('experience.0.role', 'Engineer', 4),
       fact('achievements.0.title', 'Compiler design', 5), fact('projects.0.repository', lines[6], 6)
     ), doc);
-    expect(draft.name).toBe('Jayendra Patel');
+    expect(draft.name).toBe('Sorevan Patel');
     expect(draft.projects).toEqual([
       { name: 'Cache service', technologies: 'Redis', repository: lines[6] },
       { name: 'Portal', technologies: 'Vue' }
@@ -1679,6 +1679,19 @@ describe('ai providers', () => {
     schemaName: 'test',
     maxOutputTokens: 100
   };
+
+  it('rejects parseable but incomplete or refused OpenAI responses', async () => {
+    const part = {type:'output_text',text:JSON.stringify({answer:'Looks complete.'})};
+    for (const body of [
+      {status:'incomplete',output:[{content:[part]}]},
+      {incomplete_details:{reason:'max_output_tokens'},output:[{content:[part]}]},
+      {status:'completed',output:[{status:'incomplete',content:[part]}]},
+      {output:[{content:[part,{type:'refusal'}]}]}
+    ]) {
+      vi.stubGlobal('fetch', async () => Response.json(body));
+      await expect(openaiProvider.generate('test-key','gpt-test',generation)).rejects.toThrow(/did not complete/);
+    }
+  });
 
   it('uses the selected adapter only and rejects unknown providers', () => {
     expect(providerFor('gemini')).toBe(geminiProvider);

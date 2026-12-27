@@ -59,3 +59,16 @@ export function pendingClaims(k: Knowledge) {
     return pending(evidence) && typeof value === 'string' && value.trim() ? [{path, value, evidence}] : [];
   });
 }
+
+// A single review covers supported, visible values. Keep unresolved imports
+// pending until the candidate supplies an actual value in the profile.
+export function canLearnClaim({ value, evidence }: ReturnType<typeof pendingClaims>[number]) {
+  const legacyParser = evidence.origin === 'resume-extracted' && !evidence.method && !!evidence.sourceId;
+  if (evidence.uncertain || evidence.confidence === 'low' || (!evidence.excerpt?.trim() && !legacyParser) ||
+      /^(?:unknown|unresolved|not (?:known|provided|specified|available|found|stated)|n\/?a|none specified|tbd|[-–—?]+)$/i.test(value.trim())) return false;
+  if (evidence.origin === 'ai-generated' || evidence.explicit === false) {
+    const normalize = (text: string) => text.trim().replace(/\s+/g, ' ').toLowerCase();
+    return normalize(evidence.excerpt || '').includes(normalize(value));
+  }
+  return true;
+}

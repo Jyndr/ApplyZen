@@ -52,7 +52,7 @@ function isVisible(el: Element, win: Window): boolean {
   return rect.width > 0 || rect.height > 0;
 }
 
-function countInteractiveControls(root: Element, win: Window): number {
+function countInteractiveControls(root: Element | ShadowRoot, win: Window): number {
   const nodes = root.querySelectorAll(
     'input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select, [role="combobox"], [role="listbox"], [role="radiogroup"], [contenteditable="true"]'
   );
@@ -61,6 +61,9 @@ function countInteractiveControls(root: Element, win: Window): number {
     if (el.closest('nav, [role="search"], .select2-search')) continue;
     if (el instanceof HTMLInputElement && el.type.toLowerCase() === 'password') continue;
     if (isVisible(el, win)) count++;
+  }
+  for (const host of root.querySelectorAll('*')) {
+    if (host.shadowRoot) count += countInteractiveControls(host.shadowRoot, win);
   }
   return count;
 }
@@ -223,7 +226,7 @@ const FINAL_SUBMIT_RE =
   /^(?:submit(?:\s+(?:application|form|now|my\s+application|candidacy))?|send(?:\s+(?:application|my\s+application|form))?|apply(?:\s+(?:now|for\s+this\s+(?:job|role|position)|today))?|complete\s+(?:application|submission)|finish(?:\s+(?:and\s+submit|application))?|confirm\s+(?:and\s+submit|submission)|preview\s+completion|soumettre(?:\s+la\s+candidature)?|envoyer(?:\s+la\s+candidature)?|postuler|enviar(?:\s+(?:solicitud|candidatura|aplicación))?|postularse|absenden|bewerbung\s+absenden|bewerben|enviar\s+candidatura|invia(?:\s+candidatura)?|indienen|verzenden)$/i;
 
 const REVIEW_RE =
-  /^(?:review(?:\s+(?:application|and\s+submit|your\s+answers|summary))?|preview(?:\s+application)?|summary|vérifier|revisar|überprüfen|prüfen|revisão|rivedi)$/i;
+  /^(?:review(?:\s+(?:application|your\s+answers|summary))?|preview(?:\s+application)?|summary|vérifier|revisar|überprüfen|prüfen|revisão|rivedi)$/i;
 
 const SAVE_CONTINUE_RE =
   /^(?:save\s*(?:&|and)\s*continue|save\s*(?:&|and)\s*next|save\s*(?:&|and)\s*proceed|enregistrer\s+et\s+continuer|guardar\s+y\s+continuar|speichern\s+und\s+weiter|salvar\s+e\s+continuar)$/i;
@@ -250,6 +253,11 @@ function buttonLabel(el: Element): string {
   return clean(clone.textContent || el.getAttribute('title'), 80);
 }
 
+function isNativeSubmitter(el: Element): boolean {
+  return (el instanceof HTMLButtonElement && el.type === 'submit' && !!el.form) ||
+    (el instanceof HTMLInputElement && ['submit', 'image'].includes(el.type) && !!el.form);
+}
+
 function classifyAction(
   el: Element,
   label: string,
@@ -260,14 +268,18 @@ function classifyAction(
   if (EXCLUDE_ACTION_RE.test(trimmed)) return undefined;
 
   const evidence: string[] = [];
-  const isSubmitType =
-    (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) &&
-    (el.getAttribute('type') || '').toLowerCase() === 'submit';
+  const isSubmitType = isNativeSubmitter(el);
 
-  if (isSubmitType) evidence.push('type="submit"');
+  if (isSubmitType) evidence.push('native form submit control');
   if (el.getAttribute('role') === 'button') evidence.push('role="button"');
   if (el.closest('form')) evidence.push('inside form');
 
+  if (FINAL_SUBMIT_RE.test(trimmed) || /^review\s+and\s+submit$/i.test(trimmed)) {
+    return { category: 'submit', evidence: [...evidence, 'matched final-submission wording'] };
+  }
+  if (isSubmitType && [SAVE_CONTINUE_RE, REVIEW_RE, BACK_RE, NEXT_RE, CONTINUE_RE].some(re => re.test(trimmed))) {
+    return { category: 'ambiguous', evidence: [...evidence, 'can submit the form — activate directly on the website'] };
+  }
   if (SAVE_CONTINUE_RE.test(trimmed)) {
     return { category: 'continue', evidence: [...evidence, 'matched save-and-continue wording'] };
   }
@@ -282,9 +294,6 @@ function classifyAction(
   }
   if (CONTINUE_RE.test(trimmed)) {
     return { category: 'continue', evidence: [...evidence, 'matched continue wording'] };
-  }
-  if (FINAL_SUBMIT_RE.test(trimmed)) {
-    return { category: 'submit', evidence: [...evidence, 'matched final-submission wording'] };
   }
   if (SAVE_ONLY_RE.test(trimmed)) {
     return { category: 'save', evidence: [...evidence, 'matched save-draft wording'] };
@@ -582,20 +591,25 @@ export function detectSubmissionOutcome(
   doc: Document,
   win: Window,
   checkSubmission: boolean,
-  opts?: { formReplaced?: boolean }
+  opts?: {
+    formReplaced?: boolean;
+    baseline?: ReadonlySet<string>;
+    collect?: Set<string>;
+    roots?: Array<Document | ShadowRoot>;
+  }
 ): SubmissionOutcome {
   if (!checkSubmission) return { status: 'none', evidence: [] };
   // Prefer specific status/heading/paragraph nodes before broader container wrappers
   // so message text does not concatenate adjacent block elements without spaces.
   const orderedSelectors = [
     '[role="status"], [role="alert"], [aria-live="polite"], [aria-live="assertive"]',
-    'h1, h2, h3, h4, p',
+    'h1, h2, h3, h4, p, [role="heading"], span, strong, output',
     '[role="dialog"], main, section, article, div'
   ];
   const seen = new Set<Element>();
   const candidates: Element[] = [];
   for (const sel of orderedSelectors) {
-    for (const el of doc.querySelectorAll(sel)) {
+    for (const el of (opts?.roots || [doc]).flatMap(root => [...root.querySelectorAll(sel)])) {
       if (!seen.has(el)) {
         seen.add(el);
         candidates.push(el);
@@ -608,36 +622,48 @@ export function detectSubmissionOutcome(
   let failureMessage: string | undefined;
   let referenceNumber: string | undefined;
 
+  const baseline = [...(opts?.baseline || [])];
   for (const el of candidates) {
-    if (el.closest('[data-applypilot-indicator], nav, header, footer, script, style')) continue;
+    if (el.closest('[data-applypilot-indicator], nav, header, footer, script, style, [contenteditable=true], textarea, select')) continue;
     const isStatusNode = el.matches('[role="status"], [role="alert"], [aria-live]');
     const isHeadingOrPara = el.matches('h1, h2, h3, h4, p');
-    const txt = clean(el.textContent, 400);
+    const visible = el instanceof HTMLElement ? el.innerText : el.textContent;
+    const txt = clean(visible?.trim() || (isStatusNode ? el.getAttribute('aria-label') : ''), 400);
     if (!txt || txt.length > 360) continue;
     if (!isStatusNode && !isHeadingOrPara && el.children.length > 8) continue;
     // Skip large wrappers that still contain active inputs.
     if (!isStatusNode && !isHeadingOrPara && el.querySelector('input:not([type="hidden"]), textarea, select')) continue;
     if (!isVisible(el, win)) continue;
 
+    // Ignore banners (and their enclosing wrappers) that predate this attempt.
+    if (baseline.some(old => txt.includes(old))) continue;
     if (SUBMIT_ERROR_RE.test(txt)) {
+      opts?.collect?.add(txt);
       if (!failureMessage) failureMessage = txt;
       const e = `${isStatusNode ? 'accessible error announcement' : 'visible submission error'}: "${txt.slice(0, 120)}"`;
       if (!failureEvidence.includes(e)) failureEvidence.push(e);
       continue;
     }
 
-    if (CONFIRM_RE.test(txt) && !NEGATION_OR_FUTURE_RE.test(txt)) {
+    if (CONFIRM_RE.test(txt) && !NEGATION_OR_FUTURE_RE.test(txt) &&
+        !/\b(?:not|never|hasn['’]t|wasn['’]t)\s+(?:been\s+)?successfully submitted\b/i.test(txt) &&
+        !/\b(?:profile|feedback|survey|newsletter|payment|upload|test|draft)\s+(?:was\s+)?successfully submitted\b/i.test(txt) &&
+        (opts?.formReplaced || opts?.collect || !/\b(?:application|submission|response|form)\s+(?:is\s+)?complete(?:d)?\b/i.test(txt)) &&
+        !/\b(?:if|when|once|until|after|example|sample|previous|prior|last|already|not successfully)\b/i.test(txt.split(/[.!?]/)[0])) {
+      opts?.collect?.add(txt);
       if (!message) message = txt;
       const kind = isStatusNode ? 'accessible status announcement' : 'visible confirmation text';
       const e = `${kind}: "${txt.slice(0, 120)}"`;
       if (!evidence.includes(e)) evidence.push(e);
     }
     const refMatch = txt.match(REF_NUM_RE);
-    if (refMatch && !referenceNumber) {
+    if (refMatch && /\d/.test(refMatch[1]) && !NEGATION_OR_FUTURE_RE.test(txt)) {
+      opts?.collect?.add(txt);
+      if (referenceNumber) continue;
       referenceNumber = refMatch[1];
       evidence.push(`reference identifier: ${referenceNumber}`);
     }
-    if (evidence.length >= 4) break;
+    if (!opts?.collect && evidence.length >= 4) break;
   }
 
   if (failureEvidence.length > 0) {
@@ -649,6 +675,10 @@ export function detectSubmissionOutcome(
     };
   }
 
+  if (opts?.formReplaced && referenceNumber &&
+      /\/(?:thank-?you|confirmed|confirmation|submitted|success)\/?$/i.test(win.location.pathname)) {
+    return { status: 'verified', referenceNumber, evidence: [...evidence, 'confirmation route with receipt and no remaining form'], formReplaced: true };
+  }
   if (
     evidence.some(
       (e) => e.startsWith('visible confirmation text:') || e.startsWith('accessible status announcement:')

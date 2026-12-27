@@ -196,7 +196,7 @@ describe('automatic AI fill eligibility', () => {
       )
     ).toBe(false);
 
-    // Reference and preference questions stay in review.
+    // Unverified references and personal preferences stay in review.
     expect(
       canAutomaticallyFill(
         baseQuestion('Share one research paper on LLMs.'),

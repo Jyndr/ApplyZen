@@ -1,5 +1,4 @@
 import { type FillPlanItem } from '../../core/answers/answer-resolver';
-import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalQuestion } from '../../core/questions/question-model';
 
 export function formatLimits(limits: UniversalQuestion['limits']): string {
@@ -44,64 +43,6 @@ export function displayAnswer(val: string | undefined, qType?: UniversalQuestion
   if (val === 'true') return qType === 'checkbox' ? 'Checked' : 'Yes';
   if (val === 'false') return qType === 'checkbox' ? 'Unchecked' : 'No';
   return val;
-}
-
-export function makeInputControl(
-  q: UniversalQuestion,
-  item: FillPlanItem,
-  field: DetectedField,
-  drafts: ReadonlyMap<string, string>
-) {
-  const options = q.options;
-  const isLong =
-    field.type === 'textarea' ||
-    q.questionType === 'textarea' ||
-    q.questionType === 'open-prompt' ||
-    q.questionType === 'contenteditable';
-  const input = document.createElement(options.length ? 'select' : isLong ? 'textarea' : 'input') as
-    | HTMLInputElement
-    | HTMLTextAreaElement
-    | HTMLSelectElement;
-
-  if (input instanceof HTMLSelectElement) {
-    input.multiple = !!q.multiple;
-    if (input.multiple) input.size = Math.min(4, Math.max(2, options.length));
-    for (const v of input.multiple ? options : ['', ...options]) {
-      const opt = document.createElement('option');
-      opt.value = v;
-      opt.textContent = v === '' ? 'Choose an option' : v;
-      input.append(opt);
-    }
-  } else if (input instanceof HTMLInputElement) {
-    input.type =
-      field.type === 'tel' || q.questionType === 'phone'
-        ? 'tel'
-        : field.type === 'email' || q.questionType === 'email'
-          ? 'email'
-          : field.type === 'date' || q.questionType === 'date'
-            ? 'date'
-            : field.type === 'number' || q.questionType === 'number'
-              ? 'number'
-              : field.type === 'url' ||
-                  q.questionType === 'url' ||
-                  ['portfolio', 'github', 'linkedin'].includes(field.canonical || '')
-                ? 'url'
-                : 'text';
-    input.placeholder = q.multiple ? 'Comma-separated options' : 'Enter your answer';
-  } else {
-    input.placeholder = 'Write your answer';
-  }
-
-  const baseValue = field.currentValue || item.value || '';
-  input.setAttribute('aria-label', item.label);
-  const initial = drafts.get(item.key) ?? baseValue;
-  if (input instanceof HTMLSelectElement && input.multiple) {
-    const selected = new Set(initial.split(/[,;\n]+/).map((s) => s.trim().toLowerCase()));
-    for (const option of Array.from(input.options)) option.selected = selected.has(option.value.toLowerCase());
-  } else {
-    input.value = initial;
-  }
-  return { input, options, baseValue };
 }
 
 export function renderCompletedRow(

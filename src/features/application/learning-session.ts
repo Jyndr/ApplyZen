@@ -1,6 +1,6 @@
 import { HARD_SENSITIVE_RE } from '../../ai/security';
 import { isAcademicIdentifier } from '../../core/questions/application-facts';
-import { inferDefaultScope, questionMeaning, type ApplicationContext } from '../../core/answers/answer-memory';
+import { contactMeaning, inferDefaultScope, questionMeaning, type ApplicationContext } from '../../core/answers/answer-memory';
 import type { ReuseScope } from '../../core/answers/retrieval';
 import type { UniversalQuestion } from '../../core/questions/question-model';
 
@@ -59,6 +59,7 @@ export class LearningSession {
       if (
         !q.controlKey ||
         q.isConsent ||
+        (q.canonical !== 'whatsapp' && /\bwhats\s*app\b/i.test(q.originalText + ' ' + q.instructions)) ||
         HARD_SENSITIVE_RE.test(q.originalText) ||
         isAcademicIdentifier(q.originalText) ||
         q.questionType === 'file' ||
@@ -92,7 +93,8 @@ export class LearningSession {
           : 'user-provided';
       this.learned.set(key, {
         key,
-        question: q.originalText,
+        question: q.canonical === 'whatsapp' && contactMeaning(q.originalText) !== 'whatsapp-number'
+          ? 'WhatsApp number' : q.originalText,
         controlType: q.questionType,
         options: q.options,
         value,
@@ -107,6 +109,11 @@ export class LearningSession {
         observedAt: new Date().toISOString()
       });
     }
+  }
+  websiteAnswer(q: UniversalQuestion, context: ApplicationContext) {
+    const key = JSON.stringify([context.identity, q.frameId, q.sectionContext, q.controlKey, questionMeaning(q.originalText)]);
+    const answer = this.learned.get(key);
+    return answer && answer.source !== 'extension' ? answer.value : undefined;
   }
   values() {
     return [...this.learned.values()];

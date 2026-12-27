@@ -23,8 +23,14 @@ if (!globalObj[FLAG]) {
   let incrementalRescans = 0;
   let preferredRegionId: string | undefined;
   let checkSubmissionPending = false;
-  let submissionBaseline = '';
-  let initialConfirmationBaseline = '';
+  let submissionReset = false;
+  let writeVersion = 0;
+  let awaitingNativeValidation = false;
+  const submissionBaseline = new Set<string>();
+  function captureBaseline() {
+    submissionBaseline.clear();
+    detectSubmissionOutcome(document, window, true, { roots: [document, ...observedRoots], collect: submissionBaseline });
+  }
   let hadFormFields = false;
   let observer: MutationObserver | undefined;
   let mutationTimer: ReturnType<typeof setTimeout> | undefined;
@@ -45,7 +51,7 @@ if (!globalObj[FLAG]) {
       if (
         target instanceof Element &&
         target.matches(
-          'h1, h2, h3, label, legend, [role="heading"], [role="status"], [role="alert"], [aria-live], [data-job-id], [data-application-id]'
+          'p, li, h1, h2, h3, h4, h5, label, legend, [role="heading"], [role="status"], [role="alert"], [aria-live], [data-job-id], [data-application-id]'
         )
       ) {
         return true;
@@ -63,7 +69,7 @@ if (!globalObj[FLAG]) {
     if (mutation.type === 'attributes' && target instanceof Element) {
       return (
         target.matches(RELEVANT_NODE_RE) ||
-        target.matches('.w-slide, [role="tabpanel"], [aria-roledescription="slide"]') ||
+        target.matches('label,legend,[role=heading],.w-slide, [role="tabpanel"], [aria-roledescription="slide"]') ||
         !!target.querySelector(RELEVANT_NODE_RE)
       );
     }
@@ -110,36 +116,19 @@ if (!globalObj[FLAG]) {
       scanMode,
       incrementalRescans,
       preferredRegionId,
-      checkSubmission: checkSubmissionPending
+      checkSubmission: checkSubmissionPending,
+      submissionBaseline
     });
     const formDisappeared = hadFormFields && result.questions.length === 0;
     if (result.questions.length > 0) hadFormFields = true;
     // Also detect form-replaced confirmation views even if the submit click label was unconventional.
     if (!checkSubmissionPending && formDisappeared) {
-      const replacementOutcome = detectSubmissionOutcome(document, window, true, { formReplaced: true });
-      const baseline = submissionBaseline || initialConfirmationBaseline;
-      if (
-        replacementOutcome.status === 'verified' &&
-        (!baseline || replacementOutcome.message !== baseline)
-      ) {
-        result.submissionOutcome = replacementOutcome;
-      } else if (replacementOutcome.status === 'failed') {
-        result.submissionOutcome = replacementOutcome;
-      }
-    } else if (result.submissionOutcome?.status === 'verified') {
-      const baseline = submissionBaseline || initialConfirmationBaseline;
-      if (baseline && result.submissionOutcome.message === baseline) {
-        result.submissionOutcome = {
-          status: 'unconfirmed',
-          evidence: ['Confirmation text was already visible before submission.']
-        };
-      } else if (formDisappeared && !result.submissionOutcome.formReplaced) {
-        result.submissionOutcome = {
-          ...result.submissionOutcome,
-          formReplaced: true,
-          evidence: [...result.submissionOutcome.evidence, 'form replaced by confirmation view']
-        };
-      }
+      const outcome = detectSubmissionOutcome(document, window, true, { formReplaced: true, roots: [document, ...observedRoots], baseline: submissionBaseline });
+      if (outcome.status === 'verified' || outcome.status === 'failed') result.submissionOutcome = outcome;
+    }
+    if (checkSubmissionPending && result.submissionOutcome?.status === 'unconfirmed' &&
+        !submissionReset && result.validationIssues?.length && result.questions.some(q => q.answerState === 'has-value')) {
+      result.submissionOutcome.validationBlocked = true;
     }
     lastUrl = location.href;
     return result;
@@ -150,15 +139,23 @@ if (!globalObj[FLAG]) {
   let writing = Promise.resolve();
   const committed = new Set<Element>();
   const typed = new Set<Element>();
-  function emitUpdate(scanMode: 'incremental' | 'full' = 'incremental') {
+  function emitUpdate(scanMode: 'incremental' | 'full' = 'incremental', beforeSubmit = false) {
     if (!active) return;
     try {
       const result = runExtraction(scanMode);
       if (!result) return;
-      const editedKeys = result.questions.filter(q => q.controlKey && getUniversalLocators().elements.get(q.controlKey)?.some(el => [...committed].some(node => el === node || el.contains(node)))).map(q => q.controlKey);
-      const userEdits = result.questions.filter(q => q.controlKey && (editedKeys.includes(q.controlKey) ||
-        getUniversalLocators().elements.get(q.controlKey)?.some(el => [...typed].some(node => el === node || el.contains(node)))))
-        .map(q => q.controlKey);
+      const { elements } = getUniversalLocators();
+      const keysFor = (edits: Set<Element>) => {
+        const keys: string[] = [];
+        if (!edits.size) return keys;
+        for (const { controlKey } of result.questions) {
+          if (controlKey && elements.get(controlKey)?.some(el => [...edits].some(node => el.contains(node))))
+            keys.push(controlKey);
+        }
+        return keys;
+      };
+      const editedKeys = keysFor(committed);
+      const userEdits = [...new Set([...editedKeys, ...keysFor(typed)])];
       committed.clear();
       typed.clear();
       void chrome.runtime
@@ -168,6 +165,7 @@ if (!globalObj[FLAG]) {
           frameId,
           editedKeys,
           userEdits,
+          beforeSubmit,
           result
         })
         .catch(() => {
@@ -199,26 +197,41 @@ if (!globalObj[FLAG]) {
     if (!active) return;
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
+    if (checkSubmissionPending) submissionReset = true;
     if (inputTimer) clearTimeout(inputTimer);
     inputTimer = setTimeout(() => emitUpdate('incremental'), 120);
   };
 
   function markStepNavIntent() {
     preferredRegionId = undefined;
-    checkSubmissionPending = false;
+    submissionReset = awaitingNativeValidation = checkSubmissionPending = false;
     void chrome.runtime
       .sendMessage({ type: 'applypilot:website-step-nav', sessionId, frameId, origin: location.origin })
       .catch(() => {});
   }
 
-  function markFinalSubmitIntent() {
-    submissionBaseline = detectSubmissionOutcome(document, window, true).message || '';
-    checkSubmissionPending = true;
-    emitUpdate('incremental');
+  function markFinalSubmitIntent(submitted = false) {
+    // Capture the last trusted edit before site handlers clear or replace the form.
+    // A click and its native submit are one attempt, with a shared baseline.
+    awaitingNativeValidation = !submitted;
+    if (!submitted) setTimeout(() => { awaitingNativeValidation = false; }, 0);
+    if (!submitted || !checkSubmissionPending) {
+      writeVersion++;
+      captureBaseline();
+      submissionReset = false;
+      checkSubmissionPending = true;
+      emitUpdate('incremental', true);
+    }
     void chrome.runtime
-      .sendMessage({ type: 'applypilot:website-submit', sessionId, frameId, origin: location.origin })
+      .sendMessage({ type: 'applypilot:website-submit', sessionId, frameId, origin: location.origin, submitted })
       .catch(() => {});
   }
+
+  const onInvalid = () => {
+    if (!active || !checkSubmissionPending || !awaitingNativeValidation) return;
+    awaitingNativeValidation = checkSubmissionPending = false;
+    void chrome.runtime.sendMessage({ type: 'applypilot:website-invalid', sessionId }).catch(() => {});
+  };
 
   function hasForwardStepButton(scope: Element | null): boolean {
     if (!scope) return false;
@@ -308,7 +321,7 @@ if (!globalObj[FLAG]) {
       : forwardSibling
         ? 'step'
         : 'final';
-    if (intent === 'final') markFinalSubmitIntent();
+    if (intent === 'final') markFinalSubmitIntent(true);
     else if (intent === 'step') markStepNavIntent();
   };
 
@@ -362,9 +375,13 @@ if (!globalObj[FLAG]) {
           observeOpenRoots(node, options);
         }
       }
-      if (!mutations.some(isRelevantMutation)) return;
+      if (!checkSubmissionPending && !mutations.some(isRelevantMutation)) return;
+      if (checkSubmissionPending && mutationTimer) return;
       if (mutationTimer) clearTimeout(mutationTimer);
-      mutationTimer = setTimeout(() => emitUpdate('incremental'), 350);
+      mutationTimer = setTimeout(() => {
+        mutationTimer = undefined;
+        emitUpdate('incremental');
+      }, checkSubmissionPending ? 60 : 350);
     });
     options = {
       childList: true,
@@ -380,6 +397,7 @@ if (!globalObj[FLAG]) {
         'aria-checked',
         'aria-selected',
         'aria-invalid',
+        'aria-label', 'aria-labelledby', 'aria-describedby', 'aria-controls', 'aria-owns', 'for', 'placeholder', 'maxlength', 'minlength', 'inert',
         'open',
         'required',
         'aria-required',
@@ -397,6 +415,7 @@ if (!globalObj[FLAG]) {
     document.addEventListener('reset', onReset, true);
     document.addEventListener('click', onClick, true);
     document.addEventListener('submit', onSubmit, true);
+    document.addEventListener('invalid', onInvalid, true);
     window.addEventListener('popstate', onRouteChange);
     window.addEventListener('hashchange', onRouteChange);
     // Catch History API pushState/replaceState transitions that emit no popstate or immediate DOM mutation.
@@ -407,6 +426,8 @@ if (!globalObj[FLAG]) {
   }
 
   function stopMonitoring() {
+    writeVersion++;
+    awaitingNativeValidation = false;
     committed.clear();
     typed.clear();
     active = false;
@@ -414,8 +435,8 @@ if (!globalObj[FLAG]) {
     incrementalRescans = 0;
     preferredRegionId = undefined;
     checkSubmissionPending = false;
-    submissionBaseline = '';
-    initialConfirmationBaseline = '';
+    submissionReset = false;
+    submissionBaseline.clear();
     hadFormFields = false;
     for (const t of actionTimers) clearTimeout(t);
     actionTimers = [];
@@ -447,6 +468,7 @@ if (!globalObj[FLAG]) {
     document.removeEventListener('reset', onReset, true);
     document.removeEventListener('click', onClick, true);
     document.removeEventListener('submit', onSubmit, true);
+    document.removeEventListener('invalid', onInvalid, true);
     window.removeEventListener('popstate', onRouteChange);
     window.removeEventListener('hashchange', onRouteChange);
     clearUniversalLocators();
@@ -466,12 +488,10 @@ if (!globalObj[FLAG]) {
       frameId = typeof msg.frameId === 'number' ? msg.frameId : 0;
       incrementalRescans = 0;
       lastUrl = location.href;
-      initialConfirmationBaseline = !checkSubmissionPending
-        ? detectSubmissionOutcome(document, window, true).message || ''
-        : '';
       try {
         const result = runExtraction('full');
         startMonitoring();
+        if (!checkSubmissionPending) captureBaseline();
         if (result && result.questions.length === 0 && !checkSubmissionPending) {
           scheduleDelayedRenderChecks();
         }
@@ -508,11 +528,25 @@ if (!globalObj[FLAG]) {
         sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
         return false;
       }
+      const version = writeVersion;
       writing = writing.then(async () => {
         if (!active || msg.sessionId !== sessionId || msg.applicationSession !== applicationContext(document).session)
           return sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
         const scan = runExtraction('incremental');
-        const result = await changeGenerated(msg, scan, getUniversalLocators().elements);
+        const { elements } = getUniversalLocators();
+        const editing = elements.get(msg.key)?.some(el => [...typed].some(node => el === node || el.contains(node)));
+        if (editing || version !== writeVersion || submissionReset || scan?.submissionOutcome?.status === 'verified')
+          return sendResponse({ ok: false, reason: 'The website field changed.' });
+        // A trusted edit can arrive during the delayed readback. Record only a
+        // witnessed insertion here, never report acceptance until verification.
+        const target = elements.get(msg.key)?.[0];
+        const native = target instanceof HTMLTextAreaElement || target instanceof HTMLInputElement;
+        const blank = native && !target.value;
+        const changing = changeGenerated(msg, scan, elements);
+        if (!msg.undo && blank && target.value === msg.value)
+          void chrome.runtime.sendMessage({ type: 'applypilot:draft-inserted', sessionId, key: msg.key,
+            documentId: msg.documentId }).catch(() => {});
+        const result = await changing;
         sendResponse({ ...result, result: active && msg.sessionId === sessionId ? runExtraction('incremental') : undefined });
       })
         .catch(() => sendResponse({ ok: false, reason: 'Complete this field on the website.' }));
@@ -549,16 +583,19 @@ if (!globalObj[FLAG]) {
         return false;
       }
       const requestedSession = sessionId;
+      const version = writeVersion;
       writing = writing.then(async () => {
         if (!active || requestedSession !== sessionId ||
             (msg.applicationSession && msg.applicationSession !== applicationContext(document).session))
           return sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
         // An application can change steps between planning and delivery,
         // even with the same URL, form, DOM node and scan session.
-        runExtraction('incremental');
+        const scan = runExtraction('incremental');
+        if (version !== writeVersion || submissionReset || scan?.submissionOutcome?.status === 'verified')
+          return sendResponse({ ok: false, reason: 'Submission in progress.' });
         const { elements, adapters } = getUniversalLocators();
         const results = await applyFill(document, msg.items, new Map(elements), new Map(adapters),
-          () => active && requestedSession === sessionId);
+          () => active && version === writeVersion && requestedSession === sessionId);
         const updated = active && requestedSession === sessionId ? runExtraction('incremental') : undefined;
         sendResponse({ ok: true, results, result: updated });
       })
@@ -579,7 +616,7 @@ if (!globalObj[FLAG]) {
       const clickRes = clickApplicationAction(String(msg.actionKey || ''), String(msg.expectedLabel || ''), focusOnly);
       if (clickRes.ok && !focusOnly) {
         preferredRegionId = undefined;
-        checkSubmissionPending = false;
+        submissionReset = awaitingNativeValidation = checkSubmissionPending = false;
         for (const t of actionTimers) clearTimeout(t);
         actionTimers = [250, 700, 1400].map((delay) =>
           setTimeout(() => {

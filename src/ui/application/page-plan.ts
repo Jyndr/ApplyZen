@@ -1,3 +1,4 @@
+import { whatsAppIntent } from '../../core/questions/whatsapp';
 import { HARD_SENSITIVE_RE } from '../../ai/security';
 import { contactMeaning, findAnswers, type ApplicationContext } from '../../core/answers/answer-memory';
 import {
@@ -130,7 +131,7 @@ export function buildPagePlan({
         item.note = 'No compatible saved resume. Choose an accepted file on the website.';
       }
     }
-    if (question?.certainty === 'unresolved') {
+    if (question?.certainty === 'unresolved' || question?.uncertainCandidates?.length) {
       item.status = 'manual';
       item.selected = false;
       item.autoFillEligible = false;
@@ -147,13 +148,33 @@ export function buildPagePlan({
       item.autoFillEligible = false;
     }
 
+    const whatsApp = whatsAppIntent(field);
+    if (whatsApp === 'manual') {
+      if (field.existingValue) return item;
+      return { ...item, status: 'manual', decision: 'abstain', autoFillEligible: false, selected: false,
+        value: '', displayValue: '', note: 'Review this WhatsApp question on the website.' };
+    }
     const candidates = savedState && !HARD_SENSITIVE_RE.test(field.label) && !question?.isConsent
-      ? findAnswers(field.label, context, answers, savedState) : [];
+      ? findAnswers(field.canonical === 'whatsapp' ? 'WhatsApp number' : field.label, context, answers, savedState) : [];
     const applicable = candidates.filter(a => !a.stale);
     const remembered = applicable[0]?.answer;
     const competing = remembered && applicable.some(a => !answersEquivalent(a.answer.value, remembered.value, {
       canonical: field.canonical, label: field.label, country: knowledge.location.country
     }));
+    if (field.canonical === 'whatsapp' && !field.existingValue) {
+      // A separately saved number overrides confirmed memory, then the mobile fallback.
+      // Use the same formatting and constraints for every source.
+      if (remembered && (!knowledge.whatsapp?.trim() || pending(knowledge.provenance.whatsapp))) {
+        if (competing) return { ...item, status: 'manual', decision: 'abstain', autoFillEligible: false,
+          selected: false, value: '', displayValue: '', note: 'Conflicting saved WhatsApp numbers.' };
+        const [resolved] = buildFillPlan([field], {
+          ...knowledge, whatsapp: remembered.value,
+          provenance: { ...knowledge.provenance, whatsapp: { origin: 'user-provided' } }
+        }, { hasCountryCodeField });
+        Object.assign(item, resolved, { evidence: ['answer-memory:whatsapp'] });
+        if (isOtherFrame) item.selected = item.autoFillEligible = false;
+      }
+    }
     const derivedName = (field.canonical === 'firstName' || field.canonical === 'lastName') &&
       item.evidence?.includes('profile:name');
     if (competing && !field.existingValue && (!item.autoFillEligible || derivedName)) {
@@ -162,7 +183,7 @@ export function buildPagePlan({
     }
     const outdated = candidates.find((a) => a.stale);
 
-    if (!remembered && outdated && !field.existingValue && !item.autoFillEligible && !item.isFile) {
+    if (field.canonical !== 'whatsapp' && !remembered && outdated && !field.existingValue && !item.autoFillEligible && !item.isFile) {
       item.status = 'manual';
       item.selected = false;
       item.autoFillEligible = false;
@@ -175,7 +196,7 @@ export function buildPagePlan({
     }
 
     if (
-      remembered &&
+      remembered && field.canonical !== 'whatsapp' &&
       (!item.autoFillEligible || derivedName) &&
       !question?.isConsent &&
       !question?.isRepeatedGroup &&
@@ -208,6 +229,17 @@ export function buildPagePlan({
       if (field.options?.includes(item.value)) item.matchedOption = item.value;
     }
 
+    if (item.autoFillEligible && item.value && question && !item.isFile) {
+      const { charLimit, maxLength, minLength, wordLimit, minWords } = question.limits;
+      const words = item.value.trim().split(/\s+/).length;
+      if (item.value.length > Math.min(charLimit ?? Infinity, maxLength ?? Infinity) ||
+          item.value.length < (minLength ?? 0) || words > (wordLimit ?? Infinity) || words < (minWords ?? 0)) {
+        item.status = 'manual';
+        item.selected = item.autoFillEligible = false;
+        item.decision = 'suggest';
+        item.note = 'Review the saved answer against the website limits.';
+      }
+    }
     const outcome = outcomes.get(item.key);
     if (field.type === 'file' && outcome && !outcome.ok && field.existingValue) {
       item.fileDocId = resumeOverrides?.get(field.key) || doc?.id;

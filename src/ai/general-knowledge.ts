@@ -1,3 +1,4 @@
+import { questionKind } from './question-policy';
 export { generalQuestion } from './question-policy';
 const reading = /\b(?:paper|article|book|resource)s?\b/i;
 // Reviewed bibliographic metadata, never an arbitrary model or page supplied URL.
@@ -14,7 +15,13 @@ export function knownPaperLink(prompt: string, url: string, answer: string) {
   );
 }
 
-export function checkGeneralAnswer(text: string) {
+export function checkGeneralAnswer(text: string, prompt = '') {
+  if (questionKind(prompt) === 'hypothetical') {
+    // Conditional design reasoning is not a claim of past work.
+    text = text.replace(/\bI(?: would| could|['’]d)\b/gi, 'Consider');
+    if (/\b(?:previously|in my|have built|worked at|my team|we built)\b/i.test(text))
+      throw Error('Do not imply past experience in a hypothetical solution.');
+  }
   if (/\b\d+(?:[.,]\d+)*%?\b/.test(text))
     throw Error('General recommendations cannot include unsupported dates or numbers.');
   if (

@@ -18,11 +18,13 @@ import {
   type UniversalExtractionResult,
   type UniversalQuestion
 } from '../../core/questions/question-model';
-import { readCleanHeadingOrLabel } from './document-controls';
+import { screeningBlock } from './prompt-block';
+import { inComposedRegion, readCleanHeadingOrLabel } from './document-controls';
 import { extractJobContext } from './job-context';
 
 import {
   MAX_OPTIONS,
+  rootLookupById,
   PLACEHOLDER_OPTION_RE,
   SENSITIVE_NAME_RE,
   cleanText,
@@ -100,6 +102,7 @@ export interface UniversalExtractOptions {
   incrementalRescans?: number;
   preferredRegionId?: string;
   checkSubmission?: boolean;
+  submissionBaseline?: ReadonlySet<string>;
 }
 
 /**
@@ -126,7 +129,7 @@ export function extractUniversalDocument(
   } = discoverApplicationRegions(doc, win, roots, opts.preferredRegionId);
   const isInActiveRegion = (el: Element): boolean => {
     if (!activeRegionEl) return true;
-    return activeRegionEl.contains(el);
+    return inComposedRegion(activeRegionEl, el);
   };
   const strategiesUsed = new Set<ExtractionStrategy>();
   const limitations: string[] = ['Closed shadow roots are inaccessible. Check embedded controls manually.'];
@@ -158,7 +161,7 @@ export function extractUniversalDocument(
   // --- Matrix / Grid Detection (part of Strategy D) ---
   try {
     for (const table of qAll(roots, 'table, [role="grid"]')) {
-      if (!isRenderedVisible(table, win)) continue;
+      if (!isInActiveRegion(table) || !isRenderedVisible(table, win)) continue;
       const rows = Array.from(table.querySelectorAll('tr, [role="row"]'));
       if (rows.length < 3) continue;
       const headerCells = Array.from(rows[0].querySelectorAll('th, [role="columnheader"], td')).slice(1);
@@ -657,6 +660,9 @@ export function extractUniversalDocument(
       const exp = explicitLabelCandidates(el, doc);
       const str = structuralLabelCandidates(el, doc);
       const sp = spatialLabelCandidates(el, win);
+      const instructions = [...new Set([exp.instructions, str.instructions].filter(Boolean))].join(' ');
+      const block = screeningBlock(el, exp.candidates, instructions);
+      if (block) str.candidates.unshift(block);
       const cons = consolidateLabels([...exp.candidates, ...str.candidates, ...sp]);
       // Re-check resolved label text so payment/SSN/secret fields are excluded even with obfuscated attributes.
       if (cons.text && SENSITIVE_NAME_RE.test(cons.text)) {
@@ -665,7 +671,12 @@ export function extractUniversalDocument(
       }
       duplicatesMerged += cons.duplicatesMerged;
 
+      const menuId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+      const menu = adapter === 'generic-combobox' && menuId ? rootLookupById(el, doc, menuId) : null;
       const options =
+        menu ? Array.from(menu.querySelectorAll('[role="option"]:not([aria-disabled=true]), li:not([role]):not([aria-disabled=true])'))
+          .map(o => cleanText(o.getAttribute('aria-label') || o.textContent, Infinity))
+          .filter(o => o && !PLACEHOLDER_OPTION_RE.test(o)).slice(0, MAX_OPTIONS) :
         el instanceof HTMLSelectElement
           ? Array.from(el.options)
               .filter((o) => !o.disabled && o.value.trim() !== '')
@@ -674,7 +685,6 @@ export function extractUniversalDocument(
               .slice(0, MAX_OPTIONS)
           : [];
       const isMultiple = el instanceof HTMLSelectElement ? el.multiple : false;
-      const instructions = exp.instructions || str.instructions;
       const req = detectRequired(
         el,
         el.closest('.crc-form-row, .form-group, [role="listitem"], fieldset'),
@@ -684,14 +694,14 @@ export function extractUniversalDocument(
       const qType = inferQuestionType(tag, type, role, options, adapter, isCE);
       const ans = answerStateForControl(el, [el], adapter);
       const repeat = detectRepeatInfo(el, doc);
-      const key = stableKey(el, cons.text || el.getAttribute('placeholder') || '');
+      const key = stableKey(el, [cons.text || el.getAttribute('placeholder'), instructions].filter(Boolean).join(' '));
       const fieldLimits = extractLimits(el, `${cons.text} ${instructions}`);
 
       const upload = type === 'file' ? uploadRequirements(el) : undefined;
       const rawDesc: RawFieldDescriptor = {
         key,
         tag,
-        type,
+        type: adapter === 'generic-combobox' && el.matches('button[type=button]') ? 'select' : type,
         role,
         label: cons.text,
         labelSource: cons.source,
@@ -703,6 +713,8 @@ export function extractUniversalDocument(
         multiple: isMultiple || undefined,
         accept: upload?.accept,
         maxFileBytes: upload?.maxFileBytes,
+        sectionContext: extractSectionContext(el),
+        pattern: el instanceof HTMLInputElement ? el.pattern : undefined,
         maxLength:
           (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) && el.maxLength > 0
             ? el.maxLength
@@ -716,6 +728,15 @@ export function extractUniversalDocument(
         widgetAdapter: adapter,
         formIndex
       };
+      const root = el.getRootNode() as Document | ShadowRoot;
+      const duplicate = el.id && root.querySelectorAll('#' + CSS.escape(el.id)).length > 1 &&
+        root.querySelector('label[for="' + CSS.escape(el.id) + '"]');
+      const conflicting = duplicate || el.closest('label')?.parentElement?.closest('label') ||
+        (el.id && root.querySelectorAll('label[for="' + CSS.escape(el.id) + '"]').length > 1);
+      if (conflicting) {
+        cons.certainty = 'unresolved';
+        cons.evidence.push('Ambiguous label or duplicate control ID');
+      }
       const detected = classifyField(rawDesc);
 
       pushRecord(
@@ -827,7 +848,7 @@ export function extractUniversalDocument(
           ? `${checkedBaseLabel}: ${checkedAuxText}`
           : checkedBaseLabel
         : undefined;
-      const key = stableKey(first);
+      const key = stableKey(first, groupLabel);
       const subFields: QuestionSubField[] = auxiliaries.map(([aux]) => ({
         label:
           cleanText(aux.getAttribute('aria-label') || aux.getAttribute('placeholder')) || 'Additional response',
@@ -1213,7 +1234,8 @@ export function extractUniversalDocument(
       frameId,
       frameUrl,
       documentId,
-      questions.length
+      questions.length,
+      isInActiveRegion
     );
     if (textCandidates.length) strategiesUsed.add('text-fallback');
   } catch (e) {
@@ -1274,25 +1296,11 @@ export function extractUniversalDocument(
     stableKey
   );
   const validationIssues = detectValidationIssues(doc, win, activeRegionEl, questions, elementLocators);
-  let submissionOutcome = detectSubmissionOutcome(doc, win, !!opts.checkSubmission);
-  if (submissionOutcome.status === 'verified') {
-    const incompleteRequired = questions.some((q) => q.required === 'required' && q.answerState === 'empty');
-    const pendingUpload = !!activeRegionEl?.querySelector(
-      '[role="progressbar"], [aria-busy="true"], .uploading, [class*="upload-progress"], [class*="upload-working"]'
-    );
-    if (validationIssues.length || incompleteRequired || pendingUpload) {
-      submissionOutcome = {
-        status: 'unconfirmed',
-        evidence: [
-          validationIssues.length
-            ? 'The page still shows validation errors.'
-            : incompleteRequired
-              ? 'A required question is still empty.'
-              : 'A document upload is still in progress.'
-        ]
-      };
-    }
-  }
+  // A new, explicit receipt can coexist with an empty reset form and native
+  // validation failures. The content script captures the baseline before dispatch.
+  const submissionOutcome = detectSubmissionOutcome(doc, win, !!opts.checkSubmission, {
+    roots, baseline: opts.submissionBaseline, formReplaced: questions.length === 0
+  });
 
   const optionalJob = extractJobContext(doc, questions.length > 0, frameUrl);
   return {

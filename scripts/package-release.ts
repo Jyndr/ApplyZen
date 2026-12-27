@@ -7,9 +7,11 @@ import { join, resolve } from 'node:path';
 import assert from 'node:assert/strict';
 
 const dist = resolve('dist');
-const release = resolve('release');
+const release = resolve('release/artifacts');
 const manifest = JSON.parse(readFileSync(join(dist, 'manifest.json'), 'utf8'));
-assert.equal(manifest.version, '1.0.0');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+assert.equal(manifest.version, pkg.version);
+assert(manifest.description.length <= 132);
 assert.equal(manifest.manifest_version, 3);
 assert.deepEqual(manifest.permissions.sort(), ['activeTab', 'scripting', 'sidePanel', 'storage']);
 assert.deepEqual(manifest.optional_host_permissions.sort(), ['http://*/*', 'https://*/*']);
@@ -17,7 +19,7 @@ assert(!manifest.host_permissions && !manifest.content_scripts);
 assert(readFileSync('public/manifest.json').equals(readFileSync(join(dist, 'manifest.json'))));
 
 const allowed = [
-  /^(?:app\.js|background\.js|content\.js|manifest\.json|locations\.json|index\.html|THIRD-PARTY-LICENSES\.md)$/,
+  /^(?:app\.js|background\.js|content\.js|manifest\.json|locations\.json|index\.html|LICENSE|THIRD_PARTY\.md|THIRD-PARTY-LICENSES\.md)$/,
   /^assets\/[\w.\-]+-[\w-]{8}\.(?:m?js|css)$/,
   /^icons\/applyzen-(?:16|24|32|48|64|128)\.png$/,
   /^location-notices\/(?:LICENSE|NOTICE-[\w.-]+\.txt)$/
@@ -44,8 +46,11 @@ function walk(folder = '') {
 walk();
 files.sort();
 for (const file of ['manifest.json', 'app.js', 'content.js', 'index.html', 'locations.json',
-  'THIRD-PARTY-LICENSES.md', manifest.background.service_worker, ...Object.values(manifest.icons) as string[]])
+  'LICENSE', 'THIRD_PARTY.md', 'THIRD-PARTY-LICENSES.md', 'location-notices/LICENSE', 'location-notices/NOTICE-SOURCES.txt',
+  manifest.background.service_worker, ...Object.values(manifest.icons) as string[]])
   assert(files.includes(file), 'Missing ' + file);
+for (const file of ['LICENSE', 'THIRD_PARTY.md'])
+  assert(readFileSync(join(dist, file)).equals(readFileSync(file)), 'Stale distribution notice ' + file);
 
 mkdirSync(release, { recursive: true });
 const temp = mkdtempSync(join(release, '.package-'));

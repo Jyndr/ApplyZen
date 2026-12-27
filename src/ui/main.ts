@@ -26,7 +26,8 @@ import { mountScanner } from './application/application-controller';
 import { $ } from './elements';
 import { renderHistory } from './history';
 import { editor } from './profile/profile-editor';
-import { pendingClaims, reconcileReview } from '../features/profile/claim-review';
+import { canLearnClaim, pendingClaims, reconcileReview } from '../features/profile/claim-review';
+import { extractionProgress } from './profile/extraction-progress';
 import { reviewProfile } from './profile/profile-review';
 import { initSettings } from './settings';
 import './styles/application.css';
@@ -162,9 +163,9 @@ function render(draft = state.knowledge || blankKnowledge()) {
       ? 'Review imported details'
       : 'Create your profile'
     : 'Your profile';
-  desc.textContent = quick
-    ? 'Edit your details, then review the full profile before approving it.'
-    : 'Open a section to review or edit your details.';
+  desc.textContent = pending
+    ? 'Review your profile and edit any details before you click Learn.'
+    : quick ? 'Add your contact details and save your profile.' : 'Open a section to review or edit your details.';
   const uploadHeading = $('upload-section').querySelector('h1')!;
   uploadHeading.textContent = state.onboardingStarted ? 'Resumes & sources' : 'Start with your resume';
   $('skip-resume').parentElement!.hidden = !!state.onboardingStarted;
@@ -182,7 +183,8 @@ function render(draft = state.knowledge || blankKnowledge()) {
   savePrefs.textContent = 'Save preferences';
   prefActions.append(savePrefs);
   $('preferences').append(prefActions);
-  const pendingCount = pendingClaims(draft).length;
+  const claims = pendingClaims(draft);
+  const pendingCount = claims.length;
   $('review-imports').hidden = !pendingCount;
   const submitRow = document.createElement('div');
   submitRow.className = 'actions-row sticky-save-row';
@@ -198,13 +200,13 @@ function render(draft = state.knowledge || blankKnowledge()) {
     const notice = document.createElement('p');
     notice.className = 'pending-notice';
     notice.textContent = pendingCount
-      ? pendingCount + ' imported details are pending. Review them together below.'
+      ? claims.every(canLearnClaim) ? 'Check the imported details in each section.' : 'Uncertain details stay pending until you edit them.'
       : 'Review your changes before saving.';
     form.prepend(notice);
     const learn = document.createElement('button');
     learn.type = 'button';
     learn.id = 'learn-profile';
-    learn.textContent = 'Review and confirm details';
+    learn.textContent = 'Learn';
     learn.onclick = () => {
       if (form.reportValidity()) reviewProfile(readProfile, (paths) => persistProfile(true, paths));
     };
@@ -463,9 +465,13 @@ async function importFile(file: File | Source, localReview = false) {
     show('profile');
     return;
   }
+  const previousDraft = readProfile();
+  const hadEdits = dirty;
   processing = true;
   input.disabled = true;
-  $('processing').hidden = false;
+  show('upload');
+  const progress = extractionProgress();
+  const { signal, stage } = progress;
   updateProgress(2);
   status('Reading the original resume…');
   try {
@@ -476,9 +482,11 @@ async function importFile(file: File | Source, localReview = false) {
       status('Connect or unlock your provider before importing a resume.');
       return;
     }
+    stage(30);
     const bytes = file instanceof File ? await readDocumentBytes(file) : undefined;
     const existing = state.documents.find(doc => doc.hash === (file instanceof File ? bytes!.hash : file.hash));
     const source = existing || (file instanceof File ? { ...await extract(file, bytes), pendingReview: true } : file);
+    signal.throwIfAborted();
     if (file instanceof File && (!existing || !(await getOriginal(source.id)))) await saveOriginal(source.id, file);
     if (!localReview && existing && !existing.pendingReview && !existing.interpretationFailed &&
         await getResumeIntelligence(existing.hash, existing.normalizedText || existing.text)) {
@@ -492,6 +500,7 @@ async function importFile(file: File | Source, localReview = false) {
       await save(next);
       state = next;
     }
+    signal.throwIfAborted();
     const parsed = recognize(source.normalizedText || source.text, source.links, source.id);
     for (const evidence of Object.values(parsed.knowledge.provenance)) {
       evidence.method = 'parser';
@@ -501,11 +510,13 @@ async function importFile(file: File | Source, localReview = false) {
       );
       evidence.uncertain ??= !evidence.explicit;
     }
-    const base = readProfile();
+    const base = previousDraft;
     const merged = mergeKnowledge(base, parsed.knowledge);
     let explanation = '';
+    let interpretedSuccessfully = false;
+    if (!localReview) stage(50);
     try {
-      const intel = await navigator.locks.request('applyzen-resume-' + source.hash, async () => {
+      const intel = await navigator.locks.request('applyzen-resume-' + source.hash, { signal }, async () => {
         const cached = await getResumeIntelligence(source.hash, source.normalizedText || source.text);
         if (cached) {
           await recordUsage('resume:' + source.hash, { extractionHits: 1 });
@@ -513,13 +524,15 @@ async function importFile(file: File | Source, localReview = false) {
         }
         if (localReview || !active.provider || !active.unlocked) throw Error('Showing the available local extraction.');
         status('Interpreting resume with ' + providerDisplayName(active.provider) + '…');
-        const response = await requestResumeInterpretation(source, active.revision);
+        const response = await requestResumeInterpretation(source, active.revision, signal, () => stage(70));
+        signal.throwIfAborted();
         const record = { version: 1 as const, hash: source.hash, sourceId: source.id,
           result: response.result, provider: active.provider, model: active.model, revision: active.revision,
           truncated: response.truncated, createdAt: new Date().toISOString() };
         await saveResumeIntelligence(record);
         return record;
       });
+      stage(90);
       const interpreted = mergeResumeSuggestions(blankKnowledge(), intel.result, source);
       // Model row indices are local to this document. Merge into the saved profile only after grouping.
       const fallback = parsed.knowledge;
@@ -530,14 +543,14 @@ async function importFile(file: File | Source, localReview = false) {
       for (const key of ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'] as const) {
         const fbVal = fallback[key] || '';
         const fbEv = fallback.provenance[key];
-        if (fbVal && fbEv?.origin === 'resume-extracted' && normEq(draft.knowledge[key] || '', fbVal)) {
+        if (fbVal && fbEv?.origin === 'resume-extracted' && !draft.knowledge.provenance[key]?.uncertain && normEq(draft.knowledge[key] || '', fbVal)) {
           draft.knowledge.provenance[key] = fbEv;
         }
       }
       for (const part of ['country', 'state', 'city', 'postalCode', 'street'] as const) {
         const fbVal = fallback.location[part];
         const fbEv = fallback.provenance[`location.${part}`] || fallback.provenance.location;
-        if (fbVal && fbEv?.origin === 'resume-extracted' && normEq(draft.knowledge.location[part], fbVal)) {
+        if (fbVal && fbEv?.origin === 'resume-extracted' && !draft.knowledge.provenance[`location.${part}`]?.uncertain && normEq(draft.knowledge.location[part], fbVal)) {
           draft.knowledge.provenance[`location.${part}`] = fbEv;
           if (draft.knowledge.provenance.location?.origin === 'ai-generated') {
             draft.knowledge.provenance.location = fbEv;
@@ -548,9 +561,11 @@ async function importFile(file: File | Source, localReview = false) {
       merged.knowledge = reviewed.knowledge;
       merged.conflicts.push(...draft.conflicts, ...reviewed.conflicts);
       explanation = [intel.truncated ? 'AI reviewed the first portion of this resume.' : '',
-        ...intel.result.warnings, 'Review the extracted facts before approving them.'].filter(Boolean).join(' ');
+        ...intel.result.warnings, 'Review the extracted facts in your profile before clicking Learn.'].filter(Boolean).join(' ');
       source.interpretationFailed = false;
+      interpretedSuccessfully = true;
     } catch (error) {
+      signal.throwIfAborted();
       if (!localReview) source.interpretationFailed = true;
       explanation = localReview ? 'Review the local extraction. No new AI request was made.' : (error instanceof Error ? error.message : 'AI interpretation failed.') +
         ' Your original is saved. Retry from Resumes or review the local extraction.';
@@ -562,8 +577,9 @@ async function importFile(file: File | Source, localReview = false) {
       throw Error('The profile changed while importing. Reopen the saved extraction from Resumes.');
     state = { ...latest, documents: latest.documents.map(doc => doc.id === source.id ? source : doc) };
     await save(state);
+    signal.throwIfAborted();
     pending = source;
-    render(merged.knowledge);
+    render(knowledgeSchema.parse(merged.knowledge));
     $('review').replaceChildren();
     const extractionWarnings = [...source.warnings, ...parsed.warnings];
     if (extractionWarnings.length) {
@@ -620,13 +636,20 @@ async function importFile(file: File | Source, localReview = false) {
     }
     show('profile');
     status(explanation);
+    if (interpretedSuccessfully && source.text.trim()) stage(100);
   } catch (e) {
-    status('Import failed: ' + String(e));
+    pending = undefined;
+    render(previousDraft);
+    dirty = hadEdits;
+    show('upload');
+    status(signal.aborted ? 'Extraction cancelled. You can retry from Resumes or choose a file again.'
+      : 'Import failed: ' + (e instanceof Error && e.name === 'Error' ? e.message : 'Could not prepare the profile. Retry from Resumes.'));
+
   } finally {
     processing = false;
     input.disabled = false;
     input.value = '';
-    $('processing').hidden = true;
+    progress.finish();
   }
 }
 

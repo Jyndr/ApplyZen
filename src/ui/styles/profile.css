@@ -243,29 +243,6 @@ dialog.import-review::backdrop {
   font-size: 15px;
   margin-top: 16px;
 }
-.import-review .fact-row {
-  border-bottom: 1px solid var(--border);
-  padding: 10px 0;
-}
-.import-review .fact-row p {
-  white-space: pre-wrap;
-}
-.import-review .fact-row small {
-  display: block;
-  color: #625e56;
-  white-space: pre-wrap;
-}
-.import-review .fact-row label {
-  display: flex;
-  flex-direction: row;
-  align-items: center;
-  color: #754711;
-  gap: 6px;
-}
-.import-review input[type='checkbox'] {
-  width: 16px;
-  height: 16px;
-}
 .import-review .actions-row {
   margin-top: 16px;
   flex-wrap: wrap;
@@ -288,12 +265,5 @@ dialog.import-review::backdrop {
     grid-column: 1/-1;
   }
 }
-.import-review .review-list {
-  min-height: 0;
-  overflow-y: auto;
-  overflow-wrap: anywhere;
-  max-height: 44vh;
-}
-.import-review .fact-row input { flex: none; }
 .import-review [role=alert]:empty { display: none; }
 .import-review .actions-row { margin-top: 0; }

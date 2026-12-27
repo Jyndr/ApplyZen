@@ -12,7 +12,8 @@ import {
   tokenizeText
 } from './local-embeddings';
 import { DIRECT_PII_RE, HARD_SENSITIVE_RE, RESTRICTED_PERSONAL_RE, sanitizeUntrustedPageText } from '../../ai/security';
-import { evidenceValues, isFitQuestion, withoutLinks } from '../../ai/answer-context';
+import { knownTechnologies, technicalTopics } from '../../ai/technical-evidence';
+import { evidenceValues, focusedText, isFitQuestion, withoutLinks } from '../../ai/answer-context';
 
 export type RetrievalChannel = 'structured' | 'keyword' | 'semantic';
 
@@ -266,9 +267,27 @@ const normContent = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').t
 function formatCompactExcerpt(
   item: UnifiedKnowledgeItem,
   maxChars: number,
-  includeLinks: boolean
+  includeLinks: boolean,
+  question: string
 ): string {
   const raw = item.kind === 'approved-answer' && item.approvedAnswerText ? item.approvedAnswerText : item.text;
+  // Preserve valid structured records. Slicing JSON used to destroy the final contribution
+  // and prevented the claim validator from recognizing any facts in the row.
+  if (raw.startsWith('{') && (item.kind === 'experience' || item.kind === 'project')) {
+    const focused = focusedText(item, question);
+    if (!focused) return '';
+    const row = JSON.parse(focused) as Record<string, string>;
+    const compact: Record<string, string> = {};
+    for (const key of ['name','role','company','personalContributions','responsibilities','technologies',...Object.keys(row)]) {
+      if (!row[key] || compact[key]) continue;
+      const text = sanitizeUntrustedPageText(includeLinks ? row[key] : withoutLinks(row[key]));
+      const left = maxChars - JSON.stringify(compact).length - key.length - 7;
+      if (left < 16 || !text) continue;
+      compact[key] = text.length > left ? text.slice(0, left - 1) + '…' : text;
+      if (JSON.stringify(compact).length > maxChars) delete compact[key];
+    }
+    return Object.keys(compact).length ? JSON.stringify(compact) : '';
+  }
   const sanitized = sanitizeUntrustedPageText(includeLinks ? raw : withoutLinks(raw));
   if (sanitized.length <= maxChars) return sanitized;
   return sanitized.slice(0, Math.max(0, maxChars - 1)).trimEnd() + '…';
@@ -317,8 +336,30 @@ export function retrieveHybrid(
   let keywordHits = 0;
   let semanticHits = 0;
 
+  // Generic fit scores alone do not make a skill relevant to a specific role.
+  // Score report sections together for relevance, but cite each section separately.
+  const reports = new Map<string, string>();
+  for (const item of eligible) if (item.kind === 'project-report' && !item.id.endsWith('.sources'))
+    reports.set(item.source, (reports.get(item.source) || '') + ' ' + evidenceValues(item.text));
+  const domains = (text: string) => [
+    ...technicalTopics(text, true),
+    ...(/\b(?:redis|kafka|postgresql|sql|database|quorum|replication|mongodb)\b/i.test(text) ? ['backend'] : []),
+    ...(/\b(?:distributed|fault tolerance|node failures?|replication|quorum|recovery)\b/i.test(text) ? ['distributed'] : []),
+    ...knownTechnologies(text),
+    ...(/\b(?:cms|content[- ]management|wordpress|drupal|joomla|contentful)\b/i.test(text) ? ['cms'] : [])
+  ];
+  const targets = new Set(domains(combinedQuery));
+  const fit = isFitQuestion(question);
+  const specific = targets.size > 0 && (fit || /\b(?:projects?|skills?|technologies|frameworks?)\b/i.test(question));
   const scored: HybridRetrievalHit[] = [];
   for (const item of eligible) {
+    if (item.kind === 'project-report' && /\.(?:sources|repository)$/.test(item.id) && !includeLinks) continue;
+    const body = reports.get(item.source) || evidenceValues(item.text);
+    const related = targets.size && domains(body).some(t => targets.has(t));
+    if (specific && !related && (item.kind === 'skill' || item.kind === 'achievement' ||
+        item.kind === 'certification' || (fit && ['project', 'project-report', 'experience'].includes(item.kind)))) continue;
+    if (item.kind === 'approved-answer' && questionMeaning(question) !== questionMeaning(item.questionText || '') &&
+        !related && !queryTokens.some(t => t.length >= 4 && tokenizeText(item.questionText || '').includes(t))) continue;
     // Stage A: Structured retrieval
     const structuredScore = structuredMatchScore(question, item, opts.appContext);
     // Stage B: Keyword BM25 retrieval (question weighted higher than job description)
@@ -346,7 +387,9 @@ export function retrieveHybrid(
     if (!matchedBy.length) continue;
 
     // Stage D: Multi-factor ranking (never letting pure recency override irrelevance)
-    const qualityBoost = qualityBoostFor(item);
+    const personal = /\.personalContributions$/.test(item.id) || /"personalContributions"\s*:\s*"[^"]+/.test(item.text);
+    const qualityBoost = qualityBoostFor(item) + (related ? 2 : 0) +
+      (personal && (fit || /\b(?:personally|contributions?|built|implemented|your role)\b/i.test(question)) ? 2.5 : 0);
     const recencyBoost = item.kind === 'approved-answer' || item.kind === 'experience' ? recencyBoostFor(item, now) : 0;
     const totalScore =
       structuredScore * 1.1 +
@@ -364,7 +407,7 @@ export function retrieveHybrid(
       recencyBoost,
       totalScore,
       matchedBy,
-      excerpt: formatCompactExcerpt(item, maxItemChars, includeLinks)
+      excerpt: formatCompactExcerpt(item, maxItemChars, includeLinks, question)
     });
   }
 

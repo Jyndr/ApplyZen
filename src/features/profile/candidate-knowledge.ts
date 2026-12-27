@@ -10,6 +10,7 @@ type SourceCitation = {
   sourceId?: string;
   sourceHash?: string;
   excerpt?: string;
+  confidence?: string | number;
   uncertain?: boolean;
   explicit?: boolean;
 };
@@ -37,6 +38,7 @@ export type Knowledge = {
   lastName?: string;
   email: string;
   phone: string;
+  whatsapp?: string;
   location: { country: string; state: string; city: string; postalCode: string; street: string };
   links: Entry[];
   skills: string[];
@@ -88,6 +90,7 @@ export function normalizeKnowledge(input?: Partial<Knowledge>): Knowledge {
     ...(str(input.lastName) ? { lastName: str(input.lastName) } : {}),
     email: str(input.email),
     phone: str(input.phone),
+    ...(str(input.whatsapp) ? { whatsapp: str(input.whatsapp) } : {}),
     location: {
       country: str(input.location?.country),
       state: str(input.location?.state),
@@ -111,6 +114,7 @@ const citation = z.object({
   sourceId: text.optional(),
   method: z.enum(['parser', 'ai']).optional(),
   sourceHash: text.optional(),
+  confidence: z.union([text, z.number()]).optional(),
   uncertain: z.boolean().optional(),
   explicit: z.boolean().optional(),
   excerpt: text.optional()
@@ -122,6 +126,7 @@ export const knowledgeSchema = z.object({
   lastName: text.optional(),
   email: z.union([z.literal(''), z.email()]),
   phone: text,
+  whatsapp: text.optional(),
   location: z.object({ country: text, state: text, city: text, postalCode: text, street: text }),
   links: z.array(z.record(z.string(), text)),
   skills: z.array(text),
@@ -154,8 +159,8 @@ export function mergeKnowledge(saved: Knowledge, incoming: Knowledge) {
     const saved = result.provenance[path];
     if (!saved?.sourceId || !evidence?.sourceId || saved.sourceId === evidence.sourceId ||
         saved.otherSources?.some(other => other.sourceId === evidence.sourceId)) return;
-    const { sourceId, sourceHash, method, explicit, uncertain, excerpt } = evidence;
-    (saved.otherSources ??= []).push({ sourceId, sourceHash, method, explicit, uncertain, excerpt });
+    const { sourceId, sourceHash, method, explicit, confidence, uncertain, excerpt } = evidence;
+    (saved.otherSources ??= []).push({ sourceId, sourceHash, method, explicit, confidence, uncertain, excerpt });
   }
   for (const field of ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'] as const) {
     if (!result[field]) {

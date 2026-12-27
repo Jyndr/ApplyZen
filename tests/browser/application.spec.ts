@@ -388,6 +388,36 @@ test.describe('workflow', () => {
     }
   });
 
+  test('keeps implicit submit buttons and Review and submit on the website', async () => {
+    const srv = await startServer(`<h1>Engineer application</h1>
+      <form id="application" onsubmit="event.preventDefault(); document.body.dataset.submitted = 'yes'">
+        <label>Full name<input id="candidate-name"></label>
+        <button>Continue</button>
+        <button type="button" onclick="this.form.requestSubmit()">Review and submit</button>
+      </form>`);
+    const { context, cleanup } = await launchTestExtension({ grantLocalhost: true });
+    try {
+      const worker = context.serviceWorkers()[0] || (await context.waitForEvent('serviceworker'));
+      await seedCandidate(worker);
+      const site = await context.newPage();
+      await site.goto(srv.url);
+      const panel = await context.newPage();
+      await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
+
+      await expect(site.locator('#candidate-name')).toHaveValue('Asha Rao');
+      await expect(panel.locator('#action-primary-btn')).toHaveText('Review and submit on website');
+      await panel.locator('#action-primary-btn').click();
+      await expect(site.getByRole('button', { name: 'Review and submit' })).toBeFocused();
+      await expect(site.locator('body')).not.toHaveAttribute('data-submitted', 'yes');
+      await site.getByRole('button', { name: 'Continue' }).click();
+      await expect(site.locator('body')).toHaveAttribute('data-submitted', 'yes');
+    } finally {
+      await context.close();
+      cleanup();
+      await srv.close();
+    }
+  });
+
   test('unconfirmed submission never claims success when confirmation text is absent', async () => {
     const html = `<!doctype html><html><head><title>Silent Submit</title></head><body>
       <form id="f"><label>Full name<input id="n" type="text"></label><button type="submit">Submit</button></form>
@@ -1516,7 +1546,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
     }
   });
 
-  test('autofills basic identity from confirmed resume-imported full name, derives country/calling code, suggests WhatsApp, and remembers user entry post-submit', async () => {
+  test('autofills basic identity from confirmed resume-imported full name, derives country/calling code, fills WhatsApp, and remembers user entry post-submit', async () => {
     const srv = await startAppServer((req, res) => {
       if (req.url?.startsWith('/done')) {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
@@ -1550,10 +1580,10 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
           candidate: {
             version: 1,
             onboardingStarted: true,
-            profile: { name: 'Jayendra Patel', email: 'jayendra@example.test', phone: '9876543210' },
+            profile: { name: 'Sorevan Patel', email: 'sorevan@example.test', phone: '9876543210' },
             knowledge: {
-              name: 'Jayendra Patel',
-              email: 'jayendra@example.test',
+              name: 'Sorevan Patel',
+              email: 'sorevan@example.test',
               phone: '9876543210',
               location: { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' },
               links: [],
@@ -1564,8 +1594,8 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
               achievements: [],
               preferences: {},
               provenance: {
-                name: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'Jayendra Patel' },
-                email: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'jayendra@example.test' },
+                name: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'Sorevan Patel' },
+                email: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'sorevan@example.test' },
                 phone: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: '9876543210' },
                 location: { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'Jabalpur, India' },
                 'location.country': { origin: 'user-reviewed', sourceId: 'doc-1', excerpt: 'India' }
@@ -1583,18 +1613,18 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
 
-      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await expect(site.locator('#fn')).toHaveValue('Sorevan', { timeout: 6000 });
       await expect(site.locator('#ln')).toHaveValue('Patel');
-      await expect(site.locator('#full')).toHaveValue('Jayendra Patel');
-      await expect(site.locator('#em')).toHaveValue('jayendra@example.test');
+      await expect(site.locator('#full')).toHaveValue('Sorevan Patel');
+      await expect(site.locator('#em')).toHaveValue('sorevan@example.test');
       await expect(site.locator('#co')).toHaveValue('IND');
       await expect(site.locator('#cc')).toHaveValue('IN (+91)');
       await expect(site.locator('#ph')).toHaveValue('9876543210');
-      await expect(site.locator('#wa')).toHaveValue('');
+      await expect(site.locator('#wa')).toHaveValue('9876543210');
       await expect(panel.locator('body')).not.toContainText('Check your name in Profile before filling');
 
-      // User confirms/enters WhatsApp number matching their phone, submits, and saves it via Yes, remember.
-      await site.locator('#wa').fill('9876543210');
+      // User corrects the WhatsApp number, submits, and saves it via Yes, remember.
+      await site.locator('#wa').fill('9876543211');
       await site.locator('#wa').blur();
       await pageWait(400);
       await site.locator('button[type="submit"]').click();
@@ -1612,7 +1642,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
         async () => (await chrome.storage.local.get('approvedAnswers')).approvedAnswers
       );
       expect(JSON.stringify(savedAnswers)).toContain('WhatsApp number');
-      expect(JSON.stringify(savedAnswers)).toContain('9876543210');
+      expect(JSON.stringify(savedAnswers)).toContain('9876543211');
     } finally {
       await context.close();
       cleanup();
@@ -1663,10 +1693,10 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
             candidate: {
               version: 1,
               onboardingStarted: true,
-              profile: { name: 'Jayendra Patel', email: 'jayendra@example.test', phone: '+91 9876543210' },
+              profile: { name: 'Sorevan Patel', email: 'sorevan@example.test', phone: '+91 9876543210' },
               knowledge: {
-                name: 'Jayendra Patel',
-                email: 'jayendra@example.test',
+                name: 'Sorevan Patel',
+                email: 'sorevan@example.test',
                 phone: '+91 9876543210',
                 location: { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' },
                 links: [],
@@ -1698,17 +1728,17 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await site.goto(srv.url + '/mixed');
       const panel = await context.newPage();
       await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await expect(site.locator('#fn')).toHaveValue('Sorevan', { timeout: 6000 });
       await expect(site.locator('#ln')).toHaveValue('Patel');
       await expect(site.locator('#ph')).toHaveValue('+91 9876543210');
       await expect(site.locator('#city')).toHaveValue('Jabalpur');
 
       // Enter equivalent case/formatting variants (must NOT conflict), a genuine conflict (city), and a new answer (portfolio).
-      await site.locator('#fn').fill('JAYENDRA');
+      await site.locator('#fn').fill('SOREVAN');
       await site.locator('#ln').fill('PATEL');
       await site.locator('#ph').fill('98765-43210');
       await site.locator('#city').fill('Mumbai');
-      await site.locator('#port').fill('https://jayendra.example.test');
+      await site.locator('#port').fill('https://sorevan.example.test');
       await site.locator('#port').blur();
       await pageWait(450);
       await site.locator('button[type="submit"]').click();
@@ -1740,18 +1770,18 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
 
       const afterMixed = await worker.evaluate(async () => ({
         approved: (await chrome.storage.local.get('approvedAnswers')).approvedAnswers,
-        city: (await chrome.storage.local.get('candidate')).candidate.knowledge.location.city,
+        city: (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge.location.city,
         sessionMeta: (await chrome.storage.session.get('applypilotSessionMeta')).applypilotSessionMeta
       }));
-      expect(JSON.stringify(afterMixed.approved)).toContain('https://jayendra.example.test');
+      expect(JSON.stringify(afterMixed.approved)).toContain('https://sorevan.example.test');
       expect(afterMixed.city).toBe('Jabalpur');
       expect(afterMixed.sessionMeta).toBeUndefined();
 
       // Scenario 2: Equivalent-only edits produce NO learning prompt at all.
       await site.goto(srv.url + '/same');
       await panel.locator('#start-scan-btn').click();
-      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
-      await site.locator('#fn').fill('JAYENDRA');
+      await expect(site.locator('#fn')).toHaveValue('Sorevan', { timeout: 6000 });
+      await site.locator('#fn').fill('SOREVAN');
       await site.locator('#ln').fill('PATEL');
       await site.locator('#ph').fill('98765-43210');
       await site.locator('#ph').blur();
@@ -1767,7 +1797,7 @@ test.describe('window lifecycle, automatic navigation, submission confirmation a
       await worker.evaluate(async () => chrome.storage.local.set({ approvedAnswers: {} }));
       await site.goto(srv.url + '/mixed');
       await panel.locator('#start-scan-btn').click();
-      await expect(site.locator('#fn')).toHaveValue('Jayendra', { timeout: 6000 });
+      await expect(site.locator('#fn')).toHaveValue('Sorevan', { timeout: 6000 });
       await site.locator('#port').fill('https://fail.example.test');
       await site.locator('#port').blur();
       await pageWait(450);

@@ -1,3 +1,6 @@
+import { canonicalSkill, skillGroups } from '../../features/profile/skill-catalog';
+
+import { formatWhatsAppNumber } from '../questions/whatsapp';
 import { pending } from '../../features/profile/claim-review';
 import { applicationFact, confirmsEmployment } from '../questions/application-facts';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
@@ -5,6 +8,14 @@ import type { DetectedField } from '../questions/field-classifier';
 import { acceptsTokenList, requiresLoadedOptions, type WidgetAdapter } from '../questions/widget-model';
 import { callingCodeForCountry, resolveNameParts, splitInternationalPhone } from './candidate-identity';
 import { matchCallingCodeOption, matchChoice, matchCountryOption, matchOption } from './option-matcher';
+function relevantSkills(label: string, skills: string[]) {
+  const category = /\bdatabases\b/i.test(label) ? skillGroups.Databases
+    : /\bfrontend frameworks\b/i.test(label) ? ['React', 'Angular', 'Vue', 'Next.js', 'Svelte', 'Preact']
+    : /^(?:(?:select|choose|pick|which) )?(?:developer )?tools\b/i.test(label)
+      ? [...skillGroups['Developer tools'], ...skillGroups['Cloud and DevOps']] : undefined;
+  return category ? skills.filter(skill => category.includes(canonicalSkill(skill))) : skills;
+}
+
 export {
   answersEquivalent,
   callingCodeForCountry,
@@ -139,7 +150,8 @@ function resolveCandidateValue(
   field: DetectedField,
   knowledge: Knowledge,
   opts: MatchOptions,
-  educationRow: number
+  educationRow: number,
+  jobRow: number
 ): {
   value: string;
   displayValue: string;
@@ -158,8 +170,23 @@ function resolveCandidateValue(
     [knowledge.location.city, knowledge.location.state, knowledge.location.country].filter(Boolean).join(', ');
 
   switch (canonical) {
-    case 'fullName':
+    case 'fullName': {
+      const first = knowledge.firstName?.trim(), middle = knowledge.middleName?.trim(), last = knowledge.lastName?.trim();
+      const name = field.label;
+      if (/\b(?:initials?\b|last,\s*first|first and middle)/i.test(name)) {
+        const fields = /middle initial/i.test(name) ? ['middleName'] :
+          /first and middle/i.test(name) ? ['firstName','middleName'] :
+          /initials/i.test(name) ? ['firstName','middleName','lastName'] : ['firstName','lastName'];
+        if (fields.some(p => pending(knowledge.provenance[p])) || nameInfo.uncertain) return null;
+        const initial = (part: string) => Array.from(part)[0]?.toUpperCase();
+        const value = /middle initial/i.test(name) ? middle && initial(middle) :
+          /first and middle/i.test(name) ? first && middle && first + ' ' + middle :
+          /initials/i.test(name) ? first && middle && last && [first,middle,last].map(initial).join('') :
+          first && last && last + ', ' + first;
+        return value ? { value, displayValue: value } : null;
+      }
       return knowledge.name.trim() ? { value: knowledge.name.trim(), displayValue: knowledge.name.trim() } : null;
+    }
     case 'firstName':
       return nameInfo.firstName ? { value: nameInfo.firstName, displayValue: nameInfo.firstName } : null;
     case 'middleName':
@@ -193,9 +220,21 @@ function resolveCandidateValue(
       return null;
     case 'consent':
       return null;
+    case 'whatsapp': {
+      const raw = knowledge.whatsapp?.trim() && !pending(knowledge.provenance.whatsapp)
+        ? knowledge.whatsapp.trim() : knowledge.phone.trim();
+      const value = formatWhatsAppNumber(raw, field, !!opts.hasCountryCodeField);
+      return value ? { value, displayValue: value } : null;
+    }
     case 'phone': {
       const raw = knowledge.phone.trim();
       if (!raw) return null;
+      if (/\b(?:area code|local phone|7[- ]digits?)\b/i.test(field.label)) {
+        const digits = phoneParts.national.replace(/\D/g, '');
+        if (phoneParts.callingCode !== '+1' || digits.length !== 10) return null;
+        const value = /area code/i.test(field.label) ? digits.slice(0,3) : digits.slice(3);
+        return { value, displayValue: value };
+      }
       if (/\b(?:ten[- ]digit|10[- ]digit|digits?\s+only)\b/i.test(field.label) && phoneParts.national) {
         const digits = phoneParts.national.replace(/\D/g, '');
         if (digits) return { value: digits, displayValue: digits };
@@ -333,7 +372,15 @@ function resolveCandidateValue(
     }
     case 'noticePeriod': {
       const raw = prefText(knowledge, 'noticePeriod');
-      if (!raw || raw === 'Not applicable') return null;
+      if (!raw || /^(?:Not applicable|Not decided)$/i.test(raw)) return null;
+      const units = field.label.match(/\b(days?|weeks?)\b/i)?.[1];
+      if (units && !field.options?.length) {
+        const duration = raw.match(/^(\d+)\s*(days?|weeks?)$/i);
+        if (!duration) return null;
+        const amount = Number(duration[1]) * (/week/i.test(duration[2]) ? 7 : 1) / (/week/i.test(units) ? 7 : 1);
+        if (!Number.isInteger(amount)) return null;
+        return { value: String(amount), displayValue: String(amount) };
+      }
       if (field.options?.length) {
         const opt = matchOption(field.options, [raw]);
         return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
@@ -352,7 +399,7 @@ function resolveCandidateValue(
         return opt ? { value: opt, displayValue: opt, matchedOption: opt } : null;
       }
       if (field.type === 'date') return start ? { value: start, displayValue: start } : null;
-      const text = start || notice;
+      const text = /how soon after/i.test(field.label) ? notice : /earliest|soonest|calendar date/i.test(field.label) ? start : start || notice;
       return text && text !== 'Not applicable' ? { value: text, displayValue: text } : null;
     }
     case 'expectedCompensation': {
@@ -376,7 +423,7 @@ function resolveCandidateValue(
       return v ? { value: v, displayValue: v } : null;
     }
     case 'experienceSummary': {
-      const v = knowledge.experience[0]?.responsibilities?.trim();
+      const v = knowledge.experience[jobRow]?.responsibilities?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
     case 'institution': {
@@ -385,7 +432,16 @@ function resolveCandidateValue(
     }
     case 'degree': {
       const v = knowledge.education[educationRow]?.degree?.trim();
-      return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
+      if (!v) return null;
+      let matchedOption = matchOption(field.options, [v]);
+      if (!matchedOption && field.options?.length) {
+        const degree = v.replace(/[.\s]/g, '').toLowerCase();
+        const level = /^(?:bachelor|btech$|bsc$|be$|ba$|bs$|bca$)/.test(degree) ? /^bachelor(?:['’]?s)?(?: degree)?$/i :
+          /^(?:master|mtech$|msc$|me$|ma$|ms$|mca$|mba$)/.test(degree) ? /^master(?:['’]?s)?(?: degree)?$/i : undefined;
+        const matches = level && field.options.filter(o => level.test(o.trim()));
+        if (matches?.length === 1) matchedOption = matches[0];
+      }
+      return { value: v, displayValue: v, matchedOption };
     }
     case 'graduationYear': {
       const v = knowledge.education[educationRow]?.graduationYear?.trim();
@@ -396,7 +452,7 @@ function resolveCandidateValue(
       return v ? { value: v, displayValue: v } : null;
     }
     case 'company': {
-      const v = knowledge.experience[0]?.company?.trim();
+      const v = knowledge.experience[jobRow]?.company?.trim();
       return v ? { value: v, displayValue: v } : null;
     }
     case 'photo':
@@ -411,7 +467,7 @@ function resolveCandidateValue(
       return null;
     }
     case 'role': {
-      const v = knowledge.experience[0]?.role?.trim();
+      const v = knowledge.experience[jobRow]?.role?.trim();
       return v ? { value: v, displayValue: v, matchedOption: matchOption(field.options, [v]) } : null;
     }
     case 'skills': {
@@ -420,7 +476,7 @@ function resolveCandidateValue(
       if (field.type === 'select' && !field.multiple && !acceptsTokenList(field.widgetAdapter)) return null;
       if (field.options?.length && field.multiple) {
         const matched: string[] = [];
-        for (const skill of knowledge.skills) {
+        for (const skill of relevantSkills(field.label, knowledge.skills)) {
           const hit = matchOption(field.options, [skill]);
           if (hit && !matched.includes(hit)) matched.push(hit);
         }
@@ -486,7 +542,9 @@ export function buildFillPlan(
             .map((s) => s.trim().toLowerCase())
             .filter(Boolean)
         );
-        const missingSkills = knowledge.skills.filter((s) => s.trim() && !existingSet.has(s.trim().toLowerCase()));
+        const missingSkills = relevantSkills(field.label, knowledge.skills)
+          .map(s => field.options?.length ? matchOption(field.options, [s]) : s)
+          .filter((s): s is string => !!s?.trim() && !existingSet.has(s.trim().toLowerCase()));
         if (!skillsUnreviewed && missingSkills.length) {
           const val = missingSkills.join(', ');
           items.push({
@@ -541,16 +599,13 @@ export function buildFillPlan(
     }
 
     if ((field.canonical === 'firstName' || field.canonical === 'lastName') && nameCheck.uncertain) {
-      // Preserve a multiword preview for review. Never write it or expose a broken initial.
-      const preview = nameCheck.firstName.length > 1 && !knowledge.firstName &&
-        knowledge.name.trim().split(/\s+/).length > 2 ? nameCheck[field.canonical] : '';
       items.push({
         key: field.key,
         label,
         type: field.type,
         status: 'manual',
-        value: preview,
-        displayValue: preview,
+        value: '',
+        displayValue: '',
         widgetAdapter: field.widgetAdapter,
         selected: false,
         autoFillEligible: false,
@@ -569,6 +624,7 @@ export function buildFillPlan(
       lastName: 'name',
       email: 'email',
       phone: 'phone',
+      whatsapp: knowledge.whatsapp?.trim() && !pending(knowledge.provenance.whatsapp) ? 'whatsapp' : 'phone',
       phoneCountryCode: 'phone',
       city: 'location',
       state: 'location',
@@ -605,7 +661,18 @@ export function buildFillPlan(
       !/^(?:19|20)\d{2}$/.test(record.graduationYear.trim()) ||
       Number(record.startYear) > Number(record.graduationYear)
     );
-    const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts, educationRow);
+    const jobFact = ['company','role','experienceSummary'].includes(field.canonical || '');
+    let jobRow = 0;
+    if (jobFact && (knowledge.experience.length > 1 || /\b(?:current|present)\b/i.test(field.label))) {
+      const rows = knowledge.experience;
+      const current = rows.flatMap((row, i) => confirmsEmployment(row, true) ? [i] : []);
+      const known = rows.every((row, i) => !pending(knowledge.provenance['experience.' + i + '.endDate'] ||
+        knowledge.provenance['experience.' + i] || knowledge.provenance.experience) &&
+        (confirmsEmployment(row, true) || /^\d{4}(?:-\d{2}){0,2}$/.test(row.endDate || '')));
+      if (rows.length > 1) jobRow = known && current.length === 1 && /\b(?:current|present)\b/i.test(field.label) ? current[0] : -1;
+      else if (rows[0]?.endDate && !confirmsEmployment(rows[0], true)) jobRow = -1;
+    }
+    const resolvedPreview = resolveCandidateValue(field, knowledge, effOpts, educationRow, jobRow);
     let path = paths[field.canonical || ''];
     if (path === 'links') {
       const index = knowledge.links.findIndex((l) => l.url === resolvedPreview?.value);
@@ -616,8 +683,8 @@ export function buildFillPlan(
     if (path === 'location' && part !== 'location' && part !== 'street') path += '.' + part;
     if ((part === 'firstName' || part === 'lastName') && knowledge[part]) path = part;
     if (part === 'street' && knowledge.location.street) path = 'location.street';
-    if (['company','role','experienceSummary'].includes(part || '') && knowledge.experience.length === 1)
-      path = 'experience.0.' + (part === 'experienceSummary' ? 'responsibilities' : part);
+    if (jobFact && jobRow >= 0)
+      path = 'experience.' + jobRow + '.' + (part === 'experienceSummary' ? 'responsibilities' : part);
     const directlyReviewed = ['user-reviewed', 'user-provided', 'ai-generated-and-user-approved'].includes(knowledge.provenance[path]?.origin);
     const unreviewed =
       path &&
@@ -628,8 +695,7 @@ export function buildFillPlan(
       );
     const multiple =
       educationRow < 0 || !!invalidDates ||
-      (['company', 'role', 'experienceSummary'].includes(field.canonical || '') &&
-        knowledge.experience.length > 1);
+      (jobFact && jobRow < 0);
     if (unreviewed || multiple) {
       items.push({
         key: field.key,
@@ -655,30 +721,6 @@ export function buildFillPlan(
       continue;
     }
     if (field.status === 'ambiguous') {
-      const isStandaloneWhatsApp =
-        /\bwhats\s*app\b/i.test(label) &&
-        !/\b(?:work|corporate|business|academic|alternate|alternative|secondary|backup)\b/i.test(label);
-      const phoneOrigin = knowledge.provenance.phone?.origin;
-      const phoneVerified =
-        !!knowledge.phone.trim() && !['resume-extracted', 'ai-generated'].includes(phoneOrigin || '');
-      if (isStandaloneWhatsApp && phoneVerified) {
-        items.push({
-          key: field.key,
-          label,
-          type: field.type,
-          status: 'manual',
-          value: knowledge.phone.trim(),
-          displayValue: knowledge.phone.trim(),
-          widgetAdapter: field.widgetAdapter,
-          selected: false,
-          autoFillEligible: false,
-          decision: 'suggest',
-          decisionReason: 'Phone number does not imply WhatsApp — confirm before filling',
-          evidence: [field.reason, 'profile:phone'].filter(Boolean),
-          note: 'Confirm if your WhatsApp number is the same as your phone number'
-        });
-        continue;
-      }
       items.push({
         key: field.key,
         label,

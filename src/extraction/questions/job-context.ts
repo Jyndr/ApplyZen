@@ -29,17 +29,21 @@ function findApplyCta(doc: Document): string {
 
 function extractDescriptionPreview(doc: Document): string {
   const explicit = doc.querySelector(
-    '#jobDescription, .cw-job-description, .jobs-description__content, [data-automation-id="jobPostingDescription"], .posting-page .section-wrapper'
+    '[itemprop="description"], .job-description, [data-job-description], #jobDescription, .cw-job-description, .jobs-description__content, [data-automation-id="jobPostingDescription"], .posting-page .section-wrapper'
   );
-  if (explicit) return cleanText(explicit.textContent, 1200);
+  if (explicit && !explicit.querySelector('form,input,textarea,select')) return cleanText(explicit.textContent, 1200);
 
   for (const h of Array.from(doc.querySelectorAll('h2, h3'))) {
     const heading = cleanText(h.textContent, 80);
-    if (/^job description$/i.test(heading)) {
-      const siblingText = cleanText(h.nextElementSibling?.textContent, 1200);
-      if (siblingText.length >= 40) return siblingText;
-      const parentText = cleanText(h.parentElement?.textContent, 1200);
-      if (parentText.length >= 40) return parentText;
+    if (/^(?:job description|about (?:the |this )?role|(?:job |key )?requirements|responsibilities|what you.ll do|qualifications):?$/i.test(heading)) {
+      const parts: string[] = [];
+      for (let n = h.nextElementSibling; n && parts.length < 10; n = n.nextElementSibling) {
+        if (n.matches('form,dialog,label,button,input,textarea,select,aside,footer,script,style,[hidden]') ||
+            n.querySelector('form,input,textarea,select,[contenteditable],[role=textbox]')) break;
+        const visible = cleanText((n as HTMLElement).innerText, 1200);
+        if (visible) parts.push(visible);
+      }
+      if (parts.length) return cleanText(parts.join(' '), 1200);
     }
   }
   return '';
@@ -51,7 +55,7 @@ export function extractJobContext(doc: Document, hasApplicationForm: boolean, ra
   const ogSite = cleanText(doc.querySelector('meta[property="og:site_name"]')?.getAttribute('content'), 100);
 
   let jobTitle = '';
-  let company = ogSite;
+  let company = cleanText(doc.querySelector('[itemprop=hiringOrganization] [itemprop=name], [itemprop=hiringOrganization], [data-company-name]')?.textContent, 100) || ogSite;
   const details = Array.from(
     doc.querySelectorAll(
       '[itemprop="employmentType"], [itemprop="jobLocation"], [data-job-location], header, main li'
@@ -78,7 +82,7 @@ export function extractJobContext(doc: Document, hasApplicationForm: boolean, ra
     .filter(Boolean);
   const preferredH1 =
     h1s.find((h) => !/^(join us|attach your resume.*|application form|apply now)$/i.test(h)) || h1s[0] || '';
-  jobTitle = preferredH1 || cleanText(title.split(/\s+[|\-·]\s+/)[0], 140);
+  jobTitle = cleanText(doc.querySelector('[itemtype*="JobPosting"] [itemprop=title], [data-job-title]')?.textContent, 140) || preferredH1 || cleanText(title.split(/\s+[|\-·]\s+/)[0], 140);
   const titleParts = title
     .split(/\s+[-|·]\s+/)
     .map((p) => p.trim())

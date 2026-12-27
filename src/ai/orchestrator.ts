@@ -1,3 +1,4 @@
+import { answerBudget, deliverable } from './deliverable';
 import { isAcademicIdentifier } from '../core/questions/application-facts';
 import { papers } from './general-knowledge';
 import { questionKind } from './question-policy';
@@ -48,12 +49,13 @@ const requestSchema = z
     question: z
       .object({
         id: text(200),
-        text: text(4000),
-        description: z.string().max(2000).optional(),
+        text: text(12000),
+        description: z.string().max(6000).optional(),
         general: z.boolean().optional(),
         options: z.array(text(200)).max(30),
         limits: z
           .object({
+            minLength: z.number().int().positive().optional(),
             minWords: z.number().int().positive().optional(),
             wordLimit: z.number().int().positive().optional(),
             characterLimit: z.number().int().positive().optional(),
@@ -87,7 +89,7 @@ function checkedRequest(raw: unknown, aiFirst = false): AiRequest {
     ? HARD_SENSITIVE_RE.test(fullQuestion) || DIRECT_PII_RE.test(request.question.text)
     : LEGACY_SENSITIVE_RE.test(fullQuestion);
   if (
-    JSON.stringify(request).length > 15000 ||
+    JSON.stringify(request).length > 24000 ||
     blocked || isAcademicIdentifier(fullQuestion) ||
     new Set(request.evidence.map((e) => e.id)).size !== request.evidence.length
   )
@@ -187,6 +189,7 @@ export function compactBatchInput(
     return {
       question: {
         ...r.question,
+        deliverable: deliverable(r.question),
         options: r.question.options.length ? r.question.options : undefined,
         limits: Object.values(r.question.limits).some((v) => v !== undefined) ? r.question.limits : undefined
       },
@@ -234,7 +237,7 @@ export async function assist(raw: unknown) {
       },
       schema: answerSchema,
       schemaName: 'applyzen_assistance',
-      maxOutputTokens: 700
+      maxOutputTokens: answerBudget(request.question)
     },
     request.applicationIdentity, maxPerApp
   );
@@ -330,8 +333,8 @@ async function runAssistBatch(raw: unknown) {
           : batchSchema,
       schemaName: 'applyzen_batch',
       maxOutputTokens: resumeBootstrap
-        ? Math.min(12000, Math.max(3200, requests.length * 700 + 1800))
-        : Math.min(12000, Math.max(2400, requests.length * 700))
+        ? Math.min(12000, Math.max(3200, requests.reduce((n, r) => n + answerBudget(r.question), 0) + 1800))
+        : Math.min(12000, Math.max(2400, requests.reduce((n, r) => n + answerBudget(r.question), 0)))
     },
     parsed.applicationIdentity, maxPerApp, parsed.revision
   );
@@ -529,7 +532,7 @@ async function runAssistBatch(raw: unknown) {
           input: retryInputWithHints,
           schema: aiFirstBatchSchema,
           schemaName: 'applyzen_batch_retry',
-          maxOutputTokens: Math.min(8000, Math.max(1200, retryEntries.length * 600))
+          maxOutputTokens: Math.min(8000, Math.max(1200, retryEntries.reduce((n, e) => n + answerBudget(e.req.question), 0)))
         },
         parsed.applicationIdentity, maxPerApp, generated.revision
       );
@@ -639,7 +642,7 @@ function resumeValidationMessage(error: unknown): string {
     : 'Resume extraction did not pass validation.';
 }
 
-export async function interpretResume(raw: unknown) {
+export async function interpretResume(raw: unknown, signal?: AbortSignal) {
   let request: z.infer<typeof resumeRequestSchema>;
   try {
     request = resumeRequestSchema.parse(raw);
@@ -649,6 +652,7 @@ export async function interpretResume(raw: unknown) {
   const source = { id: request.sourceId, text: request.text, normalizedText: request.text } as Source;
   let generated = await generateAi(
     {
+      signal,
       instructions: resumeInstructions,
       input: { resumeText: request.text },
       schema: resumeSchema,
@@ -674,6 +678,7 @@ export async function interpretResume(raw: unknown) {
     try {
       const retried = await generateAi(
         {
+          signal,
           instructions:
             resumeInstructions +
             ' CORRECTION PASS: Fix the previous validation issue. Do not include email, phone, or [omitted] placeholders. Copy every sourceExcerpt verbatim from resumeText and keep each value inside its excerpt.',

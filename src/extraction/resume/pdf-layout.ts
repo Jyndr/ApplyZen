@@ -12,7 +12,7 @@ export function layoutText(items: Fragment[], width: number) {
     const p = prev.str.trim(),
       n = item.str.trim();
     if (!p || !n) return false;
-    // Prevent PDF drop-caps / small-caps headers (e.g. larger "J" followed by "AYENDRA") from splitting a single word.
+    // Prevent PDF drop-caps / small-caps headers (e.g. larger "S" followed by "OREVAN") from splitting a single word.
     if (/^[A-Z]$/.test(p) && /^[A-Za-z]{2,}/.test(n)) {
       const dropCap = prev.height > item.height * 1.12;
       const tightKerning = gap <= Math.max(2.8, Math.min(prev.height, item.height) * 0.32);

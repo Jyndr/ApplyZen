@@ -103,7 +103,7 @@ test('packaged resume review survives process restart and fills accepted control
       await expect(editor.getByRole('dialog')).toBeVisible();
       await editor.screenshot({path:join(process.env.APPLYZEN_CAPTURE_DIR,'review.png'),animations:'disabled'});
     }
-    await editor.getByRole('button', { name: 'Confirm and continue' }).click();
+    await editor.getByRole('button', { name: 'Yes, learn my profile' }).click();
     await expect(editor.getByRole('dialog')).toBeHidden();
     const saved = await first.candidate();
     expect(saved.documents[0].pendingReview).toBe(false);
@@ -174,11 +174,14 @@ test('manual identity survives one-click learning, reopening the panel and a new
       await panel.screenshot({path:join(process.env.APPLYZEN_CAPTURE_DIR,'learning.png'),animations:'disabled'});
     }
     // A real chrome.storage.local quota error should retain the pending values.
-    await worker.evaluate(async () => {
-      const store = chrome.storage.local;
-      const space = store.QUOTA_BYTES - await store.getBytesInUse(null);
-      await store.set({padding:'x'.repeat(space-150)});
-    });
+    // The receipt and history writes can finish between the size read and set.
+    await expect(async () => {
+      await worker.evaluate(async () => {
+        const store = chrome.storage.local;
+        const space = store.QUOTA_BYTES - await store.getBytesInUse(null);
+        await store.set({padding:'x'.repeat(space-150)});
+      });
+    }).toPass({timeout: 3000});
     await card.getByRole('button',{name:'Yes, remember'}).click();
     await expect(card.getByRole('alert')).toContainText(/storage/i);
     await expect(card.getByLabel('Answer to First name')).toHaveValue('Mina');
@@ -215,7 +218,7 @@ test('in-place recovery preserves the saved original, credentials, history and u
     await editor.goto(first.url);
     await editor.locator('#document').setInputFiles({name:'recovery.txt', mimeType:'text/plain', buffer:Buffer.from(resume)});
     await editor.locator('#learn-profile').click();
-    await editor.getByRole('button',{name:'Confirm and continue'}).click();
+    await editor.getByRole('button', { name: /^(?:Confirm and continue|Yes, learn my profile)$/ }).click();
     await expect(editor.getByRole('dialog')).toBeHidden();
     const prior = await first.candidate();
     // Recreate the partially reviewed state even on a same-version reinstall.
@@ -234,9 +237,9 @@ test('in-place recovery preserves the saved original, credentials, history and u
     const panel = await next.context.newPage();
     await panel.goto(next.url+'?panel=profile');
     await panel.locator('#learn-profile').click();
-    await expect(panel.locator('dialog')).toContainText('Morgan');
+    await expect(panel.locator('dialog')).not.toContainText('Morgan');
     await expect(panel.locator('dialog [data-path^="projects."]')).toHaveCount(0);
-    await panel.getByRole('button',{name:'Confirm and continue'}).click();
+    await panel.getByRole('button',{name:'Yes, learn my profile'}).click();
     await expect(panel.locator('#start-scan-btn')).toBeVisible();
     await panel.reload();
     await expect(panel.locator('#learn-profile')).toHaveCount(0);
@@ -275,7 +278,7 @@ test('a bare cover letter prompt receives approved evidence after import, while 
     await page.goto(initial.url);
     await page.locator('#document').setInputFiles({name:'profile.txt', mimeType:'text/plain', buffer:Buffer.from(resume)});
     await page.locator('#learn-profile').click();
-    await page.getByRole('button',{name:'Confirm and continue'}).click();
+    await page.getByRole('button',{name:'Yes, learn my profile'}).click();
     await expect(page.getByRole('dialog')).toBeHidden();
     await page.close();
     const {context, worker, url, activate} = await f.launch();
@@ -291,7 +294,9 @@ test('a bare cover letter prompt receives approved evidence after import, while 
           return {
             questionId:entry.question.id,
             interpretation:{intent:'cover letter',requiredInformation:[],jobDependent:true,expectedFormat:'paragraph',constraints:[]},
-            proposedAnswer:supported ? 'I would bring my project background to this role. RiverMap uses PostgreSQL for mapping.' : '',
+            proposedAnswer:supported ? (entry.correctionHint ?
+              'I am excited to apply for the software engineer role because I enjoy turning data into useful tools. I would bring a practical perspective on how software can make geographic information easier to use.\n\nRiverMap uses PostgreSQL for mapping. I would bring that project background to discussions about how people find and interpret the information they need.\n\nI look forward to discussing how I could contribute to your engineering team.' :
+              'I would bring my project background to this role. RiverMap uses PostgreSQL for mapping.') : '',
             answerType:supported ? 'contextual-narrative' : 'unresolved', supportingEvidenceIds:supported ? ['projects.0'] : [],
             provenance:supported ? 'evidence-backed' : 'unresolved',confidence:supported ? 'high' : 'low',
             inferenceExplanation:'',unresolvedReason:supported ? '' : 'Missing candidate background',
@@ -317,10 +322,16 @@ test('a bare cover letter prompt receives approved evidence after import, while 
     expect(await requests()).toContain('RiverMap');
     expect(await requests()).not.toMatch(/morgan@example|7700900123|Expected salary|Morgan Rivera|synthetic-only/i);
     await expect(site.locator('#cover')).toHaveValue(/RiverMap uses PostgreSQL/, {timeout:6000});
+    const letter = await site.locator('#cover').inputValue();
+    expect(letter).toContain('software engineer');
+    expect(letter.split('\n\n')).toHaveLength(3);
+    expect(letter).toMatch(/contribute to your engineering team\.$/);
+    expect(JSON.parse(await requests())).toHaveLength(2);
+    await expect(panel.getByText(/Review AI drafts on the website/)).toBeVisible();
     await expect(site.locator('#salary')).toHaveValue('');
     await expect(site.locator('#first')).toHaveValue('Morgan');
     await expect(site.locator('#last')).toHaveValue('Rivera');
-    await expect(site.locator('#wa')).toHaveValue('');
+    await expect(site.locator('#wa')).toHaveValue('+44 7700900123');
     await site.fill('#wa','+44 7700900567');
     await site.getByRole('button',{name:'Submit application'}).click();
     const card = panel.locator('#submitted-card');
@@ -359,9 +370,9 @@ test('confirmed WhatsApp, mixed conflicts, page defaults, skip and no-change sub
     const panel = await context.newPage();
     await panel.goto(url);
     await expect(site.locator('#given')).toHaveValue('Avery');
-    await expect(site.locator('#wa')).toHaveValue('');
-    await panel.getByRole('button',{name:/Use .* for WhatsApp/}).click();
     await expect(site.locator('#wa')).toHaveValue('+44 7700900123');
+    await expect(panel.getByRole('button',{name:/Use .* for WhatsApp/})).toHaveCount(0);
+    await site.fill('#wa','+44 7700900567');
     await expect(panel.locator('#scan-results')).toContainText('Completed fields');
     await site.fill('#given','AVERY');
     await site.fill('#city','Bristol');
@@ -383,7 +394,7 @@ test('confirmed WhatsApp, mixed conflicts, page defaults, skip and no-change sub
     for (const path of ['skip','same']) {
       await site.goto('http://127.0.0.1/' + path);
       await panel.locator('#start-scan-btn').click();
-      await expect(site.locator('#wa')).toHaveValue('+44 7700900123');
+      await expect(site.locator('#wa')).toHaveValue('+44 7700900567');
       if (path === 'skip') await site.fill('#portfolio','https://portfolio.example.test/');
       await site.getByRole('button').click();
       await expect(card).toContainText('Application submitted successfully');
@@ -478,7 +489,7 @@ test('reopens a cached extraction offline without a second upload or disturbing 
     await editor.goto(first.url);
     await editor.locator('#document').setInputFiles({name:'local.txt',mimeType:'text/plain',buffer:Buffer.from(resume)});
     await editor.locator('#learn-profile').click();
-    await editor.getByRole('button',{name:'Confirm and continue'}).click();
+    await editor.getByRole('button',{name:'Yes, learn my profile'}).click();
     await expect(editor.getByRole('dialog')).toBeHidden();
     const saved = await first.candidate();
     await first.worker.evaluate(async () => {
@@ -494,9 +505,9 @@ test('reopens a cached extraction offline without a second upload or disturbing 
     await panel.locator('#documents summary').first().click();
     await panel.getByRole('button',{name:'Review saved extraction'}).click();
     await panel.locator('#learn-profile').click();
-    await expect(panel.locator('dialog input[type=checkbox]')).toHaveCount(1);
-    await expect(panel.locator('dialog [data-path=firstName]')).toBeChecked();
-    await panel.getByRole('button',{name:'Confirm and continue'}).click();
+    await expect(panel.locator('dialog input[type=checkbox]')).toHaveCount(0);
+    await expect(panel.getByLabel('First name', {exact:true})).toHaveValue('Morgan');
+    await panel.getByRole('button',{name:'Yes, learn my profile'}).click();
     await expect(panel.getByRole('dialog')).toBeHidden();
     const after = await next.candidate();
     expect(after.knowledge).toEqual(saved.knowledge);

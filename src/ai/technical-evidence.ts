@@ -105,6 +105,8 @@ const techTerms = (text: string) =>
     )
     .map(canonical);
 
+export const knownTechnologies = (text: string) => techTerms(text).filter(term => technologies.has(term));
+
 export function sourceFacts(item: AiEvidence) {
   const text = withoutLinks(evidenceValues(item.text));
   let fields: Record<string, string> = {};
@@ -122,6 +124,9 @@ export function sourceFacts(item: AiEvidence) {
   const personal =
     typeof contributions === 'string' && contributions
       ? contributions.split(/(?<=[.!?;])\s+|\s*·\s*|\n+/)
+      // A candidate may describe their own work directly in the profile. A
+      // repository author's first-person account never proves candidate identity.
+      : item.id.startsWith('report.') ? []
       : passages.filter(
           (p) =>
             /\bI(?:['’]ve| have)?\s/i.test(p) ||
@@ -200,6 +205,15 @@ function literalSupport(claim: string, text: string) {
 }
 
 export function technicalSupport(claim: string, sources: SourceFacts[]) {
+  // A contribution to one component does not establish authorship of a named project.
+  const ownership = /\b(?:I|we) (?:personally |also |have )?(?:built|created|designed|developed|implemented|owned|led) (?:the )?(.+)/i;
+  const subject = claim.match(ownership)?.[1].toLowerCase();
+  if (subject && sources.some(e => {
+    const name = e.project && e.fields.name?.trim().toLowerCase();
+    if (!name || !(subject === name || (subject.startsWith(name) &&
+        /^(?:[.,!]|\s+(?:project\b|using\b|with\b|for\b|in\b|from\b|and\b))/.test(subject.slice(name.length))))) return false;
+    return !e.personal.some(p => p.match(ownership)?.[1].toLowerCase().startsWith(name));
+  })) return { error: 'AI response infers personal authorship of an entire project.' };
   const tech = techTerms(claim);
   // An S3-inspired design doesn't establish use of the hosted service.
   if (

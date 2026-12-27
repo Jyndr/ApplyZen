@@ -1,5 +1,5 @@
 import { classifyLink } from '../../extraction/resume/resume-parser';
-import { pending, pendingClaims, reconcileReview } from '../../features/profile/claim-review';
+import { pending, pendingClaims } from '../../features/profile/claim-review';
 import { resolveNameParts } from '../../core/answers/candidate-identity';
 import {
   achievementTypes,
@@ -35,10 +35,10 @@ const linkTypes = [
 ];
 export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false) {
   const k = structuredClone(knowledge);
-  function mark(path: string, confirming = false) {
+  function mark(path: string) {
     const old = k.provenance[path];
     k.provenance[path] = { ...old, origin: old?.sourceId ? 'user-reviewed' : 'user-provided' };
-    if (!confirming) delete k.provenance[path].otherSources;
+    delete k.provenance[path].otherSources;
   }
   // Editing one field must not approve the rest of an imported record.
   function markPart(path: string, row: Entry, part: string) {
@@ -87,6 +87,10 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       },
       type
     );
+  field(basicsBody, 'WhatsApp number (if different)', k.whatsapp || '', value => {
+    k.whatsapp = value;
+    mark('whatsapp');
+  }, 'tel');
   const derivedName = resolveNameParts(k);
   {
     const firstInput = field(
@@ -539,7 +543,7 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
           if (isWide) el.parentElement!.classList.add('field-span-full');
         }
         if (row.notes) {
-          const notesEl = field(grid, 'Source notes', row.notes, (v) => (row.notes = v), 'textarea');
+          const notesEl = field(grid, 'Source notes', row.notes, (v) => { row.notes = v; markPart(`${key}.${i}`, row, 'notes'); }, 'textarea');
           notesEl.parentElement!.classList.add('field-span-full');
         }
         card.append(grid);
@@ -670,7 +674,7 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       const pending = pendingClaims(k).some(
         ({path}) =>
           (key === 'personal'
-            ? ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'].includes(path)
+            ? ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone', 'whatsapp'].includes(path)
             : path === key || path.startsWith(key + '.'))
       );
       if (pending) {
@@ -687,44 +691,5 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       if (event.target instanceof Element && event.target.closest('button')) refreshSummaries();
     });
   });
-  const evidence = document.createElement('details');
-  const heading = document.createElement('summary');
-  heading.textContent = 'Sources and individual approvals';
-  evidence.append(heading);
-  const entries = document.createElement('div');
-  entries.className = 'section-body';
-  evidence.append(entries);
-  evidence.ontoggle = () => {
-    if (!evidence.open) return;
-    entries.replaceChildren();
-    for (const [path, fact] of Object.entries(k.provenance)) {
-      if (!fact.sourceId) continue;
-      const value: unknown = path.split('.').reduce((value: unknown, part) =>
-        value && typeof value === 'object' ? (value as Record<string, unknown>)[part] : undefined, k);
-      if (typeof value !== 'string' || !value) continue;
-      const row = document.createElement('div');
-      const title = document.createElement('strong');
-      title.textContent = path + ' · ' + value;
-      const excerpt = document.createElement('p');
-      excerpt.className = 'helper-text';
-      excerpt.textContent = (fact.method === 'ai' ? 'AI · ' : '') + (fact.uncertain ? 'Uncertain interpretation · ' : '') + (fact.excerpt || 'Check the original file.');
-      row.append(title, excerpt);
-      if (fact.origin === 'ai-generated' || fact.origin === 'resume-extracted') {
-        const approve = document.createElement('button');
-        approve.type = 'button';
-        approve.className = 'btn-secondary btn-sm';
-        approve.textContent = 'Confirm this fact';
-        approve.onclick = () => {
-          reconcileReview(k, [path]);
-          approve.disabled = true;
-          approve.textContent = 'Confirmed · save profile';
-          refreshSummaries();
-        };
-        row.append(approve);
-      }
-      entries.append(row);
-    }
-  };
-  if (Object.values(k.provenance).some(e => e?.sourceId)) parent.append(evidence);
   return () => k;
 }

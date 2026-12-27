@@ -318,16 +318,20 @@ test('AQ-01,05 E2E-01–09,14,15,17 GATE-08 approved mixed form through three st
       const review = panel.locator('.ai-review-item');
       const approve = async (text: string) => {
         const card = review.filter({ hasText: text });
-        await card.getByRole('button', { name: 'Approve & fill', exact: true }).click();
+        await card.getByRole('button', { name: 'Fill on website', exact: true }).click();
       };
       const questions = Object.keys(cases);
       await expect(review).toHaveCount(4, { timeout: 8000 });
       await expect(panel.locator('#scan-results .ui-progress')).toHaveAttribute('aria-valuenow', '0');
       await expect(site.locator('#fit')).toHaveValue('');
       const edited = 'My experience includes distributed storage and quorum-based writes.';
-      await review.filter({ hasText: questions[0] }).locator('textarea').fill(edited);
+      await expect(review.locator('textarea, input')).toHaveCount(0);
       for (const [i, id] of ['fit', 'project', 'skill', 'kafka'].entries()) {
         await approve(questions[i]);
+        if (!i) {
+          await expect(site.locator('#fit')).toHaveValue(cases[questions[i]][0]);
+          await site.fill('#fit',edited);
+        }
         await expect(site.locator('#' + id)).toHaveValue(i ? cases[questions[i]][0] : edited);
       }
       await expect(site.locator('#join')).toHaveValue('');
@@ -749,4 +753,38 @@ test('a reused DOM node never receives the previous question’s queued answer',
     expect((await fill(w,second.controlKey,'alex@example.test','email')).ok).toBe(true);
     await expect(site.locator('#reused')).toHaveValue('alex@example.test');
   });
+});
+
+test('an open shadow dialog replaces a step and selects only its own accessible menu option', async () => {
+  await fixture(`<label>Background email<input type=email></label><div id="host"></div>
+    <script>const shadow = document.querySelector('#host').attachShadow({mode:'open'});
+    shadow.innerHTML = '<dialog open><form><label>Full name<input></label></form></dialog>';</script>`,
+    async (site, worker) => {
+      const first = await scan(worker);
+      expect(first.questions.map((q:any) => q.originalText)).toEqual(['Full name']);
+      await site.locator('dialog form').evaluate(form => {
+        form.innerHTML = `<div><h3>Country of residence</h3></div>
+        <button type="button" aria-label="Country of residence" role="combobox" aria-controls="places">Select</button>
+        <ul role="listbox" id="places" hidden><li role="option">Norway</li><li role="option">Chile</li></ul>
+        <input type="hidden" id="chosen">`;
+        const menu = form.querySelector('ul')!, trigger = form.querySelector('button')!;
+        trigger.onclick = () => { menu.hidden = false; };
+        menu.onclick = event => {
+          const option = event.target as HTMLElement;
+          trigger.textContent = option.textContent;
+          form.querySelector('input')!.value = option.textContent || '';
+          option.setAttribute('aria-selected', 'true');
+          menu.hidden = true;
+        };
+      });
+      const second = await scan(worker);
+      expect(second.questions).toHaveLength(1);
+      const [country] = second.questions;
+      expect(country.options).toEqual(['Norway','Chile']);
+      expect(country.originalText).toBe('Country of residence');
+      const result = await fill(worker, country.controlKey, 'Chile', 'select'); expect(result.ok, result.reason).toBe(true);
+      await expect(site.locator('dialog button')).toHaveText('Chile');
+      await expect(site.locator('#chosen')).toHaveValue('Chile');
+      await expect(site.locator('input[type=email]')).toHaveValue('');
+    });
 });

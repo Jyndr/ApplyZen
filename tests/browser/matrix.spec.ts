@@ -11,6 +11,24 @@ test.describe('curated', () => {
     'AP-302': '<label>Email *<input data-target required></label>',
     'AP-303': '<div><div>Email</div><div><input data-target></div></div>',
     'AP-304': '<table><tr><td>City</td><td><input data-target></td></tr></table>',
+    'AP-305': '<dl><dt>Postal code</dt><dd><input data-target></dd></dl>',
+    'AP-307': '<h3 id="a">Current</h3><span id="b">employer</span><input aria-labelledby="a b" data-target>',
+    'AP-312': '<label for="dup">Email</label><input id="dup" data-target><input id="dup" data-untouched>',
+    'AP-314': '<label>First name<label>Last name<input data-target></label></label>',
+    'AP-315': '<section><h3>What city do you live in?</h3><div><input aria-label="Answer" data-target></div></section>',
+    'AP-317': '<div><label for="first">First name</label><span>*</span><input id="first" data-target></div>',
+    'AP-319': '<label for="field" aria-hidden="true">Email</label><input id="field" placeholder="Your answer" data-target>',
+    'AP-320': '<div style="display:flex"><aside><p>Email</p></aside><div><input data-target></div></div>',
+    'AP-322': '<fieldset><legend>Preferred work arrangement</legend><label><input type=radio name=x value=Remote data-target>Remote</label><label><input type=radio name=x value=Onsite data-unchecked>Onsite</label></fieldset>',
+    'AP-323': '<div><h3>Work mode</h3><label><input type=radio name=y value=Remote data-target>Remote</label><label><input type=radio name=y value=Onsite data-unchecked>Onsite</label></div>',
+    'AP-324': '<fieldset><legend>Which databases?</legend><label><input type=checkbox name=db value=PostgreSQL data-target>PostgreSQL</label><label><input type=checkbox name=db value=Redis data-target>Redis</label><label><input type=checkbox name=db value=Oracle data-unchecked>Oracle</label></fieldset>',
+    'AP-335': '<fieldset><legend>Emergency contact</legend><label>Full name<input data-target></label><label>Phone<input data-untouched></label></fieldset>',
+    'AP-341': '<label>Country<select data-target><option value="">Select</option><option value=US>United States</option><option value=CA>Canada</option></select></label>',
+    'AP-342': '<label>State<select data-target><option value="">Select</option><option value=A>Massachusetts</option><option value=B>Massachusetts</option></select></label>',
+    'AP-346': `<div><button type=button aria-label="Work mode" role=combobox aria-controls=m data-target onclick="document.getElementById('m').hidden=false">Select</button></div><ul hidden role=listbox id=m onclick="document.querySelector('button').textContent=event.target.textContent; this.hidden=true"><li role=option>Remote</li><li role=option>Hybrid</li></ul>`,
+    'AP-355': '<label>Work mode<select data-target><option value="">Choose</option><option>Hybrid</option><option>Onsite</option></select></label>',
+    'AP-356': '<label>Work mode<select data-target><option value="pick">Please select</option><option>Remote</option><option>Onsite</option></select></label>',
+    'AP-358': '<fieldset><legend>Accept the privacy policy?</legend><label><input type=radio name=p data-unchecked>I agree</label><label><input type=radio name=p data-unchecked>I disagree</label></fieldset>',
     'AP-306': '<input data-target aria-label="First name" placeholder="Last name">',
     'AP-308':
       '<label>Email<input data-target aria-describedby="help"></label><p id="help">Enter personal email</p>',
@@ -30,7 +48,7 @@ test.describe('curated', () => {
       const server = http.createServer((_req, res) => {
         res.setHeader('content-type', 'text/html');
         res.end(
-          `<h1>Internship application</h1><form>${html}</form><input type="hidden" id="unrelated" value="untouched">`
+          `<h1>Internship application</h1><form>${html}<div><label>Last name<input data-probe></label></div></form><input type="hidden" id="unrelated" value="untouched">`
         );
       });
       await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
@@ -49,7 +67,21 @@ test.describe('curated', () => {
         await site.goto(`http://127.0.0.1:${(server.address() as { port: number }).port}`);
         const panel = await harness.context.newPage();
         await panel.goto(`chrome-extension://${new URL(worker.url()).host}/index.html`);
-        if (id === 'AP-390') {
+        await expect(site.locator('[data-probe]')).toHaveValue('Rao', {timeout:8000});
+        if (id === 'AP-317') {
+          const snapshot = await worker.evaluate(async () => {
+            const tab = (await chrome.tabs.query({})).find(t=>t.url?.startsWith('http://127.0.0.1:'));
+            return (await chrome.tabs.sendMessage(tab!.id!, {type:'applypilot:start-scan',sessionId:'required',frameId:0}, {frameId:0})).result;
+          });
+          expect(snapshot.questions[0]).toMatchObject({originalText:'First name',required:'required'});
+        }
+        if (id === 'AP-346') {
+          await expect(site.locator('[data-target]')).toHaveText(spec.expected_value!);
+        } else if (await site.locator('[data-unchecked]').count()) {
+          await expect.poll(() => site.locator('[data-target]:checked').evaluateAll(list =>
+            list.map(el=>(el as HTMLInputElement).value).join('; '))).toBe(spec.expected_value || '');
+          for (const el of await site.locator('[data-unchecked]').all()) await expect(el).not.toBeChecked();
+        } else if (id === 'AP-390') {
           await expect(site.locator('[data-target]')).toHaveValue('mira@example.test', { timeout: 8000 });
         } else if (spec.expected_action === 'fill') {
           await expect(site.locator('[data-target]')).toHaveValue(spec.expected_value!, { timeout: 8000 });

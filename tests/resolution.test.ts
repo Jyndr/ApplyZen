@@ -134,7 +134,7 @@ describe('match', () => {
       expect(byKey('code')?.status).toBe('manual');
     });
 
-    it('keeps ambiguous name splits as previews and never writes them', () => {
+    it('leaves ambiguous name components blank without altering the full name', () => {
       const k = blankKnowledge();
       k.name = 'Ada Lovelace Byron';
       const fields = [
@@ -142,8 +142,8 @@ describe('match', () => {
         classifyField({ ...base, key: 'last', label: 'Last name', autocomplete: 'family-name' })
       ];
       const plan = buildFillPlan(fields, k);
-      expect(plan[0].value).toBe('Ada');
-      expect(plan[1].value).toBe('Lovelace Byron');
+      expect(plan.map(p => p.value)).toEqual(['', '']);
+      expect(k.name).toBe('Ada Lovelace Byron');
       expect(plan.every(p => !p.autoFillEligible)).toBe(true);
       k.name = 'Li Wei';
       expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
@@ -153,19 +153,23 @@ describe('match', () => {
       expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
 
       // Confirmed 2-word full name imported from a resume cleanly derives first/last name.
-      k.name = 'Jayendra Patel';
+      k.name = 'Sorevan Patel';
       k.provenance.name = { origin: 'user-reviewed', sourceId: 'doc' };
       const derived = buildFillPlan(fields, k);
-      expect(derived[0].value).toBe('Jayendra');
+      expect(derived[0].value).toBe('Sorevan');
       expect(derived[0].autoFillEligible).toBe(true);
       expect(derived[1].value).toBe('Patel');
       expect(derived[1].autoFillEligible).toBe(true);
 
       // Even when reviewed, broken 1-letter initial splits and 3+ word names stay abstained.
-      k.name = 'J Ayendra';
+      k.name = 'S Orevan';
       expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
       k.name = 'Ada Lovelace Byron';
       expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible)).toBe(true);
+      for (const name of ['Dr Rivera', 'Morgan Jr', 'O- Rivera']) {
+        k.name = name;
+        expect(buildFillPlan(fields, k).every(p => !p.autoFillEligible && !p.value)).toBe(true);
+      }
 
       k.name = 'Mononym';
       delete k.provenance.name;
@@ -181,8 +185,8 @@ describe('match', () => {
       });
 
       const k = blankKnowledge();
-      k.name = 'Jayendra Patel';
-      k.email = 'jayendra@example.test';
+      k.name = 'Sorevan Patel';
+      k.email = 'sorevan@example.test';
       k.phone = '9876543210';
       k.location = { country: 'India', state: 'Madhya Pradesh', city: 'Jabalpur', postalCode: '', street: '' };
       k.provenance = {
@@ -218,17 +222,17 @@ describe('match', () => {
         classifyField({ ...base, key: 'wa', type: 'tel', label: 'WhatsApp number' })
       ];
       const plan = buildFillPlan(fields, k);
-      expect(plan[0]).toMatchObject({ value: 'Jayendra', autoFillEligible: true });
+      expect(plan[0]).toMatchObject({ value: 'Sorevan', autoFillEligible: true });
       expect(plan[1]).toMatchObject({ value: 'Patel', autoFillEligible: true });
-      expect(plan[2]).toMatchObject({ value: 'Jayendra Patel', autoFillEligible: true });
-      expect(plan[3]).toMatchObject({ value: 'jayendra@example.test', autoFillEligible: true });
+      expect(plan[2]).toMatchObject({ value: 'Sorevan Patel', autoFillEligible: true });
+      expect(plan[3]).toMatchObject({ value: 'sorevan@example.test', autoFillEligible: true });
       expect(plan[4]).toMatchObject({ matchedOption: 'IND', autoFillEligible: true });
       expect(plan[5]).toMatchObject({ matchedOption: 'IN (+91)', autoFillEligible: true });
       expect(plan[6]).toMatchObject({ value: '9876543210', autoFillEligible: true });
       expect(plan[7]).toMatchObject({
         value: '9876543210',
-        decision: 'suggest',
-        autoFillEligible: false
+        decision: 'autofill',
+        autoFillEligible: true
       });
 
       const us = blankKnowledge();
@@ -247,7 +251,7 @@ describe('match', () => {
       });
 
       const parsedHeader = recognize(
-        'Jayendra Patel\nJabalpur, Madhya Pradesh, India | +91 9876543210 | jayendra@example.test\nEDUCATION\nB.Tech CSE'
+        'Sorevan Patel\nJabalpur, Madhya Pradesh, India | +91 9876543210 | sorevan@example.test\nEDUCATION\nB.Tech CSE'
       );
       expect(parsedHeader.knowledge.location).toMatchObject({
         city: 'Jabalpur',
@@ -274,9 +278,9 @@ describe('match', () => {
     });
 
     it('treats case, whitespace, URL, calling-code, and phone formatting variants as equivalent', () => {
-      expect(answersEquivalent('Jayendra', 'JAYENDRA', { canonical: 'firstName' })).toBe(true);
+      expect(answersEquivalent('Sorevan', 'SOREVAN', { canonical: 'firstName' })).toBe(true);
       expect(answersEquivalent('Patel', 'PATEL', { canonical: 'lastName' })).toBe(true);
-      expect(answersEquivalent('Jayendra Patel', '  jayendra   patel ', { canonical: 'fullName' })).toBe(true);
+      expect(answersEquivalent('Sorevan Patel', '  sorevan   patel ', { canonical: 'fullName' })).toBe(true);
       expect(
         answersEquivalent('+91 9876543210', '98765-43210', { canonical: 'phone', country: 'India' })
       ).toBe(true);
@@ -294,7 +298,7 @@ describe('match', () => {
       ).toBe(false);
       expect(answersEquivalent('+91', 'IN (+91)', { canonical: 'phoneCountryCode' })).toBe(true);
       expect(
-        answersEquivalent('https://github.com/Jayendra', 'https://github.com/jayendra/', {
+        answersEquivalent('https://github.com/Sorevan', 'https://github.com/sorevan/', {
           canonical: 'github'
         })
       ).toBe(true);
@@ -429,13 +433,13 @@ describe('Select2 and international contact fields', () => {
     it('joins PDF drop-cap / small-caps initial letters without splitting a name word', () => {
       const out = layoutText(
         [
-          { str: 'J', transform: [1, 0, 0, 1, 40, 750], width: 9, height: 18, hasEOL: false },
-          { str: 'AYENDRA', transform: [1, 0, 0, 1, 51, 750], width: 65, height: 13, hasEOL: false },
+          { str: 'S', transform: [1, 0, 0, 1, 40, 750], width: 9, height: 18, hasEOL: false },
+          { str: 'OREVAN', transform: [1, 0, 0, 1, 51, 750], width: 65, height: 13, hasEOL: false },
           { str: 'PATEL', transform: [1, 0, 0, 1, 126, 750], width: 45, height: 13, hasEOL: true }
         ],
         600
       );
-      expect(out.text).toBe('JAYENDRA PATEL');
+      expect(out.text).toBe('SOREVAN PATEL');
 
       const withPeriod = layoutText(
         [
@@ -449,7 +453,7 @@ describe('Select2 and international contact fields', () => {
 
     it('refuses to auto-fill a likely broken 1-letter first-name split and respects explicit overrides', () => {
       const broken = blankKnowledge();
-      broken.name = 'J Ayendra Patel';
+      broken.name = 'S Orevan Patel';
       expect(resolveNameParts(broken).uncertain).toBe(true);
 
       const fields = [
@@ -462,14 +466,19 @@ describe('Select2 and international contact fields', () => {
       expect(plan[1].status).toBe('manual');
       expect(plan[1].autoFillEligible).toBe(false);
 
-      const badParts = { ...broken, name: 'Jayendra Patel', firstName: 'J', lastName: 'AYENDRA PATEL' };
+      const badParts = { ...broken, name: 'Sorevan Patel', firstName: 'S', lastName: 'OREVAN PATEL' };
       expect(resolveNameParts(badParts).uncertain).toBe(true);
       expect(buildFillPlan(fields, badParts).every(p => !p.autoFillEligible)).toBe(true);
 
-      broken.firstName = 'Jayendra';
+      const partial = { ...badParts, lastName: undefined };
+      expect(buildFillPlan(fields, partial).map(p => p.value)).toEqual(['', '']);
+      partial.provenance = { firstName: { origin: 'user-provided' } };
+      expect(buildFillPlan(fields, partial).map(p => p.value)).toEqual(['S', '']);
+
+      broken.firstName = 'Sorevan';
       broken.lastName = 'Patel';
       const fixed = buildFillPlan(fields, broken);
-      expect(fixed[0].value).toBe('Jayendra');
+      expect(fixed[0].value).toBe('Sorevan');
       expect(fixed[0].autoFillEligible).toBe(true);
       expect(fixed[1].value).toBe('Patel');
       expect(fixed[1].autoFillEligible).toBe(true);

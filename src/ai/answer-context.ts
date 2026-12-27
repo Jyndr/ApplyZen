@@ -6,7 +6,7 @@ export const isCoverLetter = (text: string) =>
 
 export const isFitQuestion = (text: string) =>
   isCoverLetter(text) ||
-  /\b(?:(?:good|great|strong|right|ideal|best|suitable|perfect) (?:fit|candidate|match)|hire (?:you|u)|what motivates you to join|what interests you about (?:this|our) company|why this organi[sz]ation|why do you want to work (?:here|with us|for us)|stand out|value (?:will|can|would) you bring|bring to (?:this|the) (?:role|team|company)|why (?:you|us|here|this (?:role|company|position)|should we|do you want to join)|why are you (?:interested|qualified|suitable)|what makes you (?:qualified|suitable)|technical suitability)\b/i.test(
+  /\b(?:(?:good|great|strong|right|ideal|best|suitable|perfect) (?:fit|candidate|match)|hire (?:you|u)|what motivates you to join|what interests you about (?:this|our) company|why this organi[sz]ation|why do you want to work (?:here|with us|for us)|stand out|value (?:will|can|would) you bring|bring to (?:this|the) (?:role|team|company)|why (?:you|us|here|(?:this|our) (?:role|company|position|team|organi[sz]ation)|should we|do you want to join)|why are you (?:interested|qualified|suitable)|what makes you (?:qualified|suitable)|technical suitability)\b/i.test(
     text
   );
 

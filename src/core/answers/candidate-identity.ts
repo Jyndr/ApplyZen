@@ -130,14 +130,14 @@ export function splitInternationalPhone(raw: string): { callingCode: string; nat
     national: ['+44', '+49', '+33', '+91', '+61', '+81'].includes(callingCode)
       ? national.trim().replace(/^\(0\)\s*/, '') : national.trim()
   });
-  const parenMatch = trimmed.match(/^\(\+(\d{1,3})\)[\s\-]*(.+)$/);
+  const parenMatch = trimmed.match(/^\(\+(\d{1,3})\)[\s-]*(.+)$/);
   if (parenMatch) {
     return nationalNumber('+' + parenMatch[1], parenMatch[2]);
   }
   if (!trimmed.startsWith('+')) {
     return { callingCode: '', national: trimmed };
   }
-  const sepMatch = trimmed.match(/^\+(\d{1,3})[\s\-]+(.+)$/);
+  const sepMatch = trimmed.match(/^\+(\d{1,3})[\s-]+(.+)$/);
   if (sepMatch) {
     return nationalNumber('+' + sepMatch[1], sepMatch[2]);
   }
@@ -154,7 +154,10 @@ export function splitInternationalPhone(raw: string): { callingCode: string; nat
   return { callingCode: '', national: trimmed };
 }
 
-/** Splits a full name conservatively, refusing broken 1-letter initial splits or unreviewed/multi-word names. */
+const NAME_PART = /^[\p{L}\p{M}]+(?:[’'-][\p{L}\p{M}]+)*$/u;
+const NAME_AFFIX = /^(?:mr|mrs|ms|mx|miss|dr|prof|jr|sr|ii|iii|iv)$/i;
+
+/** Uses saved name components and derives missing ones only from a simple, reviewed full name. */
 export function resolveNameParts(knowledge: Knowledge): {
   firstName: string;
   lastName: string;
@@ -165,19 +168,29 @@ export function resolveNameParts(knowledge: Knowledge): {
     .includes(knowledge.provenance.name?.origin);
   const firstName = knowledge.firstName?.trim() || '';
   const lastName = knowledge.lastName?.trim() || '';
-  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, '');
+  const norm = (v: string) => v.normalize('NFC').toLowerCase().replace(/\s+/g, '');
+  const reversed = full.match(/^([^,\s]+),\s*([^,\s]+)$/u);
+  const parts = reversed ? [reversed[2], reversed[1]] : full.split(/\s+/).filter(Boolean);
   if (firstName && lastName) {
     const brokenSplit = !!full && norm(full) === norm(firstName + lastName) &&
       full.toLowerCase().startsWith(firstName.toLowerCase()) && !/^\s/.test(full.slice(firstName.length));
     return { firstName, lastName, uncertain: brokenSplit };
   }
-  const reversed = full.match(/^([\p{L}\p{M}’'-]{2,}),\s*([\p{L}\p{M}’'-]{2,})$/u);
-  const parts = reversed ? [reversed[2], reversed[1]] : full.split(/\s+/).filter(Boolean);
-  if (confirmed && parts.length === 2 && parts.every(p => /^[\p{L}\p{M}’'-]{2,}$/u.test(p)) &&
+  const savedPart = firstName || lastName;
+  const edgePart = firstName ? parts[0] : parts.at(-1);
+  const piece = norm(savedPart);
+  const edge = edgePart ? norm(edgePart) : '';
+  const origin = knowledge.provenance[firstName ? 'firstName' : 'lastName']?.origin;
+  // Old imports can contain just one side of a split word. Independently reviewed names can be initials.
+  if (piece && edge && edge !== piece && (firstName ? edge.startsWith(piece) : edge.endsWith(piece)) &&
+      !['user-provided', 'user-reviewed', 'ai-generated-and-user-approved'].includes(origin || '')) {
+    return { firstName, lastName, uncertain: true };
+  }
+  if (confirmed && parts.length === 2 && parts.every(p =>
+    NAME_PART.test(p) && (p.match(/\p{L}/gu)?.length ?? 0) >= 2 && !NAME_AFFIX.test(p)) &&
       (!firstName || norm(parts[0]) === norm(firstName)) && (!lastName || norm(parts[1]) === norm(lastName)))
     return { firstName: firstName || parts[0], lastName: lastName || parts[1], uncertain: false };
-  if (firstName || lastName || parts.length < 2) return { firstName, lastName, uncertain: false };
-  return { firstName: parts[0], lastName: parts.slice(1).join(' '), uncertain: true };
+  return { firstName, lastName, uncertain: !savedPart && parts.length >= 2 };
 }
 
 const PHONE_LABEL_RE = /\b(?:phone|mobile|cell|telephone|tel|contact\s+number|whats\s*app)\b/i;
@@ -232,7 +245,7 @@ export function answersEquivalent(
   }
 
   const isPhone =
-    canonical === 'phone' || (!canonical && !!opts?.label && PHONE_LABEL_RE.test(opts.label));
+    canonical === 'phone' || canonical === 'whatsapp' || (!canonical && !!opts?.label && PHONE_LABEL_RE.test(opts.label));
   if (isPhone) {
     const pa = splitInternationalPhone(a);
     const pb = splitInternationalPhone(b);

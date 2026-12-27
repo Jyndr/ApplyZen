@@ -1,9 +1,13 @@
-# Local geographic data
+# Third-party licenses and data
 
-Location suggestions are generated from `@countrystatecity/countries` 3.0.2, sourced from https://github.com/dr5hn/countrystatecity-npm and the Countries States Cities Database. Contains information made available under the Open Database License (ODbL) v1.0: https://opendatacommons.org/licenses/odbl/1-0/.
+## Bundled software
 
-The derived country/state/city index is distributed as machine-readable `public/locations.json` and `dist/locations.json`, under ODbL 1.0. The reproducible transformation is `scripts/locations.mjs`; the dependency lock records the input package version. Upstream license and additional source notices are copied without modification into `public/location-notices/` and the distribution. Preserve these notices when distributing the database.
+ApplyZen's own source is covered by the MIT license in `LICENSE`. Vite creates `THIRD-PARTY-LICENSES.md` from the packages it bundles. The release includes the notice with the applicable license texts and copyright statements.
 
-Vite generates `dist/THIRD-PARTY-LICENSES.md` with license texts for the bundled runtime libraries. The release ZIP includes that file and the location notices.
+The current bundle uses MIT, BSD-2-Clause, and Apache-2.0 software. ApplyZen uses the MIT option for dual-licensed JSZip. The PDF.js library and worker are licensed under Apache-2.0. Packages used solely to build or test the project do not ship in the extension.
 
-The skill catalog is maintained directly in `src/features/profile/skill-catalog.ts`; it is a small curated vocabulary, not a comprehensive occupational taxonomy. Add aliases with regression tests. Custom values remain supported.
+## Location database
+
+Contains information from the Countries States Cities Database under the Open Database License (ODbL) 1.0. ApplyZen uses `@countrystatecity/countries` 3.0.2 as its input and projects country, state, and city names into a flat, machine-readable `locations.json`. The derived database is available under the ODbL 1.0. The release includes that JSON, the ODbL text, and the supplied notices under `location-notices/`. Keep these with redistributed copies. [Upstream package](https://github.com/dr5hn/countrystatecity-npm) · [ODbL 1.0](https://opendatacommons.org/licenses/odbl/1-0/)
+
+The upstream notices include unresolved source-provenance and redistribution conditions. Confirm their applicability to the exported names before distributing the ZIP publicly. See `location-notices/NOTICE-SOURCES.txt` in the package.

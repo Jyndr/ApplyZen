@@ -16,6 +16,7 @@ interface GroupInput {
   validationErrors: ReadonlyMap<string, string>;
   aiSuggestions: ReadonlyMap<string, { result: AiResult }>;
   aiRejected: ReadonlySet<string>;
+  aiApproved: ReadonlySet<string>;
   outcomes?: ReadonlyMap<string, FillOutcome>;
   filling: boolean;
 }
@@ -41,6 +42,7 @@ export function groupQuestions({
   validationErrors,
   aiSuggestions,
   aiRejected,
+  aiApproved,
   outcomes,
   filling
 }: GroupInput) {
@@ -119,7 +121,7 @@ export function groupQuestions({
       item &&
       item.status !== 'failed' &&
       aiSuggestions.has(item.key) &&
-      !aiRejected.has(item.key) &&
+      !aiRejected.has(item.key) && !aiApproved.has(item.key) &&
       aiSuggestions.get(item.key)?.result.proposedAnswer
     ) {
       suggested++;

@@ -2,7 +2,8 @@
   "manifest_version": 3,
   "name": "ApplyZen",
   "version": "1.0.0",
-  "description": "Review and autofill applications with a local profile, your own AI key and evidence from your resume.",
+  "version_name": "1.0.0 beta",
+  "description": "Fill and review job applications with your saved profile, resume, and optional AI assistance.",
   "permissions": ["storage", "sidePanel", "activeTab", "scripting"],
   "optional_host_permissions": ["http://*/*", "https://*/*"],
   "icons": {

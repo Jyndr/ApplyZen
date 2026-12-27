@@ -1,3 +1,4 @@
+import { whatsAppNumberLabel } from '../questions/whatsapp';
 import { localizedContact } from '../questions/localized-contact';
 import type { State } from '../../features/profile/candidate-model';
 import { knowledgeEntries, prepareAnswerContext, retrieve, type ReuseScope } from './retrieval';
@@ -109,6 +110,7 @@ export function inferDefaultScope(question: string, canonical?: string): ReuseSc
 // Deliberately anchored. Qualifiers such as work, emergency contact, alternate,
 // preferred and referee identify different people or facts.
 export function contactMeaning(q: string) {
+  if (whatsAppNumberLabel(q)) return 'whatsapp-number';
   const label = q.toLowerCase().trim().replace(/[?!.'’:*]/g, '').replace(/\s+/g, ' ')
     .replace(/\s*\((?:optional|required)\)$/, '')
     .replace(/^(?:(?:what is|whats|please provide|provide|enter) )?(?:your |applicant |candidate )?/, '');
@@ -121,7 +123,6 @@ export function contactMeaning(q: string) {
   if (/^(?:e-?mail)(?: address| id)?$/.test(label)) return 'email-address';
   if (/^(?:(?:mobile|cell)(?: phone)?|telephone|phone|tel)(?: number| no)?$|^contact number$/.test(label))
     return 'phone-number';
-  if (/^whats\s*app(?: (?:phone |mobile )?(?:number|no))?$/.test(label)) return 'whatsapp-number';
 }
 export function questionMeaning(q: string) {
   const contact = contactMeaning(q);

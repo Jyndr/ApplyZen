@@ -140,7 +140,8 @@ export async function providerJson(
   key: string,
   headers: Record<string, string>,
   body?: unknown,
-  beforePost?: () => Promise<void>
+  beforePost?: () => Promise<void>,
+  signal?: AbortSignal
 ): Promise<unknown> {
   if (!key || /[\r\n]/.test(key)) throw new ProviderError('credentials', 'Enter a valid API key.');
   const isGet = body === undefined;
@@ -149,7 +150,9 @@ export async function providerJson(
   const name = providerLabel(url);
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    signal?.throwIfAborted();
     if (!isGet) await beforePost?.();
+    signal?.throwIfAborted();
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
     let response: Response;
@@ -160,7 +163,7 @@ export async function providerJson(
         headers,
         body: isGet ? undefined : JSON.stringify(body),
         redirect: 'error',
-        signal: controller.signal
+        signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal
       });
       // The stream can stall even after fetch resolves with headers.
       if (response.ok) {
@@ -173,6 +176,7 @@ export async function providerJson(
       hints = await readErrorHints(response);
       if (controller.signal.aborted) throw controller.signal.reason;
     } catch (error) {
+      signal?.throwIfAborted();
       if (controller.signal.aborted || (error instanceof DOMException && error.name === 'AbortError'))
         throw new ProviderError(
           'network',

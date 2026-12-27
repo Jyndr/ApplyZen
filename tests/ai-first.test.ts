@@ -17,6 +17,7 @@ import { buildFillPlan } from '../src/core/answers/answer-resolver';
 import { emptyState } from '../src/features/profile/candidate-model';
 import type { UniversalQuestion } from '../src/core/questions/question-model';
 import type { DetectedField } from '../src/core/questions/field-classifier';
+import { answerBudget, validateDeliverable } from '../src/ai/deliverable';
 import { modelContextBudget } from '../src/ai/types';
 
 afterEach(() => {
@@ -147,6 +148,35 @@ const appCtx = {
 };
 
 describe('AI-first question processing', () => {
+  it('uses only an explicitly active, reviewed position for current job questions', () => {
+    const state = sampleCandidate();
+    const k = state.knowledge!;
+    const fields = [makeField(makeQuestion('title','Current job title'),'role')];
+    expect(buildFillPlan(fields,k)[0].autoFillEligible).not.toBe(true);
+    k.experience.push({company:'Studio',role:'Engineer',endDate:'Present'});
+    k.provenance['experience.1'] = {origin:'resume-extracted'};
+    expect(buildFillPlan(fields,k)[0].autoFillEligible).not.toBe(true);
+    k.provenance['experience.1'] = {origin:'user-reviewed'};
+    expect(buildFillPlan(fields,k)[0]).toMatchObject({value:'Engineer',autoFillEligible:true});
+  });
+
+  it('ranks reviewed CMS contributions over unrelated projects and networking credentials for a frontend role', () => {
+    const state = sampleCandidate();
+    const knowledge = state.knowledge!;
+    knowledge.skills.push('Computer Networks', 'CCNA');
+    knowledge.projects.push({name:'Leaflet', description:'Content management editor for authors',
+      technologies:'React, WordPress', personalContributions:'I built the React editor for WordPress.'});
+    knowledge.provenance['projects.1'] = { origin:'user-reviewed' };
+    const q = makeQuestion('why', 'Why our company?', {questionType:'textarea'});
+    const {requests} = prepareAiFirstPagePlan([q], buildFillPlan([makeField(q,'openQuestion')],knowledge),
+      state, {...appCtx,role:'Frontend Intern'}, {}, {jobDescription:'Maintain WordPress CMS templates in React.'});
+    expect(requests).toHaveLength(1);
+    expect(requests[0].jobRequirements).toContain('WordPress CMS');
+    const evidence = JSON.stringify(requests[0].evidence);
+    expect(evidence).toContain('I built the React editor');
+    expect(evidence).not.toMatch(/CCNA|Computer Networks|MediaVault|BetaLabs|taylor@/);
+  });
+
   it('replans only dependent evidence when a website choice changes and waits for missing preferences', () => {
     const state = sampleCandidate();
     state.knowledge!.preferences = {};
@@ -216,7 +246,10 @@ describe('AI-first question processing', () => {
     expect(sentTexts).not.toContain('Which position are you applying for?');
     expect(sentTexts).not.toContain('Do you have prior experience?');
     expect(sentTexts).not.toContain('Preferred work mode');
-    expect(sentTexts).toContain('Highest degree');
+    expect(sentTexts).not.toContain('Highest degree');
+    expect(plan.find(p => p.matchedOption === "Bachelor's Degree")).toMatchObject({
+      autoFillEligible: true, value: 'B.Tech', status: 'ready'
+    });
     expect(sentTexts).toContain('Why should we hire you?');
     expect(sentTexts).toContain('Explain your backend experience');
 
@@ -244,7 +277,7 @@ describe('AI-first question processing', () => {
     expect(JSON.stringify(firstPlan.requests)).not.toContain('9000012345');
 
     // Hybrid RAG stats recorded.
-    expect(firstPlan.ragSummary.aiEligibleCount).toBe(3);
+    expect(firstPlan.ragSummary.aiEligibleCount).toBe(2);
     expect(firstPlan.ragSummary.structuredHits).toBeGreaterThan(0);
     expect(firstPlan.ragSummary.semanticHits).toBeGreaterThan(0);
   });
@@ -398,7 +431,7 @@ describe('AI-first question processing', () => {
       supportedSemanticChoice('No', 'Do you have prior experience in this field?', [
         { id: 'education.0', text: 'B.Tech Computer Science student' }
       ]).supported
-    ).toBe(true);
+    ).toBe(false);
     // Current employment remains strict.
     expect(
       supportedSemanticChoice('No', 'Are you currently working somewhere?', [
@@ -615,6 +648,40 @@ describe('Generation-first internal QC and role-fit assessments', () => {
     ...extra
   });
 
+  it('does not promote a component to authorship of the entire project through role-fit repair', () => {
+    const req = backendProjectReq('Why should we hire you?');
+    expect(repairAndValidateAiFirstResult(makeDraft('I built FlowAPI using Node.js and MongoDB for backend services.'), req).ok).toBe(false);
+    const motive = backendProjectReq('Why our company?');
+    expect(repairAndValidateAiFirstResult(makeDraft('I built the REST API endpoints and MongoDB persistence layer.'), motive).ok).toBe(false);
+  });
+
+  it('checks every part after repair and rejects irrelevant personal citations', () => {
+    const req = backendProjectReq('Describe a challenging project. • Explain your personal contribution. • Describe your programming skills. • Discuss third-party API integration. • Provide evidence of an AI project.');
+    const parts = ['The challenge was slow classification.', 'I built the scoring service.',
+      'Python was the programming language.', 'The service integrates an external API.', 'The classifier uses an AI model.'];
+    const evidence = [{id:'projects.1',text:JSON.stringify({name:'Scoring',personalContributions:parts.join(' ')})}];
+    const answer = parts.join(' ');
+    expect(() => validateDeliverable(answer, req, evidence)).not.toThrow();
+    for (const index of parts.keys()) {
+      const partial = parts.filter((_,i) => i !== index).join(' ');
+      expect(() => validateDeliverable(partial, req, evidence), parts[index]).toThrow(/Incomplete compound/);
+    }
+    expect(() => validateDeliverable(answer, req, req.evidence)).toThrow(/cited evidence for AI/);
+    expect(answerBudget(req.question)).toBeGreaterThan(answerBudget(backendProjectReq('What is Redis?').question));
+    const short = repairAndValidateAiFirstResult(makeDraft('I built the REST API endpoints and MongoDB persistence layer.'), req);
+    expect(short.ok).toBe(false);
+  });
+
+  it('keeps missing references, uncertainty and dangling answers out of editable drafts', () => {
+    const req = backendProjectReq('Describe your API project');
+    const answer = 'I built the REST API endpoints and MongoDB persistence layer.';
+    for (const draft of [makeDraft(answer, []), makeDraft(answer, ['missing.99']),
+      makeDraft(answer, ['projects.0'], {uncertainClaims:['ownership']}),
+      makeDraft(answer, ['projects.0'], {clarificationRequired:true}), makeDraft(answer.slice(0,-1)+' because')]) {
+      expect(repairAndValidateAiFirstResult(draft, req).ok).toBe(false);
+    }
+  });
+
   it('answers all role-fit phrasings using project/skill/education synthesis without unsupported-area rejection', () => {
     const prompts = [
       'What makes you a good fit for this role?',
@@ -680,7 +747,7 @@ describe('Generation-first internal QC and role-fit assessments', () => {
 
   it('automatically shortens overly long answers to word and character limits', () => {
     const longAnswer =
-      'I built FlowAPI using Node.js, Express, and MongoDB for reliable API endpoints. I designed MongoDB persistence cleanly with Express middleware. I enjoy building practical backend services that serve teams reliably and stay maintainable.';
+      'I built the REST API endpoints in FlowAPI using Node.js, Express, and MongoDB. I designed MongoDB persistence cleanly with Express middleware. I enjoy building practical backend services that serve teams reliably and stay maintainable.';
     const qcWords = repairAndValidateAiFirstResult(
       makeDraft(longAnswer, ['projects.0']),
       backendProjectReq('What makes you a good fit for this role?', [], { wordLimit: 18 }),
@@ -784,7 +851,7 @@ describe('Generation-first internal QC and role-fit assessments', () => {
         return {
           questionId: q.id,
           interpretation: { intent: 'Fit', requiredInformation: [], jobDependent: true, expectedFormat: 'paragraph', constraints: [] },
-          proposedAnswer: 'I built FlowAPI with Node.js, Express, and MongoDB, which aligns with this backend role.',
+          proposedAnswer: 'I built the REST API endpoints in FlowAPI with Node.js, Express, and MongoDB. This aligns with the backend role.',
           answerType: 'reasonable-inference',
           supportingEvidenceIds: ['projects.0'],
           provenance: 'reasonable-inference',

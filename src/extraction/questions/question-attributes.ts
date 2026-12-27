@@ -12,6 +12,7 @@ import {
   PLACEHOLDER_OPTION_RE,
   cleanText,
   isSensitiveControl,
+  rootLookupById,
   ownControlCount,
   readCleanHeadingOrLabel
 } from './document-controls';
@@ -30,13 +31,17 @@ export function detectRequired(
   // associated labels, including labels that wrap the control.
   const labels = Array.from((el as HTMLInputElement).labels || []);
   for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) {
-    const ref = id && el.ownerDocument.getElementById(id);
+    const ref = id && rootLookupById(el, el.ownerDocument, id);
     if (ref) labels.push(ref as HTMLLabelElement);
   }
   if (labels.some(label => {
     const raw = label.textContent?.trim() || '';
+    const marker = label.nextElementSibling;
+    const separateStar = marker && marker !== el && marker.matches('span,sup,em,strong,b,abbr') &&
+      /^[*✱∗]$/.test(marker.textContent?.trim() || '') && marker.getClientRects().length > 0 &&
+      (marker.nextElementSibling === el || label.contains(el) || ownControlCount(marker.parentElement!) === 1);
     return !/\b(?:optional|not required)\b/i.test(raw) &&
-      (/^[*✱∗]|[*✱∗]\s*:?$|\brequired\)?\s*:?$/i.test(raw) ||
+      (separateStar || /^[*✱∗]|[*✱∗]\s*:?$|\brequired\)?\s*:?$/i.test(raw) ||
         label.matches('.required,.mandatory,[data-required="true"]') ||
         !!label.querySelector('.required,.mandatory,[aria-label="required" i]'));
   })) return 'required';
@@ -63,7 +68,7 @@ export function detectRequired(
     }
   }
   if (
-    /[\*\u2731]\s*$/.test(labelText.trim()) ||
+    /[*\u2731]\s*$/.test(labelText.trim()) ||
     /\(\s*required\s*\)|\brequired\s+field\b/i.test(labelText + ' ' + instructions)
   ) {
     return 'required';
@@ -164,13 +169,17 @@ export function extractLimits(el: Element, text: string): QuestionLimits {
     limits.minWords = Number(range[1]);
     limits.wordLimit = Number(range[2]);
   }
+  const minWords = text.match(/\b(?:minimum(?: of)?|at least|no fewer than)\s*:?\s*(\d{1,5})\s+words?\b/i);
+  if (minWords) limits.minWords = Number(minWords[1]);
+  const exact = text.match(/\bexactly\s+(\d{1,5})\s+words?\b/i);
+  if (exact) limits.minWords = limits.wordLimit = Number(exact[1]);
   const wordMatch =
-    text.match(/\b(?:max(?:imum)?|up to|limit(?: of)?|no more than)\s*[:\-]?\s*(\d{1,5})\s+words?\b/i) ||
+    text.match(/\b(?:max(?:imum)?|up to|at most|within|limit(?: of)?|no more than)\s*[:-]?\s*(\d{1,5})\s+words?\b/i) ||
     text.match(/\b(\d{1,5})[\s-]+word\s+limit\b/i);
   if (wordMatch) limits.wordLimit = Number(wordMatch[1]);
   const charMatch =
     text.match(
-      /\b(?:max(?:imum)?|up to|limit(?: of)?|no more than)\s*[:\-]?\s*(\d{1,6})\s+(?:characters?|chars?)\b/i
+      /\b(?:max(?:imum)?|up to|at most|within|limit(?: of)?|no more than)\s*[:-]?\s*(\d{1,6})\s+(?:characters?|chars?)\b/i
     ) || text.match(/\bin (\d{1,6}) characters?\b/i) || text.match(/\b(\d{1,6})[\s-]+char(?:acter)?\s+limit\b/i);
   if (charMatch) limits.charLimit = Number(charMatch[1]);
 
@@ -383,7 +392,7 @@ export function answerStateForControl(
       : { state: 'empty' };
   }
   if (adapter === 'contenteditable' && el instanceof HTMLElement && el.isContentEditable) {
-    const raw = cleanText(el.textContent);
+    const raw = el.textContent?.trim();
     return raw ? { state: 'has-value', currentValue: raw } : { state: 'empty' };
   }
   return { state: 'unknown' };

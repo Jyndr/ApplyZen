@@ -1,3 +1,4 @@
+import { answerBudget } from './deliverable';
 import type { AiRequest, BatchAiResponse, AiResult } from './answer-assistance';
 
 // Split before crossing the worker's serialized input or output budget. Only
@@ -16,15 +17,18 @@ export async function runPageBatches(
     return representatives.get(signature)!.question.id;
   });
   const chunks: AiRequest[][] = [];
-  let size = 2;
+  let size = 2, tokens = 0;
   for (const request of representatives.values()) {
     const bytes = JSON.stringify(request).length + 1;
-    if (!chunks.length || chunks.at(-1)!.length >= maxQuestions || size + bytes > maxChars) {
+    if (!chunks.length || chunks.at(-1)!.length >= maxQuestions || size + bytes > maxChars ||
+        tokens + answerBudget(request.question) > (budget?.maxOutputTokens ?? 21000)) {
       chunks.push([]);
       size = 2;
+      tokens = 0;
     }
     chunks.at(-1)!.push(request);
     size += bytes;
+    tokens += answerBudget(request.question);
   }
   if (chunks.length === 1 && representatives.size === requests.length) return send(requests);
   const byId = new Map<string, AiResult>();

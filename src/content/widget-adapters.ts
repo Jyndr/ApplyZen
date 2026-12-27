@@ -11,7 +11,7 @@ export const UPLOAD_TRIGGER_BUTTON_RE =
 export function querySelectorAllDeep(doc: Document, selector: string): Element[] {
   const results: Element[] = [];
   const visit = (root: Document | ShadowRoot, depth: number) => {
-    if (depth > 6) return;
+    if (depth > 32) return;
     for (const el of root.querySelectorAll('*')) {
       if (el.matches(selector)) results.push(el);
       if (el.shadowRoot) visit(el.shadowRoot, depth + 1);
@@ -377,6 +377,11 @@ export function discoverWidgets(
   // 4. ARIA [role="listbox"] (Google Forms / Microsoft Forms dropdowns, when not inside a native <select> or Zoho <lyte-dropdown>)
   for (const lb of querySelectorAllDeep(doc, '[role="listbox"]')) {
     if (lb.tagName.toLowerCase() === 'select' || lb.closest('lyte-dropdown')) continue;
+    const root = lb.getRootNode() as ShadowRoot | Document;
+    if (lb.id && root.querySelector(`[role=combobox][aria-controls~="${CSS.escape(lb.id)}"],[role=combobox][aria-owns~="${CSS.escape(lb.id)}"]`)) {
+      claimedElements.add(lb);
+      continue;
+    }
     // Skip popups that only render floating [role="option"] menus separate from an existing listbox trigger
     if (!isVisibleFn(lb, win)) continue;
     const isPopupOnly =
@@ -639,26 +644,28 @@ export async function applyWidgetFill(
     if (currentText && !/^(choose|select|select one|select an option|choose an option)$/.test(currentText)) {
       return { ok: false, reason: 'Already filled' };
     }
+    const unsafe = 'a[href],button:not([type=button]),input[type=submit],input[type=image],:disabled,[aria-disabled=true]';
+    if (trigger.closest(unsafe))
+      return { ok: false, reason: 'Select directly on the website' };
+    const root = trigger.getRootNode() as ShadowRoot | Document;
     const controlsId = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns') || '';
     dispatchClick(trigger);
     await wait(120);
-    if (trigger instanceof HTMLInputElement) {
-      setNativeValueFn(trigger, matchedOption || value);
-      await wait(140);
-    }
+    if (!trigger.isConnected || trigger.closest(unsafe) ||
+        norm(trigger instanceof HTMLInputElement ? trigger.value : clean(trigger.textContent)) !== currentText)
+      return { ok: false, reason: 'Field changed while opening the menu' };
     const controlled = controlsId
       ? (controlsId
           .split(/\s+/)
-          .map((id) => doc.getElementById(id))
+          .map((id) => root.getElementById(id))
           .filter(Boolean) as Element[])
       : [];
     const optionPool = controlled.length
       ? controlled.flatMap((c) => Array.from(c.querySelectorAll('[role="option"], li')))
       : Array.from((popup() || trigger).querySelectorAll('[role="option"]'));
-    const match = optionPool.find((o) => {
-      if (o.getAttribute('aria-disabled') === 'true') return false;
-      return norm(ariaOptionText(o)) === targetText;
-    });
+    const matches = optionPool.filter(o => !o.closest(unsafe) && !o.querySelector(unsafe) &&
+      !!o.getClientRects().length && clean(ariaOptionText(o)).toLowerCase() === clean(matchedOption || value).toLowerCase());
+    const match = matches.length === 1 ? matches[0] : undefined;
     if (!match) {
       if (trigger instanceof HTMLInputElement) {
         trigger.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));

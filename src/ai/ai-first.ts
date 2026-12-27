@@ -1,3 +1,4 @@
+import { validateDeliverable } from './deliverable';
 import { z } from 'zod';
 import {
   buildUnifiedKnowledgeBase,
@@ -289,7 +290,7 @@ export function supportedSemanticChoice(
       }
     }
     if (
-      !/^other(?:\s*[:(\-]|$)/i.test(option.trim()) &&
+      !/^other(?:\s*[:(-]|$)/i.test(option.trim()) &&
       cited.some((e) => /^(?:resume-intel:)?(?:projects|experience|skills)\.\d+$|^report\.|^application:context$/.test(e.id))
     ) {
       if (
@@ -335,13 +336,8 @@ export function supportedSemanticChoice(
         explanation: 'Mapped documented project experience to "Yes" (not formal employment).'
       };
     }
-    if (optKey === 'no' && !hasEmployment && !hasProject && cited.length > 0) {
-      return {
-        supported: true,
-        inferred: true,
-        explanation: 'No prior employment or matching project records were found.'
-      };
-    }
+    // A missing employment record does not prove that the candidate never worked.
+    if (optKey === 'no') return { supported: false, inferred: false };
   }
 
   // Degree equivalence (B.Tech -> Bachelor's Degree / Undergraduate, etc.).
@@ -467,6 +463,8 @@ export function prepareAiFirstPagePlan(
     applicationSessions?: ApplicationSessionRecord[];
     primaryFrameId?: number;
     drafts?: ReadonlyMap<string, string>;
+    // During delayed writes, recheck only that target while retaining sibling dependencies.
+    targetKey?: string;
     now?: Date;
   } = {}
 ): AiFirstPagePlan {
@@ -492,9 +490,11 @@ export function prepareAiFirstPagePlan(
   let excludedForeignOrStale = 0;
   let localOnlyCount = 0;
 
+  const byKey = new Map(plan.map(item => [item.key, item]));
   for (let index = 0; index < questions.length; index++) {
     const q = questions[index];
-    const item = plan.find((p) => p.key === q.controlKey);
+    if (options.targetKey && options.targetKey !== q.controlKey) continue;
+    const item = q.controlKey ? byKey.get(q.controlKey) : undefined;
     if (!item || (options.primaryFrameId !== undefined && q.frameId !== options.primaryFrameId)) {
       if (item) candidates.push({ q, item, reason: 'Outside the active form', validationStatus: 'unsupported-control' });
       continue;
@@ -507,7 +507,7 @@ export function prepareAiFirstPagePlan(
       candidates.push({ q, item, reason: 'Already answered on website' });
       continue;
     }
-    if (item.status === 'failed' || q.autofillStatus === 'unsupported' || q.autofillStatus === 'manual-copy') {
+    if (item.status === 'failed' || ((q.autofillStatus === 'unsupported' || q.autofillStatus === 'manual-copy') && (!!item.value || !q.hasControl))) {
       candidates.push({
         q,
         item,
@@ -525,10 +525,7 @@ export function prepareAiFirstPagePlan(
       });
       continue;
     }
-    if (
-      q.certainty === 'unresolved' &&
-      /^(?:unlabeled field|question text unavailable|unresolved .*)$/i.test(q.originalText)
-    ) {
+    if (q.certainty === 'unresolved' || q.uncertainCandidates?.length) {
       candidates.push({
         q,
         item,
@@ -572,7 +569,7 @@ export function prepareAiFirstPagePlan(
       candidates.push({ q, item, reason: 'Question contains only unsafe or empty instructions' });
       continue;
     }
-    if (questionText.length > 4000 || instructions.length > 2000) {
+    if (/\S{4001}/.test(questionText) || questionText.length > 12000 || instructions.length > 6000) {
       candidates.push({
         q,
         item,
@@ -587,7 +584,7 @@ export function prepareAiFirstPagePlan(
     // Direct contact PII (email, phone, full/first/last name, street address):
     // kept local so raw contact identifiers never leave the browser unnecessarily.
     if (
-      DIRECT_PII_RE.test(q.originalText) ||
+      q.canonical === 'whatsapp' || /\bwhats\s*app\b/i.test(fullText) || DIRECT_PII_RE.test(q.originalText) ||
       /^(?:name|contact number|address)$/i.test(q.originalText.trim())
     ) {
       localOnlyCount++;
@@ -698,11 +695,13 @@ export function prepareAiFirstPagePlan(
       continue;
     }
     const targetRole = dependentFacts.find(e => e.id === 'application:positionApplied')?.text || scopedApp.role;
+    const jobDependent = !isGeneral && (['fit', 'projects', 'experience'].includes(scope) ||
+      /\b(?:skills?|experience|role|position|company|motivation|job|internship|why us|join us)\b/i.test(prompt));
     // Hybrid RAG retrieval over the Unified Candidate Knowledge Base (skipped for pure general questions).
     const ragResult = isGeneral
       ? undefined
       : retrieveHybrid(prompt, kb, {
-          jobContext: [targetRole, jobDescription].filter(Boolean).join(' '),
+          jobContext: jobDependent ? [targetRole, jobDescription].filter(Boolean).join(' ') : '',
           appContext: scopedApp,
           profileId: kb.profileId,
           maxItems: 5,
@@ -735,7 +734,7 @@ export function prepareAiFirstPagePlan(
 
     if (!isGeneral && ragResult) {
       for (const hit of ragResult.hits.slice(0, 4)) {
-        if (!hit.excerpt || evidence.some((e) => e.id === hit.item.id)) continue;
+        if (evidence.length >= 5 || !hit.excerpt || evidence.some((e) => e.id === hit.item.id)) continue;
         evidence.push({ id: hit.item.id, text: hit.excerpt });
       }
       // Prior-experience questions often share no keywords with project/degree descriptions;
@@ -761,6 +760,7 @@ export function prepareAiFirstPagePlan(
       }
       for (const ans of ragResult.approvedAnswers.slice(0, 2)) {
         if (evidence.length >= 5) break;
+        if (evidence.some(e => e.id === ans.item.id)) continue;
         const cleanVal = sanitizeUntrustedPageText(
           includeLinks ? ans.item.approvedAnswerText || ans.excerpt : withoutLinks(ans.item.approvedAnswerText || ans.excerpt)
         ).slice(0, 800);
@@ -839,6 +839,7 @@ export function prepareAiFirstPagePlan(
         options: [...q.options],
         limits: {
           minWords: q.limits.minWords,
+        minLength: q.limits.minLength,
           wordLimit: q.limits.wordLimit,
           characterLimit: q.limits.charLimit ?? q.limits.maxLength,
           maxLength: q.limits.maxLength,
@@ -850,17 +851,17 @@ export function prepareAiFirstPagePlan(
       },
       evidence: evidence.slice(0, 5),
       previousAnswers: previousAnswers.slice(0, 2),
-      ...(!isGeneral && roleContext ? { jobRequirements: roleContext.slice(0, 1500) } : {})
+      ...(jobDependent && roleContext ? { jobRequirements: roleContext.slice(0, 1500) } : {})
     };
 
     // Trim trailing evidence if serialized request crosses worker per-item cap.
-    while (JSON.stringify(request).length > 15000) {
+    while (JSON.stringify(request).length > 24000) {
       const last = request.evidence.at(-1);
       if (!last || request.evidence.length <= 1) break;
       if (last.id.startsWith('approved-answer:')) request.previousAnswers.pop();
       request.evidence.pop();
     }
-    if (JSON.stringify(request).length > 15000) {
+    if (JSON.stringify(request).length > 24000) {
       candidates.push({
         q,
         item,
@@ -909,7 +910,7 @@ const NATURAL_FIT_PROSE_RE =
   /\b(?:passionate|enjoy|focus(?:ed)? on|committed|motivated|love|thrive|eager|excited|keen|collaborat\w*|team player|fast learner|quick learner|problem[- ]solving|clean,? maintainable|reliable|practical|value|contribute|aligns?|well[- ]suited|strong fit|good fit|would|could|can help|ready to|look forward|opportunity|grow|learn)\b/i;
 
 export function isRoleFitQuestion(question: string): boolean {
-  return isCoverLetter(question) || /\b(?:good fit|great fit|strong fit|right fit|ideal fit|best fit|suitable|suitability|hire you|why should we hire|strengths? do you bring|value (?:will|can|would) you bring|why are you interested|why do you want to join|why do you want to work|relevant capabilities|align(?:s)? with this (?:role|position|job)|what makes you (?:a good|a strong|a great|suitable|qualified)|why this (?:role|position|company|team)|stand out)\b/i.test(
+  return isCoverLetter(question) || /\b(?:good fit|great fit|strong fit|right fit|ideal fit|best fit|suitable|suitability|hire you|why should we hire|strengths? do you bring|value (?:will|can|would) you bring|why are you interested|why do you want to join|why do you want to work|relevant capabilities|align(?:s)? with this (?:role|position|job)|what makes you (?:a good|a strong|a great|suitable|qualified)|why (?:our|this) (?:role|position|company|team|organi[sz]ation)|stand out)\b/i.test(
     question
   );
 }
@@ -928,7 +929,7 @@ function referenceKeyLoose(id: string): string {
   return id
     .trim()
     .toLowerCase()
-    .replace(/^\[([^\[\]]+)\]$/, '$1')
+    .replace(/^\[([^[\]]+)\]$/, '$1')
     .replace(/\[\s*(\d+)\s*\]/g, '.$1')
     .replace(/\s*([.:])\s*/g, '$1');
 }
@@ -977,11 +978,11 @@ function sentenceSupportedAsAssessment(
     return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (HARD_FABRICATION_RE.test(msg) || /infers personal authorship/i.test(msg)) return false;
+    if (HARD_FABRICATION_RE.test(msg) || /infers personal authorship|named an unsupported tool/i.test(msg)) return false;
     // Allow reasoned suitability assessments / inferred domain alignment (e.g., Node.js/Express/MongoDB
     // projects -> "backend development" suitability) for role-fit questions or grounded narratives.
     if (
-      /described an unsupported area of experience|factual claim without supporting evidence|named an unsupported tool|infers personal authorship|lacks a supported candidate fact/i.test(
+      /described an unsupported area of experience|factual claim without supporting evidence|lacks a supported candidate fact/i.test(
         msg
       )
     ) {
@@ -1051,23 +1052,8 @@ function shortenToLimits(
   out = sentences.join(' ').trim();
   if (out && fits(out)) return { value: out, shortened: true };
 
-  // Stage 2: word-boundary trim reserving space for a trailing period if helpful.
-  let words = out.split(/\s+/).filter(Boolean);
-  if (maxWords !== undefined && words.length > maxWords) {
-    words = words.slice(0, maxWords);
-  }
-  out = words.join(' ').replace(/[,;:\s]+$/, '');
-  if (maxChars !== undefined && out.length > maxChars) {
-    while (words.length > 1 && words.join(' ').length > maxChars - 1) {
-      words.pop();
-    }
-    out = words.join(' ').replace(/[,;:\s]+$/, '');
-    if (out.length > maxChars) out = out.slice(0, maxChars).trim();
-  }
-  if (out && !/[.!?]$/.test(out) && (maxChars === undefined || out.length + 1 <= maxChars)) {
-    out += '.';
-  }
-  return { value: out, shortened: true };
+  // Retry an overlong sentence instead of making a fragment look complete.
+  return { value, shortened: false };
 }
 
 function stripMetaAndLeaks(text: string): { value: string; cleaned: boolean } {
@@ -1084,7 +1070,7 @@ function stripMetaAndLeaks(text: string): { value: string; cleaned: boolean } {
   if (metaLead && out.slice(metaLead[0].length).trim().length >= 2) {
     out = out.slice(metaLead[0].length).trim();
   }
-  out = out.replace(/\s{2,}/g, ' ').trim();
+  out = out.replace(/[^\S\n]{2,}/g, ' ').trim();
   return { value: out, cleaned: out !== before };
 }
 
@@ -1160,7 +1146,7 @@ function validateAiFirstNarrative(
     ) {
       throw err;
     }
-    if (/infers personal authorship/i.test(message)) throw err;
+    if (/infers personal authorship|unsupported tool/i.test(message)) throw err;
     if (LEADERSHIP_RE.test(value) && !references.some((r) => LEADERSHIP_RE.test(r.text))) {
       throw err;
     }
@@ -1252,7 +1238,7 @@ export function validateAiFirstResult(
       throw Error('Personal questions require candidate evidence.');
     }
     if (references.length) throw Error('General knowledge cannot cite candidate facts.');
-    checkGeneralAnswer(withoutLinks(value));
+    checkGeneralAnswer(withoutLinks(value), [request.question.text, request.question.description].join(' '));
   } else if (value && applicationFact(request.question.text)) {
     const fact = applicationFact(request.question.text);
     const matchesRole =
@@ -1284,6 +1270,8 @@ export function validateAiFirstResult(
     }
   }
 
+  if (value && limits.minLength && value.length < limits.minLength) throw Error('AI response is below the minimum length.');
+  validateDeliverable(value, request, references);
   if (value && limits.minWords !== undefined && value.split(/\s+/).length < limits.minWords) {
     throw Error('AI response is below the minimum word count.');
   }
@@ -1416,6 +1404,13 @@ export function repairAndValidateAiFirstResult(
     };
   }
   const src = raw as Record<string, unknown>;
+  if (typeof src.proposedAnswer === 'string' && (src.proposedAnswer.length > 4000 ||
+      (src.proposedAnswer.trim() && (src.clarificationRequired || !Array.isArray(src.uncertainClaims) ||
+        !Array.isArray(src.unsupportedClaims) || src.unsupportedClaims.length || src.uncertainClaims.length)))) {
+    return { ok: false, needsRetry: true, validationStatus: 'invalid-structure',
+      diagnosticMessage: 'Oversized answer or unresolved claim flags.',
+      retryHint: 'Return a complete supported answer under 4000 characters or request clarification with no draft.' };
+  }
   const rawInterp = src.interpretation && typeof src.interpretation === 'object'
     ? (src.interpretation as Record<string, unknown>)
     : {};
@@ -1461,7 +1456,7 @@ export function repairAndValidateAiFirstResult(
     };
   }
 
-  // Step 2: Repair evidence IDs (resolve aliases, drop unknown IDs; for empty IDs match exact grounded keywords).
+  // Step 2: Repair evidence IDs (resolve aliases, drop unknown IDs only alongside valid citations).
   const byId = new Map<string, AiEvidence>();
   for (const e of allEvidence) {
     if (!byId.has(e.id)) byId.set(e.id, e);
@@ -1491,22 +1486,9 @@ export function repairAndValidateAiFirstResult(
     if (resolvedEv.length) qcNotes.push('Cleared candidate evidence IDs from general-knowledge answer.');
     resolvedEv.length = 0;
   } else if (!resolvedEv.length && draft.proposedAnswer.trim() && allEvidence.length) {
-    // Only recover evidence IDs that actually corroborate tokens in the answer or role context.
-    const ansLower = draft.proposedAnswer.toLowerCase();
-    const matched = allEvidence.filter((e) => {
-      if (e.id === 'application:context' && applicationFact(request.question.text) === 'positionApplied') return true;
-      const tokens = (e.text.toLowerCase().match(/[a-z][a-z0-9+#.-]{2,}/g) || []).filter(
-        (w) => !['the', 'and', 'for', 'with', 'from', 'that', 'this', 'name', 'role', 'description'].includes(w)
-      );
-      return tokens.some((t) => ansLower.includes(t));
-    });
-    const fallbackPool = matched.length
-      ? matched.slice(0, 3)
-      : isRoleFit
-        ? allEvidence.filter((e) => /^(?:resume-intel:)?(?:projects|experience|skills|education)\.\d+$|^report\./.test(e.id)).slice(0, 3)
-        : [];
-    for (const e of fallbackPool) resolvedEv.push(e);
-    if (resolvedEv.length) qcNotes.push('Repaired missing supporting evidence reference(s) from retrieved knowledge.');
+    return { ok: false, needsRetry: true, validationStatus: 'missing-evidence',
+      diagnosticMessage: 'No valid citations for this question.',
+      retryHint: 'Cite the exact evidence IDs supporting this answer or request clarification.' };
   }
   draft.supportingEvidenceIds = resolvedEv.map((e) => e.id);
 
@@ -1591,7 +1573,7 @@ export function repairAndValidateAiFirstResult(
     if (sentences.length > 0) {
       const kept = sentences.filter((s) => sentenceSupportedAsAssessment(s, resolvedEv, isRoleFit));
       if (kept.length > 0 && kept.length < sentences.length) {
-        ans = kept.join(' ').trim();
+        ans = kept.join(isCoverLetter(request.question.text) ? '\n\n' : ' ').trim();
         draft.unsupportedClaims = [];
         draft.uncertainClaims = [];
         qcNotes.push(`Removed ${sentences.length - kept.length} unsupported sentence(s) during internal QC.`);
@@ -1604,13 +1586,6 @@ export function repairAndValidateAiFirstResult(
           diagnosticMessage: 'Generated answer contained no verifiable grounded claims.',
           validationStatus: 'insufficient-evidence'
         };
-      } else {
-        // Every sentence passed assessment check — reconcile stray self-flags if present.
-        if (draft.unsupportedClaims.length || draft.uncertainClaims.length) {
-          draft.unsupportedClaims = [];
-          draft.uncertainClaims = [];
-          qcNotes.push('Cleared reconciled claim flags after assessment check.');
-        }
       }
     }
   }
@@ -1625,11 +1600,6 @@ export function repairAndValidateAiFirstResult(
   }
 
   // Step 7: Reconcile clarificationRequired vs non-empty answer cleanly.
-  if (ans && draft.clarificationRequired) {
-    draft.clarificationRequired = false;
-    draft.unresolvedReason = '';
-    qcNotes.push('Cleared contradictory clarificationRequired flag for grounded answer.');
-  }
   if (!ans && !draft.clarificationRequired) {
     if (!allEvidence.length && !request.question.general) {
       draft.clarificationRequired = true;

@@ -1,3 +1,4 @@
+import { whatsAppIntent } from './whatsapp';
 import { localizedContact, localizedContactToken } from './localized-contact';
 import { applicationFact, isAcademicIdentifier } from './application-facts';
 import type { WidgetAdapter } from '../questions/widget-model';
@@ -13,6 +14,7 @@ export type CanonicalField =
   | 'salutation'
   | 'email'
   | 'phone'
+  | 'whatsapp'
   | 'phoneCountryCode'
   | 'phoneExtension'
   | 'consent'
@@ -58,6 +60,7 @@ export const canonicalFieldLabels: Record<CanonicalField, string> = {
   salutation: 'Salutation',
   email: 'Email',
   phone: 'Phone',
+  whatsapp: 'WhatsApp number',
   phoneCountryCode: 'Country calling code',
   phoneExtension: 'Phone extension',
   consent: 'Declaration / Consent',
@@ -122,6 +125,8 @@ export interface RawFieldDescriptor {
   maxLength?: number;
   options?: string[];
   instructions?: string;
+  sectionContext?: string;
+  pattern?: string;
   limits?: {
     minSelect?: number;
     maxSelect?: number;
@@ -246,7 +251,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     {
       field: 'phone',
       pattern:
-        /\b(?:phone(?:\s+number|\s+no\.?)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone|whatsapp)\b/i,
+        /\b(?:phone(?:\s+number|\s+no\.?)?|mobile(?:\s+number)?|cell(?:\s+phone)?|contact\s+number|telephone)\b/i,
       confidence: 'high',
       label: 'phone alias'
     },
@@ -259,7 +264,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     },
     {
       field: 'middleName',
-      pattern: /\b(?:middle|additional)\s+name\b(?!\s+initial)/i,
+      pattern: /\b(?:middle|additional)\s+names?\b(?!\s+initial)/i,
       confidence: 'high',
       label: 'middle name alias'
     },
@@ -409,7 +414,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
   ];
 
 export function normalizeText(value: string): string {
-  // NFKC converts fullwidth punctuation/spaces (e.g., "E－mail　address") to ASCII equivalents.
+  // NFKC converts fullwidth punctuation/spaces (e.g., "E－mail address") to ASCII equivalents.
   const nfkc = value
     .normalize('NFKC')
     .replace(/[*:\s]+$/g, '')
@@ -476,18 +481,39 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   const defer = (reason: string): DetectedField => ({ ...raw, status: 'ambiguous', confidence: 'low', reason });
   // The profile stores primary contact and current residence only. A qualifier
   // requesting a different fact must not inherit those values through an alias.
-  // Combined labels like "Mobile / WhatsApp number" still refer to the primary phone.
-  const isCombinedPhoneWhatsApp =
-    /\bwhats\s*app\b/i.test(question) &&
-    /\b(?:phone|mobile|cell|contact|telephone)(?:\s+(?:no|number))?\s*(?:[\/&]|\bor\b)\s*whats\s*app\b|\bwhats\s*app\s*(?:[\/&]|\bor\b)\s*(?:phone|mobile|cell|contact|telephone)\b/i.test(raw.label) &&
-    !/\b(?:alternate|alternative|secondary|backup|work|corporate|business|if\s+different|different)\b/i.test(
-      question
-    );
+  if (/\b(?:emergency contact|references?|referee|guardian|parent|supervisor)\b/i.test(raw.sectionContext || '') &&
+      /\b(?:name|address|contact|phone|mobile|email|telephone)\b/i.test(question))
+    return defer('The surrounding section requests another person’s information');
+  if (/\b(?:employer|company|school|college|university|office|campus)\s+(?:address|city|state|phone|country|email)\b/i.test(question) ||
+      /\b(?:may we contact|(?:academic|co[- ]?op|course|college) credits?|accreditation|(?:education|employment|career) gaps?|(?:job|employment) end|disciplinary|convicted|minimum gpa|gpa (?:scale|greater|at least|on)|failed (?:any )?(?:courses?|classes)|months until|semesters completed|(?:board|school|exam(?:ination)?) (?:scores?|grades?|percentage|marks)|school board)\b/i.test(question))
+    return defer('A different record or explicit confirmation is required');
+  if (/\b(?:months?|years?)\b.*\b(?:experience|employment)\b|\bexperience\b.*\b(?:years?|months?)\b/i.test(question))
+    return defer('A duration cannot be answered by a list of jobs');
+  if (/^(?:(?:applicant|your|legal) )?(?:name (?:in )?)?(?:last,\s*first(?: format)?|first and middle names?|initials only|middle initial)\??$/i.test(label))
+    return { ...raw, canonical: 'fullName', status: 'recognized', confidence: 'high', reason: 'Explicit name format' };
+  if (/^(?:city,? state,? (?:and )?country|city\s*\/\s*state\s*\/\s*country)(?: in one line)?$/i.test(label))
+    return { ...raw, status: 'recognized', canonical: 'location', confidence: 'high', reason: 'Combined residence' };
+  if (/^(?:what|which) city (?:do you live in|are you (?:currently )?(?:based|living) in)\??$/i.test(label))
+    return { ...raw, status: 'recognized', canonical: 'city', confidence: 'high', reason: 'Residence city' };
+  if (/^(?:work mode|work arrangement)$/i.test(label) && raw.options?.length)
+    return { ...raw, status: 'recognized', canonical: 'workPreference', confidence: 'high', reason: 'Work arrangement options' };
+  if (!raw.instructions && raw.multiple && raw.options?.length && !raw.limits?.maxSelect && !raw.limits?.exactSelect &&
+      /^(?:(?:select|which|choose|pick) )?(?:databases|frontend frameworks|developer tools|tools)(?: do you (?:use|know))?\??$/i.test(label))
+    return { ...raw, status: 'recognized', canonical: 'skills', confidence: 'high', reason: 'Listed technology options' };
+  if (/\b(?:not skills|strongest technology|availability (?:on|for)|current employer and|currently outside|located in|other than listed|if .*relocat|only if|or work onsite|degree completed|highest completed|last completed|before current|unavailable between|(?:if|whether) currently enrolled)\b/i.test(question))
+    return defer('Conditional question or distinct record requires review');
+  if (inputType !== 'file' && (/\b(?:outline|discuss|walk us through|what makes|how would|how could|what would|tell us|why|explain|describe)\b/i.test(question) ||
+      /[?].+[?]|[•▪●]/.test(question)) && !/how did you hear/i.test(question) && !applicationFact(question) &&
+      !/\b(?:phone|e-?mail|sponsorship|consent|certify|agree)\b/i.test(question))
+    return { ...raw, status: 'recognized', canonical: 'openQuestion', confidence: 'medium', reason: 'Narrative screening prompt' };
+  const whatsApp = whatsAppIntent(raw);
+  if (whatsApp === 'number')
+    return { ...raw, status: 'recognized', canonical: 'whatsapp', confidence: 'high', reason: 'WhatsApp contact number' };
+  if (whatsApp === 'manual') return defer('Review this WhatsApp question on the website');
   if (
     /\b(?:work|corporate|business|academic|university|alternate|alternative|secondary|backup)\b.*\b(?:e[- ]?mail|phone|telephone|mobile)\b|\b(?:mailing|permanent)\s+address\b|\bbackground\s+(?:screening|check)\b|\bcountry\s+of\s+birth\b/i.test(
       question
-    ) ||
-    (/\bwhats\s*app\b/i.test(question) && !isCombinedPhoneWhatsApp)
+    )
   )
     return defer('Requested contact or address variant is not represented by the primary profile fact');
   if (

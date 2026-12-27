@@ -70,9 +70,10 @@ export const workspaceMarkup = `
     <button id="skip-resume" class="btn-ghost" type="button">Continue without resume</button>
   </div>
   <div id="processing" hidden>
-    <h3>Reading your resume</h3>
-    <progress aria-label="Processing resume"></progress>
-    <p>Extracting text, links, and profile details locally…</p>
+    <h3 aria-live="polite" id="resume-stage"></h3>
+    <progress aria-label="Processing resume" max="100" value="0"></progress>
+    <p>Approximate processing milestones · <span id="resume-elapsed"></span></p>
+    <button id="cancel-extraction" type="button" class="btn-secondary btn-sm">Cancel extraction</button>
   </div>
   <p class="privacy-line">
     <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>

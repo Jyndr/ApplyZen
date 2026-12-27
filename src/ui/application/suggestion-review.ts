@@ -3,7 +3,6 @@ import type { AiRequest, AiResult } from '../../ai/answer-assistance';
 import type { FillPlanItem } from '../../core/answers/answer-resolver';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalQuestion } from '../../core/questions/question-model';
-import { makeInputControl } from './answer-controls';
 
 interface ReviewEntry {
   q: UniversalQuestion;
@@ -13,34 +12,31 @@ interface SuggestionReview {
   batchPending: boolean;
   aiFailure: string;
   reviewEntries: ReviewEntry[];
+  copyText: (text: string, button: HTMLButtonElement) => Promise<void>;
   aiSuggestions: ReadonlyMap<string, { request: AiRequest; result: AiResult }>;
   aiReviewDrafts: Map<string, string>;
-  omitted: Set<string>;
-  drafts: ReadonlyMap<string, string>;
   validationErrors: ReadonlyMap<string, string>;
   allDetectedFields: DetectedField[];
   retry: () => void;
-  onEdit: () => void;
+  focus: (q: UniversalQuestion) => Promise<void>;
   reject: (key: string) => void;
   approve: (
     entry: ReviewEntry,
     field: DetectedField,
-    value: string,
-    input: ReturnType<typeof makeInputControl>['input']
+    value: string
   ) => Promise<void>;
 }
 export function suggestionReview({
   batchPending,
   aiFailure,
   reviewEntries,
+  copyText,
   aiSuggestions,
   aiReviewDrafts,
-  omitted,
-  drafts,
   validationErrors,
   allDetectedFields,
   retry: onRetry,
-  onEdit,
+  focus,
   reject: onReject,
   approve: onApprove
 }: SuggestionReview) {
@@ -48,11 +44,11 @@ export function suggestionReview({
   section.className = 'card ai-review-section';
   section.id = 'ai-review-section';
   const heading = document.createElement('h2');
-  heading.textContent = 'AI suggestions — review before filling';
+  heading.textContent = 'AI suggestions';
   section.append(heading);
   if (batchPending) {
     const loading = document.createElement('p');
-    loading.textContent = 'Preparing one set of suggestions for this page…';
+    loading.textContent = 'Preparing answers…';
     section.append(loading);
   }
   if (aiFailure) {
@@ -67,7 +63,6 @@ export function suggestionReview({
     retry.onclick = onRetry;
     section.append(retry);
   }
-  const approvals: Array<() => Promise<void>> = [];
   for (const entry of reviewEntries) {
     const suggestion = aiSuggestions.get(entry.item.key)!;
     if ('validationError' in suggestion.result) continue;
@@ -75,16 +70,11 @@ export function suggestionReview({
     card.className = 'ui-q-card ai-review-item';
     const key = entry.item.key;
     card.dataset.fieldKey = key;
-    const label = document.createElement('label');
-    label.className = 'settings-toggle';
-    const include = document.createElement('input');
-    include.type = 'checkbox';
-    include.checked = !omitted.has(key);
-    include.onchange = () => {
-      if (include.checked) omitted.delete(key);
-      else omitted.add(key);
-    };
-    label.append(include, entry.q.originalText);
+    const label = document.createElement('button');
+    label.type = 'button';
+    label.className = 'ui-q-label';
+    label.textContent = entry.q.originalText;
+    label.onclick = () => void focus(entry.q);
     card.append(label);
     const metaRow = document.createElement('div');
     metaRow.className = 'ai-meta-row';
@@ -121,16 +111,10 @@ export function suggestionReview({
     }
     const field = allDetectedFields.find((f) => f.key === key)!;
     const value = aiReviewDrafts.get(key) ?? suggestion.result.proposedAnswer;
-    const { input } = makeInputControl(entry.q, { ...entry.item, value }, field, drafts);
-    const read = () =>
-      input instanceof HTMLSelectElement && input.multiple
-        ? [...input.selectedOptions].map((o) => o.value).join(', ')
-        : input.value;
-    input.oninput = () => {
-      aiReviewDrafts.set(key, read());
-      onEdit();
-    };
-    card.append(input);
+    const preview = document.createElement('p');
+    preview.className = 'ai-preview';
+    preview.textContent = value;
+    card.append(preview);
     if (suggestion.request.question.general) {
       const note = document.createElement('p');
       note.className = 'helper-text';
@@ -169,32 +153,22 @@ export function suggestionReview({
     const approve = document.createElement('button');
     approve.type = 'button';
     approve.className = 'btn-secondary btn-sm';
-    approve.textContent = 'Approve & fill';
-    const apply = () => onApprove(entry, field, read(), input);
-    approve.onclick = () => void apply();
-    approvals.push(async () => {
-      if (!omitted.has(key)) await apply();
-    });
+    approve.textContent = 'Fill on website';
+    approve.onclick = () => void onApprove(entry, field, value);
     const reject = document.createElement('button');
     reject.type = 'button';
     reject.className = 'btn-ghost btn-sm';
     reject.textContent = 'Reject';
     reject.onclick = () => onReject(key);
-    controls.append(approve, reject);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'btn-secondary btn-sm';
+    copy.textContent = 'Copy';
+    copy.onclick = () => void copyText(value, copy);
+    if (!['unsupported', 'manual-copy'].includes(entry.q.autofillStatus)) controls.append(approve);
+    controls.append(copy, reject);
     card.append(controls);
     section.append(card);
-  }
-  if (approvals.length > 1) {
-    const all = document.createElement('button');
-    all.type = 'button';
-    all.className = 'btn-secondary btn-sm';
-    all.textContent = 'Approve selected & fill';
-    all.onclick = () => {
-      void (async () => {
-        for (const apply of approvals) await apply();
-      })();
-    };
-    section.append(all);
   }
   return section;
 }

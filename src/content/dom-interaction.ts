@@ -53,11 +53,12 @@ function labelFromElement(
   el: Element,
   doc: Document
 ): { label: string; source: RawFieldDescriptor['labelSource'] } {
+  const root = el.getRootNode() as Document | ShadowRoot;
   const labelledBy = el.getAttribute('aria-labelledby');
   if (labelledBy) {
     const parts = labelledBy
       .split(/\s+/)
-      .map((id) => cleanLabel(doc.getElementById(id)?.textContent))
+      .map((id) => cleanLabel(root.getElementById(id)?.textContent))
       .filter(Boolean);
     if (parts.length) return { label: parts.join(' '), source: 'aria-labelledby' };
   }
@@ -67,7 +68,7 @@ function labelFromElement(
 
   const id = el.getAttribute('id');
   if (id) {
-    const explicit = doc.querySelector(`label[for="${CSS.escape(id)}"]`);
+    const explicit = root.querySelector(`label[for="${CSS.escape(id)}"]`);
     if (explicit) {
       const text = cleanLabel(explicit.textContent);
       if (
@@ -278,7 +279,8 @@ export async function applyFill(
     const live = classifyField({
       key: item.key,
       tag: first.tagName.toLowerCase(),
-      type: (first as HTMLInputElement).type || first.tagName.toLowerCase(),
+      type: adapter === 'generic-combobox' && first.matches('button[type=button][role=combobox]') ?
+        'select' : (first as HTMLInputElement).type || first.tagName.toLowerCase(),
       label: labelFromElement(first, doc).label,
       labelSource: 'attribute',
       name: first.getAttribute('name') || '',
@@ -364,11 +366,12 @@ export async function applyFill(
           continue;
         }
         const targetText = (item.matchedOption || item.value).toLowerCase().trim();
-        const radio = radios.find((el) => {
+        const matches = radios.filter((el) => {
           const lbl = labelFromElement(el, doc).label.toLowerCase().trim();
           return lbl === targetText || el.value.toLowerCase().trim() === targetText;
         });
-        if (!radio) {
+        const radio = matches.length === 1 && matches[0];
+        if (!radio || radio.matches(':disabled,[aria-disabled=true]')) {
           results.push({ key: item.key, ok: false, reason: 'Matching option not found' });
           continue;
         }
@@ -380,7 +383,7 @@ export async function applyFill(
               (e instanceof HTMLInputElement && (e.type === 'text' || e.type === 'search')) ||
               e instanceof HTMLTextAreaElement
           );
-          if (aux && isVisible(aux, doc.defaultView || window)) {
+          if (aux && (item.allowOverwrite || !aux.value.trim()) && isVisible(aux, doc.defaultView || window)) {
             setNativeValue(aux, item.otherText);
           }
         }
@@ -406,6 +409,11 @@ export async function applyFill(
             .map((s) => s.trim().toLowerCase())
             .filter(Boolean)
         );
+        if ([...wanted].some(w => boxes.filter(b => !b.disabled &&
+            (labelFromElement(b, doc).label.toLowerCase().trim() === w || b.value.trim().toLowerCase() === w)).length !== 1)) {
+          results.push({ key: item.key, ok: false, reason: 'Missing or ambiguous checkbox option' });
+          continue;
+        }
         let anyMatched = wanted.size === 0 && !!item.allowOverwrite;
         for (const box of boxes) {
           const lbl = labelFromElement(box, doc).label.toLowerCase().trim();
@@ -459,8 +467,14 @@ export async function applyFill(
               .map((s) => s.trim().toLowerCase())
               .filter(Boolean)
           );
+          const available = Array.from(first.options).filter(o => !o.matches(':disabled') && o.value.trim());
+          if ([...wanted].some(w => available.filter(o =>
+            o.textContent?.trim().toLowerCase() === w || o.value.trim().toLowerCase() === w).length !== 1)) {
+            results.push({ key: item.key, ok: false, reason: 'Missing or ambiguous select option' });
+            continue;
+          }
           let added = false;
-          for (const o of Array.from(first.options)) {
+          for (const o of available) {
             if (o.disabled || !o.value.trim()) continue;
             const hit =
               wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase());
@@ -496,13 +510,14 @@ export async function applyFill(
           continue;
         }
         const targetText = (item.matchedOption || item.value).toLowerCase().trim();
-        const option = Array.from(first.options).find(
+        const options = Array.from(first.options).filter(
           (o) =>
-            !o.disabled &&
+            !o.matches(':disabled') &&
             (o.textContent?.trim().toLowerCase() === targetText || o.value.trim().toLowerCase() === targetText)
         );
-        if (!option) {
-          results.push({ key: item.key, ok: false, reason: 'Matching option not found' });
+        const option = options.length === 1 && options[0];
+        if (!option || Array.from(first.options).filter(o => o.value === option.value).length !== 1) {
+          results.push({ key: item.key, ok: false, reason: 'Matching option missing or ambiguous' });
           continue;
         }
         first.value = option.value;
@@ -659,9 +674,9 @@ export async function applyFill(
             .filter(Boolean)
         );
         const selected = Array.from(el.selectedOptions).filter((o) => o.value.trim().length > 0);
-        valueApplied = selected.some(
-          (o) => wanted.has(o.textContent?.trim().toLowerCase() || '') || wanted.has(o.value.trim().toLowerCase())
-        );
+        valueApplied = wanted.size ? [...wanted].every(w => selected.some(
+          o => o.textContent?.trim().toLowerCase() === w || o.value.trim().toLowerCase() === w
+        )) : selected.length === 0;
         constraintsSatisfied = el.validity.valid;
         accepted &&= valueApplied && constraintsSatisfied;
       } else {
