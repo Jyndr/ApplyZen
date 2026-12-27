@@ -238,8 +238,9 @@ export function recognize(raw: string, links: string[] = [], sourceId = 'draft')
       .split(',')
       .map((v) => v.trim());
     k.location.city = pieces[0] || '';
-    k.location.state = pieces[1] || '';
-    k.location.country = pieces[2] || '';
+    const cityCountry = pieces.length === 2 && !!callingCodeForCountry(pieces[1]);
+    k.location.state = cityCountry ? '' : pieces[1] || '';
+    k.location.country = cityCountry ? pieces[1] : pieces[2] || '';
   } else {
     // Also detect header locations like "Jabalpur, Madhya Pradesh, India" or "Bengaluru, India | +91 ...".
     for (const line of lines.slice(0, 8)) {

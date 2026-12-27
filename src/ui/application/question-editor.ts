@@ -4,12 +4,13 @@ import type { UniversalQuestion } from '../../core/questions/question-model';
 import { formatLimits } from './answer-controls';
 
 interface EditorActions {
+  confirmPhone: (q: UniversalQuestion, item: FillPlanItem) => Promise<void>;
   validationErrors: Map<string, string>;
   aiSuggestions: ReadonlyMap<string, { result: AiResult }>;
   focus: (q: UniversalQuestion) => Promise<void>;
   copyText: (value: string, button: HTMLButtonElement) => Promise<void>;
 }
-export function questionEditor({ validationErrors, aiSuggestions, focus, copyText }: EditorActions) {
+export function questionEditor({ validationErrors, aiSuggestions, focus, copyText, confirmPhone }: EditorActions) {
   return function renderUnansweredCard(
     q: UniversalQuestion,
     item: FillPlanItem,
@@ -101,11 +102,20 @@ export function questionEditor({ validationErrors, aiSuggestions, focus, copyTex
       card.append(note);
     }
 
-    if (!errText && !partialNote && !clarification && item.status !== 'failed') {
+    if (!card.querySelector('.ui-q-note, .helper-text') && !clarification) {
       const hint = document.createElement('p');
       hint.className = 'ui-q-note';
       hint.textContent = item.note || 'Open this question to answer on the website.';
       card.append(hint);
+    }
+    if (item.decision === 'suggest' && item.evidence?.includes('profile:phone') &&
+        /whats\s*app/i.test(item.label) && !q.currentValue && !q.isConsent) {
+      const confirm = document.createElement('button');
+      confirm.type = 'button';
+      confirm.className = 'btn-secondary btn-sm';
+      confirm.textContent = 'Use ' + item.value + ' for WhatsApp';
+      confirm.onclick = () => void confirmPhone(q, item);
+      card.append(confirm);
     }
     if (item.value) {
       const copy = document.createElement('button');

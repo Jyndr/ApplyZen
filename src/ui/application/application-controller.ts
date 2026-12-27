@@ -22,7 +22,7 @@ import { modelContextBudget } from '../../ai/types';
 import { getResumeIntelligence, type ResumeIntelligenceRecord } from '../../ai/resume-interpretation';
 import {
   LearningValidationError,
-  questionMeaning,
+  findAnswers,
   scopes,
   type ApplicationContext
 } from '../../core/answers/answer-memory';
@@ -62,7 +62,7 @@ import { compatibleResumes, findOriginal, resumePayload } from '../../features/r
 import { approvedAnswers, remember } from '../../storage/answer-repository';
 import { load } from '../../storage/candidate-repository';
 import { download, getOriginal } from '../../storage/original-files';
-import { clearTabSession, readTabSession, saveTabSession } from '../../storage/tab-session';
+import { clearTabSession, completedKey, completedPage, readTabSession, saveTabSession } from '../../storage/tab-session';
 import { readAiLedger, writeAiLedger, type PageReview } from '../../storage/page-review';
 import { loadSettings, type ApplyZenSettings } from '../../storage/settings-repository';
 import { preserveFieldFocus } from '../elements';
@@ -139,6 +139,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     }
   >();
   const learning = new LearningSession();
+  const confirmingPhone = new Map<string, string>();
   let reviewAnswers: LearnedAnswer[] = [];
   const reviewSelected = new Set<string>();
   const reviewValues = new Map<string, string>();
@@ -908,7 +909,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           if (pageKey !== currentPage || navGen !== navigationGeneration || !sessionActive) break;
           if (reply?.ok && reply.result?.questions.some((q: UniversalQuestion) => q.controlKey === key && q.currentValue === value)) {
             learning.recordGeneratedAnswer(live.q.originalText, value, suggestion.result.supportingEvidenceIds, key);
-            learning.observe(reply.result.questions, application(), 'extension');
+            learning.observe(reply.result.questions.filter((q: UniversalQuestion) => q.controlKey === key), application(), 'extension');
             outcomes.set(key, { value, ok: true, byApplyZen: true, verification: reply.verification });
             aiApproved.add(key);
             autoWritten.add(key);
@@ -1030,6 +1031,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     resumeOverrides.clear();
     resumeChoice = undefined;
     queuedFills.clear();
+    confirmingPhone.clear();
     drafts.clear();
     validationErrors.clear();
     optionalQuestionsOpen = undefined;
@@ -1057,6 +1059,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   }
 
   let learningSessionCompleted = false;
+  let receipt: HTMLElement | undefined;
   function classifyLearningEntry(a: LearnedAnswer) {
     const country = savedState?.knowledge?.location.country || '';
     const field = {
@@ -1084,9 +1087,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             label: a.question,
             country
           })));
-    const matchingSaved = Object.values(answers).filter(
-      (saved) => questionMeaning(saved.question) === questionMeaning(a.question)
-    );
+    const matchingSaved = savedState ? findAnswers(a.question, a.context, answers, savedState)
+      .filter(match => !match.stale).map(match => match.answer) : [];
     const matchesSavedAnswer = matchingSaved.some((saved) =>
       answersEquivalent(saved.value, a.value, { canonical: a.canonical, label: a.question, country })
     );
@@ -1113,6 +1115,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     reviewDates.clear();
     const pending: LearnedAnswer[] = [];
     for (const a of learning.values()) {
+      // A verified auto-write is not a new user claim. Subsequent manual
+      // corrections are observed separately and remain reviewable.
+      if (a.source === 'extension' && !a.userEdited) continue;
       const check = classifyLearningEntry(a);
       if (check.alreadyKnown) continue;
       pending.push(a);
@@ -1138,7 +1143,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     } = frames);
     if (sessionActive && phase !== 'submitted' && phase !== 'unconfirmed') {
       const app = application();
-      learning.observe(allQuestions, app);
+      learning.observe(allQuestions, app, 'website', new Set());
     }
 
     // Handle post-navigation or post-submission outcome transitions.
@@ -1183,8 +1188,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         lastSubmissionOutcome = outcome;
         const p = primaryFrame(frameResults);
         const title =
-          p?.optionalContext?.jobTitle || knownJobTitle || p?.title || sanitizeLocation(activeTabUrl);
-        const company = p?.optionalContext?.company || knownCompany || '';
+          knownJobTitle || p?.optionalContext?.jobTitle || p?.title || sanitizeLocation(activeTabUrl);
+        const company = knownCompany || p?.optionalContext?.company || '';
         const submittedAt = new Date().toISOString();
         submittedMeta = {
           title,
@@ -1469,9 +1474,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         drafts.delete(item.key);
         if (response?.result)
           learning.observe(
-            (response.result as UniversalExtractionResult).questions,
+            (response.result as UniversalExtractionResult).questions.filter(q => q.controlKey === item.key),
             application(),
-            'extension'
+            item.evidence?.includes('profile:phone') && /whats\s*app/i.test(item.label) ? 'website' : 'extension'
           );
       } else {
         outcomes.set(item.key, {
@@ -1610,7 +1615,19 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     if (result?.ok) await chrome.tabs.update(tabId, { active: true }).catch(() => {});
     else onStatus(result?.reason || 'This question could not be located. Complete it directly on the website.');
   }
-  const renderUnansweredCard = questionEditor({ validationErrors, aiSuggestions, focus: focusQuestion, copyText });
+  const renderUnansweredCard = questionEditor({
+    validationErrors, aiSuggestions, focus: focusQuestion, copyText,
+    confirmPhone: async (q, item) => {
+      const field = allDetectedFields.find(f => f.key === item.key);
+      if (!field || field.existingValue || !plan.includes(item) || q.isConsent || activeFills.has(item.key)) return;
+      confirmingPhone.set(item.key, item.value);
+      try {
+        await fillValueDirect(q, item, field, item.value, [], false);
+      } finally {
+        confirmingPhone.delete(item.key);
+      }
+    }
+  });
 
   function renderResumeUploadCard(entry: ResumeUploadRow): HTMLElement {
     const card = document.createElement('div');
@@ -1982,8 +1999,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
     if (phase === 'submitted') {
       footer.hidden = true;
-      output.append(
-        submissionReview({
+      const confirmation = submissionReview({
           lastSubmissionOutcome,
           meta: submittedMeta,
           reviewAnswers,
@@ -2004,8 +2020,13 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             if (savingLearning) return;
             finishPostSubmission('Answers were not saved.');
           }
-        })
-      );
+        });
+      if (!reviewAnswers.length && !savingLearning) {
+        receipt = confirmation;
+        finishPostSubmission('', true);
+        return;
+      }
+      output.append(confirmation);
       emitState();
       return;
     }
@@ -2078,6 +2099,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
 
     if (!sessionActive) {
       footer.hidden = true;
+      if (receipt) output.append(receipt);
       if (!dashboardLoaded) loadDashboardSummary();
       const shell = document.createElement('div');
       shell.className = ctx.isExpandedView ? 'dashboard-shell' : 'af-empty';
@@ -2615,8 +2637,10 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     restoreFocus();
   }
 
-  function finishPostSubmission(message = '') {
+  function finishPostSubmission(message = '', keepReceipt = false) {
+    if (!keepReceipt) receipt = undefined;
     const completedTabId = activeTabId;
+    if (!ctx.isExpandedView) ctx.targetTabId = undefined;
     learningSessionCompleted = true;
     reviewAnswers = [];
     reviewSelected.clear();
@@ -2627,9 +2651,11 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     learningError = '';
     learning.clear();
     clearSessionState('idle');
-    void clearTabSession(completedTabId).catch(() => {});
+    void clearTabSession(completedTabId, activeTabUrl).catch(() =>
+      onStatus('Could not clear this tab’s saved scan. Stop the scan if it reopens.'));
     loadDashboardSummary();
     render();
+    ctx.onNavigate?.('detect');
     if (message) onStatus(message);
   }
 
@@ -2709,6 +2735,8 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
             reviewConflicts.add(a.key);
             continue;
           }
+          // Keep this row available for retry until the storage read also succeeds.
+          [answers, savedState] = await Promise.all([approvedAnswers(), load()]);
           savedCount++;
           reviewAnswers = reviewAnswers.filter((x) => x.key !== a.key);
           reviewSelected.delete(a.key);
@@ -2726,18 +2754,6 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           break;
         }
       }
-      if (savedCount > 0) {
-        // Verify persisted storage and refresh in-memory state for subsequent applications.
-        try {
-          [answers, savedState] = await Promise.all([approvedAnswers(), load()]);
-        } catch (e) {
-          storageFailed = true;
-          learningError =
-            e instanceof Error && e.message
-              ? `Could not verify saved answers: ${redactSecrets(e.message)}`
-              : 'Could not verify saved answers. Please retry.';
-        }
-      }
       if (storageFailed) return;
       if (onlyKey) {
         if (!reviewAnswers.length) {
@@ -2747,7 +2763,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       }
       // Always finish the learning flow on Yes, remember when storage succeeded:
       // unresolved conflicts keep their existing saved values and never trap the user.
-      const totalConflicts = skippedConflicts + reviewConflicts.size;
+      const totalConflicts = Math.max(skippedConflicts, reviewConflicts.size);
       const msg =
         savedCount > 0 && totalConflicts === 0 && skippedInvalid === 0
           ? 'Answers saved successfully.'
@@ -2784,11 +2800,14 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     return webTabs[0] || active;
   }
 
-  async function startScan(opts?: { keepPhase?: WorkflowPhase; isStepTransition?: boolean }) {
+  async function startScan(opts?: { keepPhase?: WorkflowPhase; isStepTransition?: boolean; automatic?: boolean }) {
+    const epoch = scanGeneration;
+    if (savingLearning || phase === 'submitted' || (opts?.isStepTransition && !sessionActive)) return;
     permissionBlockedOrigin = undefined;
     permissionCanRequest = false;
     permissionMessage = '';
     if (!opts?.isStepTransition) {
+      receipt = undefined;
       phase = 'scanning';
       onStatus('');
       render();
@@ -2800,6 +2819,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         opts?.isStepTransition && activeTabId !== undefined
           ? await chrome.tabs.get(activeTabId)
           : await resolveTargetTab();
+      if (epoch !== scanGeneration || learningSessionCompleted && opts?.isStepTransition) return;
       if (!tab?.id) {
         phase = 'idle';
         onStatus('Open a webpage tab to scan.');
@@ -2825,6 +2845,15 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         await stopScan(true);
       }
 
+      if (opts?.automatic && await completedPage(tab.id, tab.url)) {
+        phase = 'idle';
+        render();
+        return;
+      }
+      if (!opts?.isStepTransition) {
+        learningSessionCompleted = false;
+        await chrome.storage.session.remove(completedKey(tab.id));
+      }
       const prevUrl = activeTabUrl;
       activeTabId = tab.id;
       activeTabUrl = tab.url || '';
@@ -3052,7 +3081,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
   async function stopScan(silent = false, nextPhase: WorkflowPhase = 'stopped') {
     const tabId = activeTabId;
     const fIds = [...frameResults.keys()];
-    if (activeSessionId && allQuestions.length) await saveAiLedger(aiPageKey()).catch(() => {});
+    // Move to a terminal phase before awaiting any I/O. Otherwise late
+    // extraction events can start a second submission review.
+    if (activeSessionId && allQuestions.length) void saveAiLedger(aiPageKey()).catch(() => {});
     if (nextPhase === 'submitted' && learningSessionCompleted) return;
     queueSessionSnapshot(
       nextPhase === 'submitted' ? 'submitted' : nextPhase === 'unconfirmed' ? 'unconfirmed' : 'stopped'
@@ -3068,6 +3099,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     const persisted = persistSessionMeta(true, true);
     clearSessionState(nextPhase);
     const stopGen = scanGeneration;
+    if (nextPhase === 'submitted') render();
     if (tabId !== undefined) {
       void chrome.runtime.sendMessage({ type: 'applypilot:clear-step-nav', tabId }).catch(() => {});
       await Promise.all(
@@ -3206,7 +3238,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
           const sent = selected.find((p) => p.key === r.key);
           if (sent) {
             outcomes.set(r.key, {
-              value: sent.value,
+              value: r.ok ? sent.matchedOption || sent.value : sent.value,
               ok: r.ok,
               reason: r.reason,
               uploadStage: r.uploadStage,
@@ -3294,6 +3326,17 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       if (!sessionActive || msg.sessionId !== activeSessionId || sender.tab?.id !== activeTabId) return;
       const fId = sender.frameId ?? msg.frameId ?? 0;
       const frame = msg.result as UniversalExtractionResult;
+      if (frame.application?.identity === frameResults.get(fId)?.application?.identity) {
+        const edits = new Set<string>(msg.userEdits || []);
+        // The user can submit while the panel is still awaiting readback.
+        // Capture explicit confirmations only if the website reports the exact number.
+        for (const q of frame.questions) {
+          if (q.controlKey && q.currentValue && confirmingPhone.get(q.controlKey) === q.currentValue)
+            edits.add(q.controlKey);
+        }
+        if (edits.size) learning.observe(frame.questions.filter(q => q.controlKey && edits.has(q.controlKey)),
+          application(), 'website', edits);
+      }
       if (frame.application && Array.isArray(msg.editedKeys) && fId === primaryFrame(frameResults)?.diagnostics.frameId) {
         for (const q of frame.questions) {
           if (!q.controlKey || !msg.editedKeys.includes(q.controlKey) || q.isConsent) continue;
@@ -3454,7 +3497,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
         void panelWindow.then((id) => {
           if (target.windowId !== undefined && target.windowId !== id) return;
           ctx.targetTabId = target.tabId;
-          void startScan();
+          void startScan({ automatic: true });
         });
       }
     }
@@ -3505,6 +3548,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       aiSuggestions.clear();
       void Promise.all([load(), approvedAnswers()])
         .then(([s, a]) => {
+          if (!sessionActive) return;
           savedState = s;
           answers = a;
           syncPage();
@@ -3544,7 +3588,7 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
     render();
   });
   if (ctx.autoActivate) {
-    void startScan();
+    void startScan({ automatic: true });
   } else {
     render();
   }
@@ -3564,9 +3608,9 @@ export function mountScanner(container: HTMLElement, ctx: ScannerContext, onStat
       await aiLedgerWrite;
       await waitForApplicationSessionWrites();
       const keys = Object.keys(await chrome.storage.session.get()).filter((k) =>
-        k.startsWith('applypilotTab:')
+        k.startsWith('applypilotTab:') || k.startsWith('applyzenCompleted:') || k.startsWith('applypilotStep:')
       );
-      await chrome.storage.session?.remove(['applypilotAiPageLedger', 'applypilotSessionMeta', ...keys]);
+      await chrome.storage.session?.remove(['applypilotAiPageLedger', 'applypilotSessionMeta', 'applypilotActivation', ...keys]);
     },
     suspendForCollapse,
     getTargetTabId: () => activeTabId,

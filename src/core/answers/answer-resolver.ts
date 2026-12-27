@@ -1,3 +1,4 @@
+import { pending } from '../../features/profile/claim-review';
 import { applicationFact, confirmsEmployment } from '../questions/application-facts';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { DetectedField } from '../questions/field-classifier';
@@ -161,6 +162,8 @@ function resolveCandidateValue(
       return knowledge.name.trim() ? { value: knowledge.name.trim(), displayValue: knowledge.name.trim() } : null;
     case 'firstName':
       return nameInfo.firstName ? { value: nameInfo.firstName, displayValue: nameInfo.firstName } : null;
+    case 'middleName':
+      return knowledge.middleName?.trim() ? { value: knowledge.middleName.trim(), displayValue: knowledge.middleName.trim() } : null;
     case 'lastName':
       return nameInfo.lastName ? { value: nameInfo.lastName, displayValue: nameInfo.lastName } : null;
     case 'email':
@@ -201,9 +204,9 @@ function resolveCandidateValue(
         field.label
       );
       const val =
-        opts.hasCountryCodeField && !wantsFullIntl && phoneParts.callingCode && phoneParts.national
-          ? phoneParts.national
-          : raw;
+        (opts.hasCountryCodeField || field.autocomplete === 'tel-national') && !wantsFullIntl && phoneParts.callingCode && phoneParts.national
+          ? phoneParts.national.replace(/\D/g, '')
+          : field.type === 'number' ? raw.replace(/\D/g, '') : raw;
       return { value: val, displayValue: val };
     }
     case 'city': {
@@ -442,6 +445,20 @@ export function buildFillPlan(
   const hasCountryCodeField =
     opts.hasCountryCodeField ?? fields.some((f) => f.status !== 'ignored' && f.canonical === 'phoneCountryCode');
   const effOpts: MatchOptions = { ...opts, hasCountryCodeField };
+  // Independently confirmed facts remain usable when another extraction is pending.
+  if (pending(knowledge.provenance.firstName) || pending(knowledge.provenance.lastName)) {
+    const independent = { ...knowledge };
+    if (pending(knowledge.provenance.firstName)) delete independent.firstName;
+    if (pending(knowledge.provenance.lastName)) delete independent.lastName;
+    if (!resolveNameParts(independent).uncertain) knowledge = independent;
+  }
+  const verifiedSkills = knowledge.skills.filter((_, i) =>
+    !pending(knowledge.provenance['skills.' + i] || knowledge.provenance.skills));
+  if (verifiedSkills.length && verifiedSkills.length !== knowledge.skills.length) {
+    knowledge = { ...knowledge, skills: verifiedSkills, provenance: Object.fromEntries(
+      Object.entries(knowledge.provenance).filter(([p]) => p !== 'skills' && !p.startsWith('skills.'))
+    ) };
+  }
   const nameCheck = resolveNameParts(knowledge);
   for (const field of fields) {
     // Never surface passwords, hidden inputs, buttons or CAPTCHAs in the user UI.
@@ -548,6 +565,7 @@ export function buildFillPlan(
     const paths: Record<string, string> = {
       fullName: 'name',
       firstName: 'name',
+      middleName: 'middleName',
       lastName: 'name',
       email: 'email',
       phone: 'phone',
@@ -597,7 +615,10 @@ export function buildFillPlan(
     if (path === 'education' && educationRow >= 0) path += '.' + educationRow + '.' + part;
     if (path === 'location' && part !== 'location' && part !== 'street') path += '.' + part;
     if ((part === 'firstName' || part === 'lastName') && knowledge[part]) path = part;
-    const directlyReviewed = ['user-reviewed', 'user-provided'].includes(knowledge.provenance[path]?.origin);
+    if (part === 'street' && knowledge.location.street) path = 'location.street';
+    if (['company','role','experienceSummary'].includes(part || '') && knowledge.experience.length === 1)
+      path = 'experience.0.' + (part === 'experienceSummary' ? 'responsibilities' : part);
+    const directlyReviewed = ['user-reviewed', 'user-provided', 'ai-generated-and-user-approved'].includes(knowledge.provenance[path]?.origin);
     const unreviewed =
       path &&
       Object.entries(knowledge.provenance).some(

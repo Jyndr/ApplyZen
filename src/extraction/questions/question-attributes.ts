@@ -26,6 +26,22 @@ export function detectRequired(
     if (el.required) return 'required';
   }
   if (el.getAttribute('aria-required') === 'true') return 'required';
+  // Accessible-name cleanup often drops aria-hidden stars. Inspect only
+  // associated labels, including labels that wrap the control.
+  const labels = Array.from((el as HTMLInputElement).labels || []);
+  for (const id of (el.getAttribute('aria-labelledby') || '').split(/\s+/)) {
+    const ref = id && el.ownerDocument.getElementById(id);
+    if (ref) labels.push(ref as HTMLLabelElement);
+  }
+  if (labels.some(label => {
+    const raw = label.textContent?.trim() || '';
+    return !/\b(?:optional|not required)\b/i.test(raw) &&
+      (/^[*✱∗]|[*✱∗]\s*:?$|\brequired\)?\s*:?$/i.test(raw) ||
+        label.matches('.required,.mandatory,[data-required="true"]') ||
+        !!label.querySelector('.required,.mandatory,[aria-label="required" i]'));
+  })) return 'required';
+  const wrapper = el.closest('[data-required="true"],.required,.mandatory,[aria-required="true"]');
+  if (wrapper && ownControlCount(wrapper) === 1) return 'required';
   // Only check container-level required markers when the container owns a single logical field/group.
   // Never let one required field (or a form-wide "Required fields" header) taint optional siblings like Preferred Name or LinkedIn.
   if (container) {

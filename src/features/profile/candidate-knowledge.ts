@@ -33,6 +33,7 @@ export type Section = keyof typeof entryFields;
 export type Knowledge = {
   name: string;
   firstName?: string;
+  middleName?: string;
   lastName?: string;
   email: string;
   phone: string;
@@ -83,6 +84,7 @@ export function normalizeKnowledge(input?: Partial<Knowledge>): Knowledge {
   return {
     name: str(input.name),
     ...(str(input.firstName) ? { firstName: str(input.firstName) } : {}),
+    ...(str(input.middleName) ? { middleName: str(input.middleName) } : {}),
     ...(str(input.lastName) ? { lastName: str(input.lastName) } : {}),
     email: str(input.email),
     phone: str(input.phone),
@@ -116,6 +118,7 @@ const citation = z.object({
 export const knowledgeSchema = z.object({
   name: text,
   firstName: text.optional(),
+  middleName: text.optional(),
   lastName: text.optional(),
   email: z.union([z.literal(''), z.email()]),
   phone: text,
@@ -154,7 +157,7 @@ export function mergeKnowledge(saved: Knowledge, incoming: Knowledge) {
     const { sourceId, sourceHash, method, explicit, uncertain, excerpt } = evidence;
     (saved.otherSources ??= []).push({ sourceId, sourceHash, method, explicit, uncertain, excerpt });
   }
-  for (const field of ['name', 'firstName', 'lastName', 'email', 'phone'] as const) {
+  for (const field of ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'] as const) {
     if (!result[field]) {
       if (!incoming[field]) continue;
       result[field] = incoming[field] || '';

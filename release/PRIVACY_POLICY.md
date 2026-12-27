@@ -1,56 +1,40 @@
-# ApplyZen Privacy Policy
+# ApplyZen privacy policy
 
-**Effective date:** December 26, 2026  
-**Product:** ApplyZen browser extension (Manifest V3, version `1.0.0`)
+ApplyZen 1.0.0 · Updated 27 December 2026
 
-> **Publisher note:** Host this policy at a public HTTPS URL and replace `[PUBLISHER_CONTACT_EMAIL]` with your support email before submitting to the Chrome Web Store.
+ApplyZen helps you review and complete job applications. It has no ApplyZen account server, advertising, telemetry service or data broker integration. It uses information from browser APIs for application assistance, local history and the features you choose. It does not sell your information or use it for advertising.
 
-## Overview
+## What stays on your device
 
-ApplyZen helps job seekers complete and review job applications using their own browser-local profile and optional bring-your-own-key (BYOK) AI assistance. ApplyZen has **no developer-operated backend**, **no analytics or telemetry**, **no advertising**, and **does not sell or share user data with data brokers**.
+ApplyZen stores the following in the current browser profile, without browser sync or password-based encryption.
 
-## Data stored locally in your browser
+- Your candidate profile, education, skills, experience, preferences, notes, project reports, document text, source references, cached interpretations and approved reusable answers.
+- Settings, local usage counters, application history and up to 50 application sessions. Session records can include page addresses, questions, drafts, filled answers, validation results and submission evidence. Skipping learning keeps answers out of reusable memory. It does not delete application history.
+- Your selected provider, model and API key. The key is saved in local extension storage so it can work across restarts. Access to local and session storage is restricted to trusted extension contexts. The service worker uses the key to authenticate directly to the selected provider. The extension excludes the saved key from messages to websites and content scripts, diagnostic output and profile exports. Older encrypted keys require the previous password once for migration.
+- Original PDF, DOCX or TXT files in IndexedDB. The extension keeps these separately so you can download or attach the original file.
 
-All candidate data stays in your browser profile unless you choose to connect an external AI provider and consent to sharing:
+Temporary tab and review information is held in memory and browser session storage. Closing the panel can discard unsaved edits. Someone with access to your browser profile or device may be able to read stored information, including the provider key. Keep downloaded files and profile exports private.
 
-- **Candidate profile and knowledge (`chrome.storage.local`):** contact details, education, work experience, projects, skills, achievements, links, preferences, notes, saved reusable answers, application session history, cached résumé interpretation records, local usage counters, and extension settings. **Stored unencrypted** within your browser profile.
-- **Original résumés (`IndexedDB`, `applypilot-files/resumes`):** exact uploaded PDF, DOCX, or TXT files stored for selection, attachment, and download. **Stored unencrypted** within your browser profile.
-- **Saved AI API key (`chrome.storage.local`):** stored persistently in this browser profile so you only enter it once. **Stored without password-based encryption** (not synced across devices). Access is restricted to trusted extension contexts (`TRUSTED_CONTEXTS`); keys are never exposed to webpages, content scripts, logs, error messages, or exported JSON. Older password-encrypted keys are migrated once using your previous password.
-- **Temporary session state (`chrome.storage.session`):** active tab/step metadata and temporary review state. Cleared when the browser restarts.
+## What the application website receives
 
-Anyone with access to your browser profile or exported JSON files can read local browser storage. This storage model is convenient and does not provide the same protection against local device access as password-based encryption.
+When you activate ApplyZen on a tab, it reads visible questions, options, form values, instructions, job information and page changes needed for assistance, progress and submission detection. It uses the storage, sidePanel, activeTab and scripting permissions. It may ask for optional access to a particular website or AI provider origin. There are no required host permissions at install time.
 
-## Data sent to external AI providers (BYOK only)
+Automatic filling can place reviewed details, approved answers, validated AI drafts or a compatible original résumé into the site. The site can read, save or upload that information immediately, even before final submission. Activate ApplyZen only on sites you trust. You can stop the scan or turn off automatic filling. ApplyZen leaves passwords, verification challenges, consent decisions and final submission to you. Review all answers and attachments before submitting.
 
-AI features are optional and use **your own API key** for one provider you choose:
+## What an AI provider receives
 
-- **Google Gemini:** `https://generativelanguage.googleapis.com`
-- **OpenAI:** `https://api.openai.com`
-- **OpenRouter:** `https://openrouter.ai`
+First-time setup requires a provider and your own API key. The extension contacts Google Gemini (generativelanguage.googleapis.com), OpenAI (api.openai.com) or OpenRouter (openrouter.ai) over HTTPS for model discovery, connection testing and requested assistance. OpenRouter may route requests to another model provider. The provider's data use, retention, regional availability, quotas and billing terms apply. A free tier can have different data-use terms from a paid tier.
 
-Requests are sent **directly from the extension's trusted service worker** to your selected provider only when you authorize them:
+Choosing a new résumé for interpretation authorizes sending up to 10,000 characters of extracted text to your configured provider. The original binary is kept out of this request. The extension attempts to redact common email, phone, payment card and ID patterns. Names, work history and other identifying text can remain. Review your document before choosing it. A matching local interpretation can be reused. Reviewing a saved extraction locally does not initiate a new interpretation request.
 
-- **Résumé interpretation:** sends up to 10,000 characters of minimized extracted text (with common email, phone, card, and ID patterns redacted before sending).
-- **Application question assistance:** requires your explicit data-sharing consent for the selected provider. Sends detected non-sensitive questions, options, instructions, job context, and only relevant retrieved evidence excerpts (up to 5 evidence entries and 2 prior approved answers per question). Standalone general technical questions omit candidate evidence and job context.
-- **Never sent to AI providers:** passwords, OTP/verification codes, CAPTCHAs, government/tax IDs, payment details, protected demographics, legal consent fields, raw API keys, or unreviewed sensitive personal identifiers.
+Application assistance requires separate page-sharing permission for the chosen provider. Eligible requests may contain question text, options, constraints, job or company context, selected website answers and relevant excerpts from your profile, approved answers, projects or résumé. A selected older résumé may be interpreted first if it has no cached result. The extension filters recognized sensitive fields and instruction-like content. Automated filters can miss personal information in free text or website content. Provider requests go directly from the extension worker to the provider. ApplyZen has no intermediary server.
 
-Your chosen provider's privacy policy, retention terms, and billing apply to requests sent with your key.
+## Your controls
 
-## Website access and permissions
+Use Settings to manage the key, sharing and automatic filling. You can revoke site permissions through the browser. Removing a key does not cancel a provider account or revoke the key with its issuer.
 
-- ApplyZen stays dormant until you click the toolbar icon or explicitly grant access to an origin.
-- Permissions requested: `storage`, `sidePanel`, `activeTab`, `scripting`, and optional per-origin HTTP/HTTPS host access (requested only at runtime for a site or your selected AI provider).
-- ApplyZen reads visible form controls on the authorized tab to detect questions, fill verified or validated values, and verify the resulting field state. It **never** submits applications automatically.
-
-## Export and deletion
-
-- **Export:** In **Settings → Data & privacy → Export profile JSON**, export `applyzen-data.json` containing candidate data, saved answers, and history (credentials and original résumé binaries are excluded; download originals separately in **Resumes**).
-- **Delete:** Use **Delete all data** to permanently erase local ApplyZen data, stored résumés, saved answers, history, and API credentials from the browser profile. Previously downloaded files and data already sent to an external AI provider are unaffected.
-
-## Chrome Web Store Limited Use
-
-ApplyZen's use of information received from browser APIs adheres to the Chrome Web Store User Data Policy, including Limited Use requirements. Data is used solely to provide and improve the user-facing application-assistance features inside your browser.
+Under **Settings → Data & privacy**, **Export profile JSON** downloads candidate data, including document text, saved answers and local application history. It excludes the saved provider credential and original file bytes. Download originals separately from **Resumes**. Use **Delete all data** to erase local ApplyZen records and originals. This does not remove downloads, website submissions, provider records or browser permission grants.
 
 ## Contact
 
-For privacy or support inquiries, contact `[PUBLISHER_CONTACT_EMAIL]`.
+For privacy or support inquiries, contact [PUBLISHER_CONTACT_EMAIL].

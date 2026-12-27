@@ -54,7 +54,7 @@ export type ResumeIntelligenceRecord = {
   model?: string;
   revision?: string;
 };
-const scalar = new Set(['name', 'firstName', 'lastName', 'email', 'phone']);
+const scalar = new Set(['name', 'firstName', 'middleName', 'lastName', 'email', 'phone']);
 const location = new Set(['country', 'state', 'city', 'postalCode', 'street']);
 const rowFields: Record<string, Set<string>> = {
   links: new Set(['type', 'url']),
@@ -92,7 +92,7 @@ export function validateResumeResult(
     uniquePaths.set(path, value);
   }
   const words = (value: string) => value.toLocaleLowerCase().match(/[\p{L}\p{M}’'-]+/gu) || [];
-  for (const fact of result.facts.filter(f => f.path === 'firstName' || f.path === 'lastName')) {
+  for (const fact of result.facts.filter(f => f.path === 'firstName' || f.path === 'middleName' || f.path === 'lastName')) {
     const sourceWords = ' ' + words(fact.sourceExcerpt).join(' ') + ' ';
     if (!sourceWords.includes(' ' + words(fact.value).join(' ') + ' '))
       throw Error('Name component splits a word in the resume. Preserve the full name for review.');
@@ -342,7 +342,7 @@ export function mergeResumeSuggestions(saved: Knowledge, result: ResumeResult, s
     const evidence = { origin: 'ai-generated' as const, method: 'ai' as const, sourceId: source.id, sourceHash: source.hash, excerpt: fact.sourceExcerpt, uncertain: fact.uncertain,
       explicit: !fact.uncertain && fact.sourceExcerpt.includes(fact.value) };
     if (scalar.has(fact.path)) {
-      const key = fact.path as 'name' | 'firstName' | 'lastName' | 'email' | 'phone';
+      const key = fact.path as 'name' | 'firstName' | 'middleName' | 'lastName' | 'email' | 'phone';
       if (!next[key]) {
         next[key] = fact.value;
         next.provenance[key] = evidence;

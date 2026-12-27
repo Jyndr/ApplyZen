@@ -172,15 +172,25 @@ export async function applyFill(
   doc: Document,
   items: FillPayloadItem[],
   externalLocators: Map<string, Element[]>,
-  externalAdapters: Map<string, WidgetAdapter>
+  externalAdapters: Map<string, WidgetAdapter>,
+  stillActive: () => boolean = () => true
 ): Promise<FillResultItem[]> {
   const resolveEls = (key: string) => externalLocators.get(key);
   const resolveAdapter = (key: string, explicit?: WidgetAdapter) => explicit || externalAdapters.get(key);
   const results: FillResultItem[] = [];
 
+  // Earlier events within this batch can repurpose a later target. Check
+  // its live label and input metadata before dispatching any value there.
+  const signature = (el: Element) => JSON.stringify([el.id, el.getAttribute('type'),
+    el.getAttribute('role'), el.getAttribute('name'), el.getAttribute('autocomplete'),
+    labelFromElement(el, doc).label]);
+  const bindings = new Map<Element, string>();
   const targetEls = new Set<Element>();
   for (const item of items) {
-    for (const el of resolveEls(item.key) || []) targetEls.add(el);
+    for (const el of resolveEls(item.key) || []) {
+      targetEls.add(el);
+      bindings.set(el, signature(el));
+    }
   }
   // Snapshot unrelated non-sensitive controls before filling to detect collateral mutations.
   const unrelatedSnapshot = new Map<Element, string>();
@@ -209,7 +219,8 @@ export async function applyFill(
       adapter === 'select2' ? els.find((e) => e.classList?.contains('select2-container')) : undefined;
     const visCheckTarget = select2Visual || first;
     if (
-      !first.isConnected ||
+      !stillActive() || !first.isConnected ||
+      els.some(el => bindings.get(el) !== signature(el)) ||
       !isVisible(visCheckTarget, doc.defaultView || window) ||
       first.matches(':disabled,[readonly],[aria-disabled="true"]')
     ) {
@@ -537,7 +548,8 @@ export async function applyFill(
     const adapter = resolveAdapter(item.key, item.widgetAdapter);
     const els = resolveEls(result.key);
     const el = els?.[0];
-    const targetMatched = !!el?.isConnected;
+    const targetMatched = !!el?.isConnected && stillActive() &&
+      (adapter || item.file ? true : bindings.get(el) === signature(el));
     if (!result.ok) {
       result.verification = {
         targetMatched,
@@ -560,9 +572,18 @@ export async function applyFill(
       valueApplied = selected.length === wanted.length && wanted.every((v) => selected.includes(v));
       accepted &&= valueApplied;
     } else if (adapter) {
-      const has = hasExistingValue(el!);
-      valueApplied = has;
-      accepted &&= has;
+      const wanted = cleanLabel(item.matchedOption || item.value).toLowerCase();
+      if (!targetMatched) valueApplied = false;
+      else if (adapter === 'aria-listbox') {
+        valueApplied = Array.from(el!.querySelectorAll('[role="option"][aria-selected=true]'))
+          .some(option => cleanLabel(ariaOptionText(option)).toLowerCase() === wanted);
+      } else if (adapter === 'generic-combobox' || adapter === 'contenteditable') {
+        const value = el instanceof HTMLInputElement ? el.value : el!.textContent;
+        valueApplied = cleanLabel(value).toLowerCase() === wanted;
+      } else if (adapter === 'aria-checkbox') {
+        valueApplied = el!.getAttribute('aria-checked') === item.value;
+      } else valueApplied = hasExistingValue(el!);
+      accepted &&= valueApplied;
     } else if (el instanceof HTMLInputElement) {
       if (el.type === 'checkbox') {
         const boxes = els?.filter(

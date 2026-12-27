@@ -1,3 +1,5 @@
+import { localizedContactToken } from '../core/questions/localized-contact';
+
 // Shared security, redaction, prompt-injection sanitization, and field-sensitivity guards.
 // All webpage content, job descriptions, labels, options, and imported documents are untrusted data.
 
@@ -89,7 +91,7 @@ export const HARD_SENSITIVE_RE =
  * These are handled locally with deterministic exact lookup (and safely redacted if ever referenced).
  */
 export const DIRECT_PII_RE =
-  /\b(?:e[- ]?mail|phone|mobile|cell(?:\s+phone)?|telephone|whatsapp|street(?:\s+address)?|residential address|mailing address|permanent address|first name|last name|full name|legal name|given name|family name|surname)\b/i;
+  new RegExp(localizedContactToken.source + '|' + /\b(?:e[- ]?mail|phone|mobile|cell(?:\s+phone)?|telephone|whatsapp|street(?:\s+address)?|residential address|mailing address|permanent address|first name|forename|middle name|last name|full name|legal name|given name|family name|surname)\b/.source, 'i');
 
 /**
  * Sensitive legal / compensation questions that must NEVER be fabricated or guessed by AI.
@@ -102,4 +104,4 @@ export const RESTRICTED_PERSONAL_RE =
  * Broad legacy sensitive pattern kept for backwards-compatible endpoints and strict tests.
  */
 export const LEGACY_SENSITIVE_RE =
-  /\b(password|passcode|otp|verification code|captcha|social security|ssn|passport|credit card|cvv|bank account|routing number|date of birth|birthdate|gender|disability|race|ethnicity|veteran|medical|health|consent|agree to terms|signature|email|phone|mobile|address|postal code|zip code|first name|last name|full name|legal name|nationality|citizenship|salary|compensation|visa|sponsorship)\b/i;
+  new RegExp(localizedContactToken.source + '|' + /\b(password|passcode|otp|verification code|captcha|social security|ssn|passport|credit card|cvv|bank account|routing number|date of birth|birthdate|gender|disability|race|ethnicity|veteran|medical|health|consent|agree to terms|signature|email|phone|mobile|address|postal code|zip code|first name|forename|middle name|last name|full name|legal name|nationality|citizenship|salary|compensation|visa|sponsorship)\b/.source, 'i');

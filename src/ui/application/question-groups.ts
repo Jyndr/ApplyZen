@@ -48,7 +48,8 @@ export function groupQuestions({
   const generalIssues: ValidationIssue[] = [];
   for (const issue of allValidationIssues) {
     // Avoid painting empty required fields red before the user tries to advance/submit.
-    if (issue.source === 'native' && phase !== 'validation-failed') continue;
+    if (issue.source === 'native' && phase !== 'validation-failed' &&
+        !allDetectedFields.some(f => f.key === issue.fieldKey && f.existingValue)) continue;
     if (issue.fieldKey) {
       if (!issueByField.has(issue.fieldKey)) issueByField.set(issue.fieldKey, issue.message);
     } else {

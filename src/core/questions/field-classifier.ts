@@ -1,3 +1,4 @@
+import { localizedContact, localizedContactToken } from './localized-contact';
 import { applicationFact, isAcademicIdentifier } from './application-facts';
 import type { WidgetAdapter } from '../questions/widget-model';
 
@@ -7,6 +8,7 @@ export type FieldConfidence = 'high' | 'medium' | 'low';
 export type CanonicalField =
   | 'fullName'
   | 'firstName'
+  | 'middleName'
   | 'lastName'
   | 'salutation'
   | 'email'
@@ -51,6 +53,7 @@ export type CanonicalField =
 export const canonicalFieldLabels: Record<CanonicalField, string> = {
   fullName: 'Full name',
   firstName: 'First name',
+  middleName: 'Middle name',
   lastName: 'Last name',
   salutation: 'Salutation',
   email: 'Email',
@@ -156,6 +159,7 @@ export interface ScanSummary {
 const AUTOCOMPLETE_MAP: Record<string, CanonicalField> = {
   name: 'fullName',
   'given-name': 'firstName',
+  'additional-name': 'middleName',
   'family-name': 'lastName',
   email: 'email',
   tel: 'phone',
@@ -180,6 +184,8 @@ const CAPTCHA_RE =
   /\b(?:payment|credit card|debit card|card number|cvv|cvc|bank account|routing number|social security|ssn|passport|authentication|access token|api key|secret|password)\b|\b(?:captcha|recaptcha|hcaptcha|turnstile|cf-turnstile|verify you are human|security code|type below image text|anti-?bot|otp|one[- ]time password)\b/i;
 const AMBIGUOUS_LABEL_RE =
   /^(?:code|other|misc|id|ref|reference|value|field|input|answer|question|dynamic question|select|choose|option|text|info|details?)$/i;
+
+const GRADUATION_YEAR_RE = /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation|grad\s+yr)\b/i;
 
 const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: FieldConfidence; label: string }> =
   [
@@ -220,7 +226,7 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     },
     {
       field: 'email',
-      pattern: /\b(?:e\s*-?\s*mail(?:\s+address)?|correo\s+electr[oó]nico)\b/i,
+      pattern: /\be\s*-?\s*mail(?:\s+address)?\b/i,
       confidence: 'high',
       label: 'email alias'
     },
@@ -247,20 +253,26 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
     { field: 'salutation', pattern: /\bsalutation\b/i, confidence: 'high', label: 'salutation alias' },
     {
       field: 'firstName',
-      pattern: /^(?!.*\bpreferred\b).*\b(?:first\s+name|given\s+name|forename|pr[eé]nom|vorname)\b/i,
+      pattern: /^(?!.*\bpreferred\b).*\b(?:first\s+name|given\s+name|forename)\b/i,
       confidence: 'high',
       label: 'first name alias'
     },
     {
+      field: 'middleName',
+      pattern: /\b(?:middle|additional)\s+name\b(?!\s+initial)/i,
+      confidence: 'high',
+      label: 'middle name alias'
+    },
+    {
       field: 'lastName',
-      pattern: /\b(?:last\s+name|family\s+name|surname|nom\s+de\s+famille)\b/i,
+      pattern: /\b(?:last\s+name|family\s+name|surname)\b/i,
       confidence: 'high',
       label: 'last name alias'
     },
     {
       field: 'fullName',
       pattern:
-        /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|applicant\s+name|legal\s+name|nombre\s+completo|^name$)\b/i,
+        /^(?!.*\bpreferred\b).*\b(?:full\s+name|your\s+name|candidate\s+name|applicant\s+name|legal\s+name|^name$)\b/i,
       confidence: 'high',
       label: 'full name alias'
     },
@@ -343,6 +355,12 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
       label: 'work history'
     },
     {
+      field: 'graduationYear',
+      pattern: GRADUATION_YEAR_RE,
+      confidence: 'high',
+      label: 'graduation year alias'
+    },
+    {
       field: 'institution',
       pattern: /\b(?:university|college|clg\.?|school|institute(?:\s*\/\s*school)?|institution|alma\s+mater)\b/i,
       confidence: 'medium',
@@ -353,12 +371,6 @@ const ALIAS_RULES: Array<{ field: CanonicalField; pattern: RegExp; confidence: F
       pattern: /\b(?:degree|qualification|program\s+of\s+study)\b/i,
       confidence: 'medium',
       label: 'degree alias'
-    },
-    {
-      field: 'graduationYear',
-      pattern: /\b(?:graduation\s+year|passing\s+year|year\s+of\s+graduation|expected\s+graduation|grad\s+yr)\b/i,
-      confidence: 'high',
-      label: 'graduation year alias'
     },
     { field: 'gpa', pattern: /\b(?:cgpa|gpa|grade\s+point)\b/i, confidence: 'high', label: 'GPA/CGPA alias' },
     {
@@ -467,7 +479,7 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
   // Combined labels like "Mobile / WhatsApp number" still refer to the primary phone.
   const isCombinedPhoneWhatsApp =
     /\bwhats\s*app\b/i.test(question) &&
-    /\b(?:phone|mobile|cell|contact|telephone)\b/i.test(question) &&
+    /\b(?:phone|mobile|cell|contact|telephone)(?:\s+(?:no|number))?\s*(?:[\/&]|\bor\b)\s*whats\s*app\b|\bwhats\s*app\s*(?:[\/&]|\bor\b)\s*(?:phone|mobile|cell|contact|telephone)\b/i.test(raw.label) &&
     !/\b(?:alternate|alternative|secondary|backup|work|corporate|business|if\s+different|different)\b/i.test(
       question
     );
@@ -523,6 +535,16 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
     )
   )
     return defer('Requests an academic, institution, or cohort ranking rather than institution identity or GPA');
+
+  // An education record's name and graduation year cannot answer other attendance or date questions.
+  const prompt = label || raw.placeholder || '';
+  if (
+    /\b(?:universit(?:y|ies)|college|school|institute|institution|education|degree|graduation|enrol(?:l)?ment|admission)\b/i.test(prompt) &&
+    (/\b(?:dates?|months?|when|mm|dd)\b/i.test(prompt) ||
+      (/\byears?\b/i.test(prompt) && !GRADUATION_YEAR_RE.test(prompt)) ||
+      ['date', 'month', 'datetime-local'].includes(inputType))
+  )
+    return defer('Education date or duration needs a more specific answer');
 
   const fact = applicationFact(question);
   if (fact && (fact === 'availability' || (raw.options?.length && !raw.multiple)))
@@ -641,6 +663,12 @@ export function classifyField(raw: RawFieldDescriptor): DetectedField {
     };
   if (/\b(preferred|desired)\b.*\b(location|city|country|work|mode)\b|\bwork mode\b/i.test(question))
     return defer('Job preference — needs clarification');
+  const contactLabel = label || normalizeText(raw.placeholder);
+  if (localizedContactToken.test(contactLabel)) {
+    const canonical = localizedContact(contactLabel);
+    if (!canonical || inputType === 'file') return defer('Check whose contact information is requested');
+    return { ...raw, status: 'recognized', canonical, confidence: 'high', reason: 'Localized contact label' };
+  }
   for (const token of autoTokens) {
     const mapped = AUTOCOMPLETE_MAP[token];
     if (mapped) {
@@ -750,6 +778,7 @@ const CAREER_APP_SIGNALS = new Set<string>([
 const CONTACT_FIELDS = new Set<string>([
   'fullName',
   'firstName',
+  'middleName',
   'lastName',
   'email',
   'phone',

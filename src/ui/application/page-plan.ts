@@ -1,12 +1,15 @@
-import { findAnswers, type ApplicationContext } from '../../core/answers/answer-memory';
+import { HARD_SENSITIVE_RE } from '../../ai/security';
+import { contactMeaning, findAnswers, type ApplicationContext } from '../../core/answers/answer-memory';
 import {
   buildFillPlan,
   type FillPlanItem,
   type PostFillVerification,
   type UploadStage
 } from '../../core/answers/answer-resolver';
+import { answersEquivalent, splitInternationalPhone } from '../../core/answers/candidate-identity';
 import type { DetectedField } from '../../core/questions/field-classifier';
 import type { UniversalExtractionResult, UniversalQuestion } from '../../core/questions/question-model';
+import { pending } from '../../features/profile/claim-review';
 import type { Knowledge } from '../../features/profile/candidate-knowledge';
 import type { Source } from '../../features/profile/candidate-model';
 import { scopedKnowledge } from '../../features/resume/scoped-knowledge';
@@ -69,7 +72,20 @@ export function buildPagePlan({
     (f) => f.status !== 'ignored' && f.canonical === 'phoneCountryCode'
   );
 
-  const knowledge = scopedKnowledge(savedState?.knowledge || knowledgeDraft, active?.id);
+  let knowledge = scopedKnowledge(savedState?.knowledge || knowledgeDraft, active?.id);
+  // A phone or full name learned on a previous application can also back
+  // a split widget or name derivation. Never mutate the profile or infer
+  // contact facts from company-specific or stale answers.
+  for (const [key, label] of [['phone', 'Phone number'], ['name', 'Full name']] as const) {
+    if (!savedState || (knowledge[key] && !pending(knowledge.provenance[key]))) continue;
+    const values = findAnswers(label, context, answers, savedState)
+      .filter(m => !m.stale && m.answer.memory?.reuseScope === 'global-factual').map(m => m.answer.value);
+    if (!values[0] || !values.every(v => answersEquivalent(v, values[0], {
+        canonical: key, country: knowledge.location.country }))) continue;
+    knowledge = { ...knowledge, [key]: values[0], provenance: {
+      ...knowledge.provenance, [key]: { origin: 'user-provided' }
+    }};
+  }
   const fresh = buildFillPlan(allDetectedFields, knowledge, {
     resumeDocId: doc?.id,
     resumeName: doc?.name,
@@ -131,8 +147,19 @@ export function buildPagePlan({
       item.autoFillEligible = false;
     }
 
-    const candidates = savedState ? findAnswers(field.label, context, answers, savedState) : [];
-    const remembered = candidates.find((a) => !a.stale)?.answer;
+    const candidates = savedState && !HARD_SENSITIVE_RE.test(field.label) && !question?.isConsent
+      ? findAnswers(field.label, context, answers, savedState) : [];
+    const applicable = candidates.filter(a => !a.stale);
+    const remembered = applicable[0]?.answer;
+    const competing = remembered && applicable.some(a => !answersEquivalent(a.answer.value, remembered.value, {
+      canonical: field.canonical, label: field.label, country: knowledge.location.country
+    }));
+    const derivedName = (field.canonical === 'firstName' || field.canonical === 'lastName') &&
+      item.evidence?.includes('profile:name');
+    if (competing && !field.existingValue && (!item.autoFillEligible || derivedName)) {
+      return { ...item, status: 'manual', selected: false, autoFillEligible: false, decision: 'abstain',
+        note: 'Conflicting saved answers. Review the value before filling.' };
+    }
     const outdated = candidates.find((a) => a.stale);
 
     if (!remembered && outdated && !field.existingValue && !item.autoFillEligible && !item.isFile) {
@@ -149,14 +176,22 @@ export function buildPagePlan({
 
     if (
       remembered &&
-      !item.autoFillEligible &&
+      (!item.autoFillEligible || derivedName) &&
+      !question?.isConsent &&
+      !question?.isRepeatedGroup &&
       field.type !== 'file' &&
       !field.existingValue &&
       field.status !== 'ignored' &&
       field.canonical !== 'consent'
     ) {
       item.value = remembered.value;
-      item.displayValue = remembered.value;
+      if (contactMeaning(field.label) === 'phone-number' && hasCountryCodeField) {
+        const phone = splitInternationalPhone(item.value);
+        if (phone.callingCode) item.value = phone.national.replace(/\D/g, '');
+      }
+      item.displayValue = item.value;
+      item.note = undefined;
+      item.matchedOption = undefined;
       item.status =
         field.status === 'unsupported'
           ? 'manual'
@@ -223,7 +258,12 @@ export function buildPagePlan({
           autoFillEligible: false
         };
       }
-      if ((!outcome.ok || !verifiedOk) && (!field.existingValue || field.type === 'file')) {
+      if ((!outcome.ok || !verifiedOk) && field.existingValue && field.type !== 'file' &&
+          field.currentValue?.trim() !== outcome.value.trim()) {
+        outcomes.delete(item.key);
+        return item;
+      }
+      if (!outcome.ok || !verifiedOk) {
         const failReason =
           item.isFile && outcome.reason
             ? outcome.reason

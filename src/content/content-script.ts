@@ -145,20 +145,29 @@ if (!globalObj[FLAG]) {
     return result;
   }
 
+  // Serialize readback windows across panel, AI and automatic fills. Otherwise
+  // a second authorized edit looks like collateral damage to the first one.
+  let writing = Promise.resolve();
   const committed = new Set<Element>();
+  const typed = new Set<Element>();
   function emitUpdate(scanMode: 'incremental' | 'full' = 'incremental') {
     if (!active) return;
     try {
       const result = runExtraction(scanMode);
       if (!result) return;
       const editedKeys = result.questions.filter(q => q.controlKey && getUniversalLocators().elements.get(q.controlKey)?.some(el => [...committed].some(node => el === node || el.contains(node)))).map(q => q.controlKey);
+      const userEdits = result.questions.filter(q => q.controlKey && (editedKeys.includes(q.controlKey) ||
+        getUniversalLocators().elements.get(q.controlKey)?.some(el => [...typed].some(node => el === node || el.contains(node)))))
+        .map(q => q.controlKey);
       committed.clear();
+      typed.clear();
       void chrome.runtime
         .sendMessage({
           type: 'applypilot:extraction-update',
           sessionId,
           frameId,
           editedKeys,
+          userEdits,
           result
         })
         .catch(() => {
@@ -174,7 +183,10 @@ if (!globalObj[FLAG]) {
     const t = event.target;
     if (t instanceof Element && t.closest('[data-applypilot-indicator]')) return;
     const target = event.composedPath()[0];
-    if (event.isTrusted && target instanceof Element && event.type !== 'focusout') forgetGenerated(target);
+    if (event.isTrusted && target instanceof Element && event.type !== 'focusout') {
+      forgetGenerated(target);
+      typed.add(target);
+    }
     if (event.type === 'focusout' && !(target instanceof Element && target.matches('[contenteditable=true]'))) return;
     if (event.isTrusted && target instanceof Element &&
         (event.type === 'change' || (event.type === 'focusout' && target.matches('[contenteditable=true]'))))
@@ -396,6 +408,7 @@ if (!globalObj[FLAG]) {
 
   function stopMonitoring() {
     committed.clear();
+    typed.clear();
     active = false;
     sessionId = '';
     incrementalRescans = 0;
@@ -495,9 +508,13 @@ if (!globalObj[FLAG]) {
         sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
         return false;
       }
-      const scan = runExtraction('incremental');
-      void changeGenerated(msg, scan, getUniversalLocators().elements)
-        .then(result => sendResponse({ ...result, result: active ? runExtraction('incremental') : undefined }))
+      writing = writing.then(async () => {
+        if (!active || msg.sessionId !== sessionId || msg.applicationSession !== applicationContext(document).session)
+          return sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
+        const scan = runExtraction('incremental');
+        const result = await changeGenerated(msg, scan, getUniversalLocators().elements);
+        sendResponse({ ...result, result: active && msg.sessionId === sessionId ? runExtraction('incremental') : undefined });
+      })
         .catch(() => sendResponse({ ok: false, reason: 'Complete this field on the website.' }));
       return true;
     }
@@ -531,12 +548,20 @@ if (!globalObj[FLAG]) {
         sendResponse({ ok: false, reason: 'Application changed — click Rescan.' });
         return false;
       }
-      const { elements, adapters } = getUniversalLocators();
-      void applyFill(document, msg.items, elements, adapters)
-        .then((results) => {
-          const updated = active ? runExtraction('incremental') : undefined;
-          sendResponse({ ok: true, results, result: updated });
-        })
+      const requestedSession = sessionId;
+      writing = writing.then(async () => {
+        if (!active || requestedSession !== sessionId ||
+            (msg.applicationSession && msg.applicationSession !== applicationContext(document).session))
+          return sendResponse({ ok: false, reason: 'Application changed. Rescan before continuing.' });
+        // An application can change steps between planning and delivery,
+        // even with the same URL, form, DOM node and scan session.
+        runExtraction('incremental');
+        const { elements, adapters } = getUniversalLocators();
+        const results = await applyFill(document, msg.items, new Map(elements), new Map(adapters),
+          () => active && requestedSession === sessionId);
+        const updated = active && requestedSession === sessionId ? runExtraction('incremental') : undefined;
+        sendResponse({ ok: true, results, result: updated });
+      })
         .catch(() => sendResponse({ ok: false, reason: 'Autofill failed on this page.' }));
       return true;
     }

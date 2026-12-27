@@ -142,6 +142,7 @@ function sectionToKind(section: string, record?: unknown): KnowledgeItemKind {
   switch (section) {
     case 'name':
     case 'firstName':
+    case 'middleName':
     case 'lastName':
     case 'email':
     case 'phone':

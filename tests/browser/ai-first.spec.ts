@@ -134,7 +134,7 @@ test('simplified AI settings show honest status, keep auto-AI toggle on by defau
   });
 });
 
-test('compact resume extraction confirmation preserves AI-inferred status separately and keeps detailed excerpts in profile', async () => {
+test('bulk review lists source details and keeps explicitly excluded AI claims pending', async () => {
   await withRoute(jobUrl, '<h1>Engineer</h1><form><label>Why hire you?<textarea></textarea></label></form>', async (site, worker, extUrl) => {
     const state = sampleState();
     state.knowledge!.provenance = {
@@ -150,11 +150,12 @@ test('compact resume extraction confirmation preserves AI-inferred status separa
     const dialog = panel.locator('dialog.import-review');
     await expect(dialog).toBeVisible();
     await expect(dialog.locator('#review-title')).toHaveText('Review your extracted profile');
-    await expect(dialog).toContainText("We've extracted information from your resume");
+    await expect(dialog).toContainText('Uncheck anything');
     await expect(dialog).toContainText('Education');
     await expect(dialog).toContainText('Projects');
-    await expect(dialog.locator('input[type="checkbox"]')).toHaveCount(0);
-    await expect(dialog).toContainText('remain marked as inferred');
+    await expect(dialog).toContainText('StreamCache distributed cache');
+    await expect(dialog.locator('[data-path="education.0.institution"]')).toBeChecked();
+    for (const box of await dialog.locator('[data-path^="projects.0."]').all()) await box.uncheck();
     await expect(dialog.getByRole('button', { name: 'Go back and edit' })).toBeVisible();
     await dialog.getByRole('button', { name: 'Confirm and continue' }).click();
 
@@ -162,10 +163,11 @@ test('compact resume extraction confirmation preserves AI-inferred status separa
     const saved = await worker.evaluate(
       async () => ((await chrome.storage.local.get('candidate')).candidate as any).knowledge.provenance
     );
-    // General confirmation promotes resume-extracted to user-reviewed, NEVER silently verifying ai-generated claims!
+    // Explicit exclusions survive the entire save and reload.
     expect(saved['education.0'].origin).toBe('user-reviewed');
     expect(saved['projects.0'].origin).toBe('ai-generated');
 
+    await panel.locator('#open-profile-btn').click();
     // Detailed source excerpt remains accessible in profile management.
     await panel.locator('[data-section="projects"] > summary').click();
     await expect(panel.locator('[data-section="projects"]')).toContainText('StreamCache');
@@ -561,7 +563,7 @@ test('website choice unlocks a fit draft for review and native edits survive reo
             return {
               questionId: q.id,
               interpretation: { intent: 'Explain fit', requiredInformation: ['projects'], jobDependent: true, expectedFormat: 'paragraph', constraints: [] },
-              proposedAnswer: 'I built StreamCache using Redis, Kafka, and PostgreSQL, and I enjoy solving practical engineering problems.',
+              proposedAnswer: 'I built the Redis caching layer and Kafka background queue. StreamCache uses PostgreSQL.',
               answerType: 'contextual-narrative',
               supportingEvidenceIds: ['projects.0'].filter((id) => evIds.includes(id)).length ? ['projects.0'] : evIds.slice(0, 1),
               provenance: 'evidence-backed',

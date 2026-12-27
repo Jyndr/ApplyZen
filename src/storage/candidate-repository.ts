@@ -1,3 +1,4 @@
+import { reconcileReview } from '../features/profile/claim-review';
 import { knowledgeSchema, normalizeKnowledge } from '../features/profile/candidate-knowledge';
 import { emptyState, type State } from '../features/profile/candidate-model';
 import { canonicalSkill, unique } from '../features/profile/skill-catalog';
@@ -43,15 +44,36 @@ export async function load(): Promise<State> {
         const old = state.evidence[f];
         k.provenance[f] =
           old && old !== 'User entered / reviewed'
-            ? { origin: 'user-reviewed', sourceId: old }
+            ? { origin: 'resume-extracted', sourceId: old }
             : { origin: 'user-provided' };
       }
     state.knowledge = k;
   }
+  const k = state.knowledge;
+  for (const key of ['name', 'email', 'phone'] as const) {
+    const old = state.evidence[key];
+    if (!k[key] && state.profile[key] && old === 'User entered / reviewed' && !k.provenance[key]) {
+      k[key] = state.profile[key];
+      k.provenance[key] = { origin: 'user-reviewed' };
+    }
+  }
+  reconcileReview(k);
   return state;
 }
 export async function save(state: State) {
-  await chrome.storage.local.set({ candidate: { ...state, updatedAt: new Date().toISOString() } });
+  await navigator.locks.request('applyzen-candidate-write', async () => {
+    const current = (await chrome.storage.local.get('candidate')).candidate as State | undefined;
+    if (current?.updatedAt !== state.updatedAt) {
+      const error = Error('Profile changed in another view. Reopen the latest profile before saving your edits.');
+      error.name = 'StaleProfileError';
+      throw error;
+    }
+    const updatedAt = new Date(Math.max(Date.now(), (Date.parse(state.updatedAt || '') || 0) + 1)).toISOString();
+    await chrome.storage.local.set({ candidate: { ...state, updatedAt } });
+    const persisted = (await chrome.storage.local.get('candidate')).candidate as State | undefined;
+    if (persisted?.updatedAt !== updatedAt) throw Error('Could not verify the saved profile.');
+    state.updatedAt = updatedAt;
+  });
 }
 export async function storageBytes() {
   try {

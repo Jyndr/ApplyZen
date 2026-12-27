@@ -125,7 +125,9 @@ export function sourceFacts(item: AiEvidence) {
       : passages.filter(
           (p) =>
             /\bI(?:['’]ve| have)?\s/i.test(p) ||
-            (/^resume-intel:/.test(item.id) &&
+            // A verbatim action bullet is different from a structured
+            // description of repository functionality.
+            ((/^resume-intel:/.test(item.id) || !item.text.startsWith('{')) &&
               (job || project) &&
               /^(?:built|implemented|designed|developed|integrated|created|architected)\b/i.test(p))
         );

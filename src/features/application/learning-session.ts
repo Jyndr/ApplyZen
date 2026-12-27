@@ -1,3 +1,4 @@
+import { HARD_SENSITIVE_RE } from '../../ai/security';
 import { isAcademicIdentifier } from '../../core/questions/application-facts';
 import { inferDefaultScope, questionMeaning, type ApplicationContext } from '../../core/answers/answer-memory';
 import type { ReuseScope } from '../../core/answers/retrieval';
@@ -51,12 +52,14 @@ export class LearningSession {
   observe(
     questions: UniversalQuestion[],
     context: ApplicationContext,
-    source: 'website' | 'extension' = 'website'
+    source: 'website' | 'extension' = 'website',
+    edited?: ReadonlySet<string>
   ) {
     for (const q of questions) {
       if (
         !q.controlKey ||
         q.isConsent ||
+        HARD_SENSITIVE_RE.test(q.originalText) ||
         isAcademicIdentifier(q.originalText) ||
         q.questionType === 'file' ||
         q.questionType === 'unknown' ||
@@ -68,8 +71,11 @@ export class LearningSession {
       const value = norm(q.currentValue || '');
       const previous = this.seen.get(key);
       this.seen.set(key, value);
-      if (previous === undefined || previous === value) continue;
-      if (!value || value === 'false') {
+      // A concurrent fill readback may already have seen this value while
+      // the trusted input event was still debouncing in the content script.
+      if (!edited?.has(q.controlKey) && (previous === undefined || previous === value)) continue;
+      // Keep a baseline for scripted defaults, never offer them for learning.
+      if (!value || value === 'false' || (edited && !edited.has(q.controlKey))) {
         this.learned.delete(key);
         continue;
       }

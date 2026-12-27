@@ -575,3 +575,21 @@ a:focus-visible {
 .setup-provider #ai-configuration > h3 { display: none; }
 .setup-provider .settings-body { display: block; }
 button.ui-q-label { text-align: left; background: transparent; color: var(--primary); padding: 2px 0; border: 0; box-shadow: none; }
+
+.ui-submission-actions.learning-actions {
+  position: sticky;
+  bottom: 0;
+  padding: 0 0 6px;
+  background: var(--surface);
+  border-top: 1px solid var(--border);
+}
+.ui-submission-learning .memory-row { padding: 6px 0; }
+.ui-submission-learning .memory-row :is(input, select) { min-width: 0; }
+@media (min-width: 560px) {
+  .ui-submission-learning .memory-row {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+  .ui-submission-learning .memory-row > :is(label, p, button, input[type=date]) {
+    grid-column: 1 / -1;
+  }
+}

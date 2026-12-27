@@ -1,3 +1,5 @@
+import { classifyLink } from '../../extraction/resume/resume-parser';
+import { pending, pendingClaims, reconcileReview } from '../../features/profile/claim-review';
 import { resolveNameParts } from '../../core/answers/candidate-identity';
 import {
   achievementTypes,
@@ -44,8 +46,8 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
     if (old && ['resume-extracted', 'ai-generated'].includes(old.origin)) {
       for (const key of Object.keys(row)) if (row[key]) k.provenance[path + '.' + key] ??= { ...old };
     }
-    mark(path);
     mark(path + '.' + part);
+    if (!Object.keys(row).some(key => row[key] && pending(k.provenance[path + '.' + key]))) mark(path);
   }
   function removeEvidence(section: string, index: number) {
     const prefix = section + '.';
@@ -97,6 +99,10 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       },
       'text'
     );
+    field(basicsBody, 'Middle name', k.middleName || '', (v) => {
+      k.middleName = v;
+      mark('middleName');
+    });
     const lastInput = field(
       basicsBody,
       'Last name',
@@ -278,12 +284,13 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
         edit.textContent = inputs.hidden ? 'Edit' : 'Done';
         if (!inputs.hidden) inputs.querySelector('input')?.focus();
       };
-      field(
+      const typeInput = field(
         inputs,
         'Profile type',
         row.type || '',
         (v) => {
           row.type = v;
+          markPart(`links.${i}`, row, 'type');
           describe();
         },
         'text',
@@ -295,8 +302,13 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
         row.url || '',
         (v) => {
           row.url = v;
+          // Infer type afresh from an edited, valid URL. Keep explicit types.
+          if (safeLink(v) && pending(k.provenance['links.' + i + '.type']) && row.type === classifyLink(v)) {
+            typeInput.value = row.type;
+            markPart('links.' + i, row, 'type');
+          }
           describe();
-          mark(`links.${i}`);
+          markPart(`links.${i}`, row, 'url');
           updateLinkStatus();
           const safe = safeLink(v);
           if (openLink) {
@@ -655,12 +667,11 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
       const records = k[key as keyof Knowledge];
       const count = Array.isArray(records) ? records.length : undefined;
       title.textContent = name + (count === undefined ? '' : ' (' + count + ')');
-      const pending = Object.entries(k.provenance).some(
-        ([path, e]) =>
+      const pending = pendingClaims(k).some(
+        ({path}) =>
           (key === 'personal'
-            ? ['name', 'firstName', 'lastName', 'email', 'phone'].includes(path)
-            : path === key || path.startsWith(key + '.')) &&
-          ['resume-extracted', 'ai-generated'].includes(e.origin)
+            ? ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'].includes(path)
+            : path === key || path.startsWith(key + '.'))
       );
       if (pending) {
         const flag = document.createElement('small');
@@ -704,11 +715,7 @@ export function editor(parent: HTMLElement, knowledge: Knowledge, quick = false)
         approve.className = 'btn-secondary btn-sm';
         approve.textContent = 'Confirm this fact';
         approve.onclick = () => {
-          mark(path, true);
-          const parentPath = path.split('.').slice(0, -1).join('.');
-          const children = Object.entries(k.provenance).filter(([key]) => key.startsWith(parentPath + '.'));
-          if (k.provenance[parentPath] && children.length && children.every(([, e]) =>
-            e.origin === 'user-reviewed' || e.origin === 'user-provided')) mark(parentPath, true);
+          reconcileReview(k, [path]);
           approve.disabled = true;
           approve.textContent = 'Confirmed · save profile';
           refreshSummaries();

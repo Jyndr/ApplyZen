@@ -30,9 +30,12 @@ export async function renderHistory() {
       rm.className = 'btn-ghost btn-sm';
       rm.textContent = 'Remove';
       rm.onclick = async () => {
-        const next = { ...all };
-        delete next[key];
-        await chrome.storage.local.set({ approvedAnswers: next });
+        await navigator.locks.request('applyzen-approved-answers', async () => {
+          const next = (await chrome.storage.local.get('approvedAnswers')).approvedAnswers as Record<string, unknown>;
+          if (!next || JSON.stringify(next[key]) !== JSON.stringify(ans)) return;
+          delete next[key];
+          await chrome.storage.local.set({ approvedAnswers: next });
+        });
         void renderHistory();
       };
       row.append(info, rm);

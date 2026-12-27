@@ -2,7 +2,7 @@ import { knownPaperLink } from './general-knowledge';
 import { questionKind } from './question-policy';
 import { profileSupport } from './profile-claims';
 import { sourceFacts, technicalSupport, type SourceFacts } from './technical-evidence';
-import { isFitQuestion, linksIn, requestsLink, withoutLinks } from './answer-context';
+import { isCoverLetter, isFitQuestion, linksIn, requestsLink, withoutLinks } from './answer-context';
 import type { AiEvidence, AiRequest } from './answer-assistance';
 
 const rawFields =
@@ -68,7 +68,7 @@ export function validateAnswerFormat(
     const passages = references.map((e) => e.text.trim()).filter((s) => s.length > 35);
     if (passages.filter((s) => value.includes(s)).length >= 2)
       throw Error('AI copied multiple source records instead of explaining fit.');
-    if (value.split(/\s+/).length > (question.limits.wordLimit ?? 100))
+    if (value.split(/\s+/).length > (question.limits.wordLimit ?? (isCoverLetter(question.text) ? 300 : 100)))
       throw Error('AI returned an overly long explanation of fit.');
   }
 }

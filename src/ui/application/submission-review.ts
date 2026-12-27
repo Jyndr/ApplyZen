@@ -230,7 +230,7 @@ export function submissionReview({
     approve.style.width = '100%';
     approve.style.marginTop = '10px';
     approve.disabled = savingLearning;
-    approve.textContent = savingLearning ? 'Saving…' : 'Yes, remember';
+    approve.textContent = savingLearning ? 'Saving…' : learningError ? 'Retry · Yes, remember' : 'Yes, remember';
     approve.onclick = () => void approveLearning();
     const skip = document.createElement('button');
     skip.type = 'button';
@@ -238,8 +238,8 @@ export function submissionReview({
     skip.disabled = savingLearning;
     skip.textContent = 'Skip learning';
     skip.onclick = skipLearning;
-    card.append(approve);
-    actions.prepend(skip);
+    actions.classList.add('learning-actions');
+    actions.prepend(approve, skip);
   }
   card.append(actions);
   return card;

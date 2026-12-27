@@ -1,3 +1,5 @@
+import { isCoverLetter } from './answer-context';
+
 const personal =
   /\b(?:you(?:r|rs)?|yourself|i|me|my|we|our|candidate|applicant|personal(?:ly)?|preferences?|salary|availability|employment|resume|cv|experience|projects?|company|role(?!\s+(?:of|in)\b)|accomplishments?|achievements?|obstacles?|background|career|worked|previously|built|implemented|contributed)\b/i;
 const personalChallenge = /\b(?:challenges?|solved)\b/i;
@@ -8,6 +10,7 @@ const explain =
   /^(?:please )?(?:what (?:is|are|does)|how (?:does|do|is|are)|why (?:is|are|does|do)|compare|contrast|explain|define|distinguish|difference between)\b/i;
 const reference = /\b(?:papers?|articles?|books?|publications?|resources?)\b/i;
 export function questionKind(prompt: string) {
+  if (isCoverLetter(prompt)) return 'candidate-description';
   const text = prompt.replace(/Attention Is All You Need/gi, 'Transformer paper').trim();
   const hypothetical = /\b(?:how would you|how might you|how would one|you are (?:asked|tasked) to|you would|would you (?:design|implement|scale))\b/gi;
   const isHypothesis = new RegExp(hypothetical.source, 'i').test(text) && technical.test(text);

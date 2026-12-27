@@ -61,17 +61,22 @@ import {
 } from './question-labels';
 const elementLocators = new Map<string, Element[]>();
 const widgetAdapters = new Map<string, WidgetAdapter>();
-const weakIds = new WeakMap<Element, string>();
+const weakIds = new WeakMap<Element, { key: string; binding?: string }>();
 let nextWeakId = 1;
 const docEpoch = crypto.randomUUID().slice(0, 8);
 
-function stableKey(el: Element): string {
-  let k = weakIds.get(el);
-  if (!k) {
-    k = `${docEpoch}:${nextWeakId++}`;
-    weakIds.set(el, k);
-  }
-  return k;
+function stableKey(el: Element, label?: string): string {
+  // Frameworks reuse a mounted node for different questions. Only keep
+  // a binding while both the node and its question remain the same.
+  const previous = weakIds.get(el);
+  const binding = label === undefined ? undefined : JSON.stringify([
+    normalizeQuestionText(label), el.id, el.getAttribute('name'), el.getAttribute('type'),
+    el.getAttribute('role'), el.getAttribute('autocomplete')
+  ]);
+  if (previous && (binding === undefined || previous.binding === binding)) return previous.key;
+  const key = docEpoch + ':' + nextWeakId++;
+  weakIds.set(el, { key, binding });
+  return key;
 }
 
 /** Exposes separate in-memory DOM locators for optional autofill without serializing nodes. */
@@ -331,7 +336,7 @@ export function extractUniversalDocument(
           else ans.state = 'empty';
         }
       const repeat = detectRepeatInfo(w.element, doc);
-      const key = stableKey(w.element);
+      const key = stableKey(w.element, cons.text || w.label);
 
       const rawDesc: RawFieldDescriptor = {
         key,
@@ -679,7 +684,7 @@ export function extractUniversalDocument(
       const qType = inferQuestionType(tag, type, role, options, adapter, isCE);
       const ans = answerStateForControl(el, [el], adapter);
       const repeat = detectRepeatInfo(el, doc);
-      const key = stableKey(el);
+      const key = stableKey(el, cons.text || el.getAttribute('placeholder') || '');
       const fieldLimits = extractLimits(el, `${cons.text} ${instructions}`);
 
       const upload = type === 'file' ? uploadRequirements(el) : undefined;

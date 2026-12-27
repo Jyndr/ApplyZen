@@ -9,6 +9,7 @@ import {
 } from '../ai/resume-interpretation';
 import { providerDisplayName } from '../ai/types';
 import { extract, readDocumentBytes } from '../extraction/resume/document-reader';
+import { combineExtractions } from '../features/resume/combine-extractions';
 import { recognize } from '../extraction/resume/resume-parser';
 import { blankKnowledge, knowledgeSchema, mergeKnowledge } from '../features/profile/candidate-knowledge';
 import { emptyState, projectPrompt, reportSchema, type Source } from '../features/profile/candidate-model';
@@ -25,7 +26,8 @@ import { mountScanner } from './application/application-controller';
 import { $ } from './elements';
 import { renderHistory } from './history';
 import { editor } from './profile/profile-editor';
-import { pendingClaims, reviewProfile } from './profile/profile-review';
+import { pendingClaims, reconcileReview } from '../features/profile/claim-review';
+import { reviewProfile } from './profile/profile-review';
 import { initSettings } from './settings';
 import './styles/application.css';
 import './styles/base.css';
@@ -65,6 +67,7 @@ function updateProgress(index: number) {
 }
 let processing = false;
 let saving = false;
+let dirty = false;
 let readProfile: ReturnType<typeof editor>;
 let currentStep = 'detect';
 const value = (id: string) => $<HTMLInputElement>(id).value;
@@ -84,7 +87,8 @@ function action(id: string, fn: () => Promise<void> | void) {
 }
 
 function show(step: string) {
-  if (!state.onboardingStarted && !connection?.unlocked && step !== 'profile') step = 'settings';
+  if (!state.onboardingStarted && !connection?.unlocked && step !== 'profile' &&
+      !(step === 'upload' && state.documents.length)) step = 'settings';
   if (!state.onboardingStarted && step === 'profile' && !connection?.unlocked && !pending) step = 'settings';
   setupProvider = step === 'settings' && !state.onboardingStarted;
   $('settings-section').classList.toggle('setup-provider', setupProvider);
@@ -149,6 +153,7 @@ function render(draft = state.knowledge || blankKnowledge()) {
   const form = $<HTMLFormElement>('profile');
   const quick = !!pending || !state.onboardingStarted;
   form.oninput = form.onchange = form.onclick = null;
+  draft = reconcileReview(structuredClone(draft));
   readProfile = editor(form, draft, quick);
   const heading = $('profile-section').querySelector('h2')!;
   const desc = $('profile-section').querySelector('p')!;
@@ -193,13 +198,13 @@ function render(draft = state.knowledge || blankKnowledge()) {
     const notice = document.createElement('p');
     notice.className = 'pending-notice';
     notice.textContent = pendingCount
-      ? pendingCount + ' imported details need review. Check each source before approval.'
+      ? pendingCount + ' imported details are pending. Review them together below.'
       : 'Review your changes before saving.';
     form.prepend(notice);
     const learn = document.createElement('button');
     learn.type = 'button';
     learn.id = 'learn-profile';
-    learn.textContent = 'Learn this profile';
+    learn.textContent = 'Review and confirm details';
     learn.onclick = () => {
       if (form.reportValidity()) reviewProfile(readProfile, (paths) => persistProfile(true, paths));
     };
@@ -208,10 +213,13 @@ function render(draft = state.knowledge || blankKnowledge()) {
   }
   submitRow.append(button);
   form.append(submitRow);
+  dirty = false;
   const markDirty = () => {
+    dirty = true;
     button.classList.remove('btn-save-clean');
     button.classList.add('btn-save-dirty');
   };
+  $('preferences').oninput = $('preferences').onchange = markDirty;
   form.oninput = markDirty;
   form.onchange = markDirty;
   form.onclick = (event) => {
@@ -276,6 +284,12 @@ function render(draft = state.knowledge || blankKnowledge()) {
       resume.textContent = doc.interpretationFailed ? 'Retry extraction' : 'Continue review';
       resume.onclick = () => void importFile(doc);
       row.append(resume);
+    }
+    if (doc.text) {
+      const recover = document.createElement('button');
+      recover.textContent = 'Review saved extraction';
+      recover.onclick = () => void importFile(doc, true);
+      row.append(recover);
     }
     row.append(original, del);
     body.append(row);
@@ -354,18 +368,14 @@ function render(draft = state.knowledge || blankKnowledge()) {
   });
 }
 
-async function persistProfile(advance: boolean, confirmed: string[] = []) {
+async function persistProfile(advance: boolean, confirmed?: string[]) {
   if (processing) throw Error('Wait for extraction to finish.');
   if (saving) throw Error('Wait for saving to finish.');
   saving = true;
   try {
     const wasOnboarded = state.onboardingStarted;
     const knowledge = knowledgeSchema.parse(readProfile());
-    for (const path of confirmed) {
-      const evidence = knowledge.provenance[path];
-      // General confirmation never silently promotes AI-inferred claims to individually verified facts.
-      if (evidence?.origin === 'resume-extracted') evidence.origin = 'user-reviewed';
-    }
+    reconcileReview(knowledge, confirmed);
     const next = {
       ...state,
       knowledge,
@@ -378,14 +388,7 @@ async function persistProfile(advance: boolean, confirmed: string[] = []) {
     pending = undefined;
     $('review').replaceChildren();
     render();
-    if (advance) {
-      if (confirmed.length && scanner.isActive()) {
-        show('detect');
-      } else {
-        show('profile');
-      }
-    }
-    if (!wasOnboarded) { firstRun = true; show('ready'); }
+    if (advance) show(confirmed || !wasOnboarded ? 'detect' : 'profile');
     status('Profile saved locally. You can edit it at any time.');
   } finally {
     saving = false;
@@ -447,7 +450,7 @@ for (const evt of ['dragleave', 'drop'])
     dropzone.classList.remove('is-dragging');
   });
 
-async function importFile(file: File | Source) {
+async function importFile(file: File | Source, localReview = false) {
   const input = $<HTMLInputElement>('document');
   if (processing || saving) {
     status('Wait for the current operation to finish before importing another resume.');
@@ -467,7 +470,7 @@ async function importFile(file: File | Source) {
   status('Reading the original resume…');
   try {
     const active = await aiStatus();
-    if (!active.unlocked || !active.provider || active.revision !== connection?.revision) {
+    if (!localReview && (!active.unlocked || !active.provider || active.revision !== connection?.revision)) {
       connection = active;
       show('settings');
       status('Connect or unlock your provider before importing a resume.');
@@ -477,7 +480,7 @@ async function importFile(file: File | Source) {
     const existing = state.documents.find(doc => doc.hash === (file instanceof File ? bytes!.hash : file.hash));
     const source = existing || (file instanceof File ? { ...await extract(file, bytes), pendingReview: true } : file);
     if (file instanceof File && (!existing || !(await getOriginal(source.id)))) await saveOriginal(source.id, file);
-    if (existing && !existing.pendingReview && !existing.interpretationFailed &&
+    if (!localReview && existing && !existing.pendingReview && !existing.interpretationFailed &&
         await getResumeIntelligence(existing.hash, existing.normalizedText || existing.text)) {
       await recordUsage('resume:' + existing.hash, { extractionHits: 1 });
       show('profile');
@@ -508,6 +511,7 @@ async function importFile(file: File | Source) {
           await recordUsage('resume:' + source.hash, { extractionHits: 1 });
           return cached;
         }
+        if (localReview || !active.provider || !active.unlocked) throw Error('Showing the available local extraction.');
         status('Interpreting resume with ' + providerDisplayName(active.provider) + '…');
         const response = await requestResumeInterpretation(source, active.revision);
         const record = { version: 1 as const, hash: source.hash, sourceId: source.id,
@@ -518,15 +522,12 @@ async function importFile(file: File | Source) {
       });
       const interpreted = mergeResumeSuggestions(blankKnowledge(), intel.result, source);
       // Model row indices are local to this document. Merge into the saved profile only after grouping.
-      const fallback = structuredClone(parsed.knowledge);
-      // Each parser numbers records independently. Only supplement whole missing sections.
-      for (const section of ['education', 'experience', 'projects', 'achievements'] as const)
-        if (interpreted[section].length) fallback[section] = [];
-      const draft = mergeKnowledge(interpreted, fallback);
+      const fallback = parsed.knowledge;
+      const draft = combineExtractions(interpreted, fallback);
       // Preserve deterministic parser provenance on exact-matching identity/location scalars so
-      // general profile confirmation promotes them instead of leaving them trapped as ai-generated.
+      // the displayed source reflects the independent local match.
       const normEq = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase();
-      for (const key of ['name', 'firstName', 'lastName', 'email', 'phone'] as const) {
+      for (const key of ['name', 'firstName', 'middleName', 'lastName', 'email', 'phone'] as const) {
         const fbVal = fallback[key] || '';
         const fbEv = fallback.provenance[key];
         if (fbVal && fbEv?.origin === 'resume-extracted' && normEq(draft.knowledge[key] || '', fbVal)) {
@@ -550,13 +551,15 @@ async function importFile(file: File | Source) {
         ...intel.result.warnings, 'Review the extracted facts before approving them.'].filter(Boolean).join(' ');
       source.interpretationFailed = false;
     } catch (error) {
-      source.interpretationFailed = true;
-      explanation = (error instanceof Error ? error.message : 'AI interpretation failed.') +
+      if (!localReview) source.interpretationFailed = true;
+      explanation = localReview ? 'Review the local extraction. No new AI request was made.' : (error instanceof Error ? error.message : 'AI interpretation failed.') +
         ' Your original is saved. Retry from Resumes or review the local extraction.';
     }
     // Never restore a stale profile or a source deleted while the request was in flight.
     const latest = await load();
     if (!latest.documents.some(d => d.id === source.id)) throw Error('This resume has been removed.');
+    if (latest.updatedAt !== state.updatedAt)
+      throw Error('The profile changed while importing. Reopen the saved extraction from Resumes.');
     state = { ...latest, documents: latest.documents.map(doc => doc.id === source.id ? source : doc) };
     await save(state);
     pending = source;
@@ -1062,9 +1065,24 @@ window.addEventListener('pagehide', () => {
 });
 
 render();
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.candidate?.newValue) return;
+  // Refresh clean profile editors after learning or an edit in another view.
+  // A stale open draft is protected by the compare-before-write check.
+  const canRefresh = () => !processing && !saving && !dirty && !pending &&
+    !document.querySelector('dialog[open]') && currentStep !== 'knowledge';
+  if (!canRefresh()) return;
+  const previous = state.updatedAt;
+  void load().then(latest => {
+    if (canRefresh() && previous === state.updatedAt && latest.updatedAt !== previous) {
+      state = latest;
+      render();
+    }
+  }).catch(() => status('Could not reload your saved profile.'));
+});
 await settingsReady;
 const initialDefault = !state.onboardingStarted
-  ? connection?.unlocked ? 'upload' : 'settings'
+  ? connection?.unlocked || state.documents.length ? 'upload' : 'settings'
   : initialViewParam && allowedPanels.has(initialViewParam)
     ? initialViewParam
     : 'detect';

@@ -20,7 +20,7 @@ import type { ApplicationSessionRecord } from '../features/application/applicati
 import type { ResumeIntelligenceRecord } from './resume-interpretation';
 import type { AiEvidence, AiRequest, AiResult } from './answer-assistance';
 import { requiredFacts, suppliedFact, type WebsiteFacts } from '../features/application/question-dependencies';
-import { evidenceScope, requestsLink, withoutLinks } from './answer-context';
+import { isCoverLetter, evidenceScope, requestsLink, withoutLinks } from './answer-context';
 import { generalQuestion } from './general-knowledge';
 import { questionKind } from './question-policy';
 import { resolveCitations, supportedChoice } from './answer-evidence';
@@ -709,7 +709,10 @@ export function prepareAiFirstPagePlan(
           maxContextChars: 4200,
           maxItemChars: 1100,
           includeLinks,
-          includeAiInferred: true,
+          includeAiInferred: !isCoverLetter(prompt),
+          ...(isCoverLetter(prompt) ? { allowedKinds: [
+            'project', 'project-report', 'experience', 'skill', 'education', 'certification', 'achievement', 'approved-answer'
+          ] } : {}),
           includeUnreviewed: false,
           excludePersonalPii: true,
           now: options.now
@@ -906,7 +909,7 @@ const NATURAL_FIT_PROSE_RE =
   /\b(?:passionate|enjoy|focus(?:ed)? on|committed|motivated|love|thrive|eager|excited|keen|collaborat\w*|team player|fast learner|quick learner|problem[- ]solving|clean,? maintainable|reliable|practical|value|contribute|aligns?|well[- ]suited|strong fit|good fit|would|could|can help|ready to|look forward|opportunity|grow|learn)\b/i;
 
 export function isRoleFitQuestion(question: string): boolean {
-  return /\b(?:good fit|great fit|strong fit|right fit|ideal fit|best fit|suitable|suitability|hire you|why should we hire|strengths? do you bring|value (?:will|can|would) you bring|why are you interested|why do you want to join|why do you want to work|relevant capabilities|align(?:s)? with this (?:role|position|job)|what makes you (?:a good|a strong|a great|suitable|qualified)|why this (?:role|position|company|team)|stand out)\b/i.test(
+  return isCoverLetter(question) || /\b(?:good fit|great fit|strong fit|right fit|ideal fit|best fit|suitable|suitability|hire you|why should we hire|strengths? do you bring|value (?:will|can|would) you bring|why are you interested|why do you want to join|why do you want to work|relevant capabilities|align(?:s)? with this (?:role|position|job)|what makes you (?:a good|a strong|a great|suitable|qualified)|why this (?:role|position|company|team)|stand out)\b/i.test(
     question
   );
 }
@@ -974,7 +977,7 @@ function sentenceSupportedAsAssessment(
     return true;
   } catch (err) {
     const msg = err instanceof Error ? err.message : '';
-    if (HARD_FABRICATION_RE.test(msg)) return false;
+    if (HARD_FABRICATION_RE.test(msg) || /infers personal authorship/i.test(msg)) return false;
     // Allow reasoned suitability assessments / inferred domain alignment (e.g., Node.js/Express/MongoDB
     // projects -> "backend development" suitability) for role-fit questions or grounded narratives.
     if (
@@ -1157,6 +1160,7 @@ function validateAiFirstNarrative(
     ) {
       throw err;
     }
+    if (/infers personal authorship/i.test(message)) throw err;
     if (LEADERSHIP_RE.test(value) && !references.some((r) => LEADERSHIP_RE.test(r.text))) {
       throw err;
     }

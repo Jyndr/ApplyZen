@@ -84,7 +84,9 @@ test.describe('extension', () => {
       await expect(review).toContainText('Skills');
       await expect(review).toContainText('Projects');
       await expect(review).toContainText('Professional links');
-      await expect(review.locator('input[type="checkbox"]')).toHaveCount(0);
+      await expect(review.locator('[data-path="name"]')).toBeChecked();
+      await expect(review.locator('[data-path="email"]')).toBeChecked();
+      await expect(review).toContainText('Cloud storage');
       expect(
         await worker.evaluate(async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate)
       ).toMatchObject({ documents: [expect.objectContaining({ pendingReview: true })], knowledge: { name: '' } });
@@ -587,8 +589,19 @@ test.describe('extension', () => {
         async () => ((await chrome.storage.local.get<FixtureStorage>('candidate')).candidate as any).knowledge
       );
       expect(updated.achievements[0].type).toBe('Award');
-      expect(updated.provenance['achievements.0'].origin).toBe('user-reviewed');
+      expect(updated.provenance['achievements.0.type'].origin).toBe('user-reviewed');
+      expect(updated.provenance['achievements.0.title'].origin).toBe('resume-extracted');
+      expect(updated.provenance['achievements.0'].origin).toBe('resume-extracted');
       await expect(page.locator('#profile')).toContainText('1 unassigned link');
+      await page.locator('#learn-profile').click();
+      await page.locator('dialog [data-path="achievements.0.title"]').check();
+      await page.getByRole('button', { name: 'Confirm and continue' }).click();
+      await expect(page.getByRole('dialog')).toBeHidden();
+      const reviewed = await worker.evaluate(
+        async () => (await chrome.storage.local.get<FixtureStorage>('candidate')).candidate.knowledge
+      );
+      expect(reviewed.achievements[0].type).toBe('Award');
+      expect(reviewed.provenance['achievements.0'].origin).toBe('user-reviewed');
       await page.locator('#nav-settings').click();
       await page.getByText('Data & privacy', { exact: true }).click();
       await expect(page.locator('#storage-info')).toContainText('Local storage used:');
@@ -1156,6 +1169,7 @@ test.describe('Responsive light interface', () => {
         primary: '#171717',
         onPrimary: '#FCFAF5'
       });
+      await expect(panel.getByRole('button', {name:'Yes, remember'})).toBeInViewport();
       const rendered = await panel.evaluate(() => {
         const style = (selector: string) => {
           const c = getComputedStyle(document.querySelector(selector)!);
@@ -1165,7 +1179,7 @@ test.describe('Responsive light interface', () => {
           body: style('body'),
           card: style('#submitted-card'),
           input: style('#submitted-card .memory-row input[type="text"]'),
-          primary: style('#submitted-card > button:not(.btn-ghost):not(.btn-secondary)'),
+          primary: style('#submitted-card .learning-actions > button:not(.btn-ghost):not(.btn-secondary)'),
           secondary: style('#submitted-card .btn-secondary')
         };
       });

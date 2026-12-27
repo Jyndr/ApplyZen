@@ -123,25 +123,34 @@ export function callingCodeForCountry(country: string): string {
 
 /** Splits an explicit international phone number (`+<cc>...` or `(+<cc>)...`) without guessing country codes. */
 export function splitInternationalPhone(raw: string): { callingCode: string; national: string } {
-  const trimmed = raw.trim();
-  const parenMatch = trimmed.match(/^\(\+(\d{1,3})\)[\s\-()]*(.+)$/);
+  const trimmed = raw.trim().replace(/^00[\s-]*(?=\d)/, '+');
+  if (!/^[\d+ .()-]+$/.test(trimmed)) return { callingCode: '', national: raw.trim() };
+  const nationalNumber = (callingCode: string, national: string) => ({
+    callingCode,
+    national: ['+44', '+49', '+33', '+91', '+61', '+81'].includes(callingCode)
+      ? national.trim().replace(/^\(0\)\s*/, '') : national.trim()
+  });
+  const parenMatch = trimmed.match(/^\(\+(\d{1,3})\)[\s\-]*(.+)$/);
   if (parenMatch) {
-    return { callingCode: `+${parenMatch[1]}`, national: parenMatch[2].trim() };
+    return nationalNumber('+' + parenMatch[1], parenMatch[2]);
   }
   if (!trimmed.startsWith('+')) {
     return { callingCode: '', national: trimmed };
   }
-  const sepMatch = trimmed.match(/^\+(\d{1,3})[\s\-()]+(.+)$/);
+  const sepMatch = trimmed.match(/^\+(\d{1,3})[\s\-]+(.+)$/);
   if (sepMatch) {
-    return { callingCode: `+${sepMatch[1]}`, national: sepMatch[2].trim() };
+    return nationalNumber('+' + sepMatch[1], sepMatch[2]);
   }
   const digits = trimmed.slice(1).replace(/\D/g, '');
   if (digits.startsWith('1') || digits.startsWith('7')) {
     return { callingCode: `+${digits.slice(0, 1)}`, national: digits.slice(1) };
   }
-  if (digits.length >= 11 && TWO_DIGIT_CC.has(digits.slice(0, 2))) {
+  if (digits.length >= 9 && TWO_DIGIT_CC.has(digits.slice(0, 2))) {
     return { callingCode: `+${digits.slice(0, 2)}`, national: digits.slice(2) };
   }
+  const code = '+' + digits.slice(0, 3);
+  if (digits.length >= 10 && Object.values(COUNTRY_CALLING_CODES).includes(code))
+    return { callingCode: code, national: digits.slice(3) };
   return { callingCode: '', national: trimmed };
 }
 
@@ -151,33 +160,24 @@ export function resolveNameParts(knowledge: Knowledge): {
   lastName: string;
   uncertain: boolean;
 } {
-  const explicitFirst = (knowledge.firstName || '').trim();
-  const explicitLast = (knowledge.lastName || '').trim();
-  if (explicitFirst && explicitLast) {
-    const full = knowledge.name.trim().toLocaleLowerCase();
-    const combined = (explicitFirst + explicitLast).toLocaleLowerCase();
-    const brokenSplit = !!full && full.replace(/\s+/g, '') === combined.replace(/\s+/g, '') &&
-      full.startsWith(explicitFirst.toLocaleLowerCase()) &&
-      !/^\s/.test(full.slice(explicitFirst.length));
-    return { firstName: explicitFirst, lastName: explicitLast, uncertain: brokenSplit };
+  const full = knowledge.name.trim();
+  const confirmed = ['user-reviewed', 'user-provided', 'ai-generated-and-user-approved']
+    .includes(knowledge.provenance.name?.origin);
+  const firstName = knowledge.firstName?.trim() || '';
+  const lastName = knowledge.lastName?.trim() || '';
+  const norm = (v: string) => v.toLowerCase().replace(/\s+/g, '');
+  if (firstName && lastName) {
+    const brokenSplit = !!full && norm(full) === norm(firstName + lastName) &&
+      full.toLowerCase().startsWith(firstName.toLowerCase()) && !/^\s/.test(full.slice(firstName.length));
+    return { firstName, lastName, uncertain: brokenSplit };
   }
-  if (explicitFirst || explicitLast) {
-    return { firstName: explicitFirst, lastName: explicitLast, uncertain: false };
-  }
-  const parts = knowledge.name.trim().split(/\s+/).filter(Boolean);
-  if (parts.length < 2) {
-    return { firstName: '', lastName: '', uncertain: false };
-  }
-  const looksSplitInitial = parts[0].length === 1 && !parts[0].endsWith('.') && /^[A-Za-z]$/.test(parts[0]);
-  const nameOrigin = knowledge.provenance.name?.origin;
-  return {
-    firstName: parts[0],
-    lastName: parts.slice(1).join(' '),
-    uncertain:
-      looksSplitInitial ||
-      parts.length !== 2 ||
-      (nameOrigin !== 'user-reviewed' && nameOrigin !== 'user-provided')
-  };
+  const reversed = full.match(/^([\p{L}\p{M}’'-]{2,}),\s*([\p{L}\p{M}’'-]{2,})$/u);
+  const parts = reversed ? [reversed[2], reversed[1]] : full.split(/\s+/).filter(Boolean);
+  if (confirmed && parts.length === 2 && parts.every(p => /^[\p{L}\p{M}’'-]{2,}$/u.test(p)) &&
+      (!firstName || norm(parts[0]) === norm(firstName)) && (!lastName || norm(parts[1]) === norm(lastName)))
+    return { firstName: firstName || parts[0], lastName: lastName || parts[1], uncertain: false };
+  if (firstName || lastName || parts.length < 2) return { firstName, lastName, uncertain: false };
+  return { firstName: parts[0], lastName: parts.slice(1).join(' '), uncertain: true };
 }
 
 const PHONE_LABEL_RE = /\b(?:phone|mobile|cell|telephone|tel|contact\s+number|whats\s*app)\b/i;
@@ -199,7 +199,10 @@ function normalizeUrlValue(raw: string): string {
   try {
     const u = new URL(raw.trim());
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return '';
-    return `${u.protocol}//${u.hostname.toLocaleLowerCase()}${u.pathname.replace(/\/+$/, '').toLocaleLowerCase()}${u.search}${u.hash}`;
+    if (u.username || u.password) return '';
+    if (/^(?:www\.)?(?:github|linkedin)\.com$/.test(u.hostname) && !u.port)
+      return u.hostname.replace(/^www\./, '') + u.pathname.replace(/\/+$/, '').toLowerCase() + u.search + u.hash;
+    return u.origin + u.pathname.replace(/\/+$/, '') + u.search + u.hash;
   } catch {
     return '';
   }
@@ -218,7 +221,8 @@ export function answersEquivalent(
   const b = candidateValue.trim();
   if (!a || !b) return false;
   if (opts?.matchedOption && normalizeTextValue(opts.matchedOption) === normalizeTextValue(b)) return true;
-  if (normalizeTextValue(a) === normalizeTextValue(b)) return true;
+  if (a === b) return true;
+  if (!/^https?:/i.test(a) && normalizeTextValue(a) === normalizeTextValue(b)) return true;
 
   const canonical = opts?.canonical || '';
   if (canonical === 'phoneCountryCode') {
@@ -234,7 +238,9 @@ export function answersEquivalent(
     const pb = splitInternationalPhone(b);
     const da = pa.national.replace(/\D/g, '');
     const db = pb.national.replace(/\D/g, '');
-    if (da.length >= 7 && da === db) {
+    const cc = opts?.country ? callingCodeForCountry(opts.country) : '';
+    const national = (d: string) => ['+44', '+49', '+33', '+91', '+61', '+81'].includes(cc) ? d.replace(/^0/, '') : d;
+    if (da.length >= 7 && (da === db || (!!pa.callingCode !== !!pb.callingCode && national(da) === national(db)))) {
       if (pa.callingCode && pb.callingCode) return pa.callingCode === pb.callingCode;
       if (!pa.callingCode && !pb.callingCode) return true;
       const countryCc = opts?.country ? callingCodeForCountry(opts.country) : '';

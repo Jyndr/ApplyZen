@@ -57,7 +57,12 @@ export async function approvedAnswers(): Promise<Record<string, Answer>> {
     Object.entries(raw).filter(([, value]) => storedAnswer.safeParse(value).success)
   ) as Record<string, Answer>;
 }
-export async function remember(
+export async function remember(...args: Parameters<typeof saveAnswer>): Promise<boolean> {
+  // chrome.storage.local writes the entire map, including from expanded views.
+  const locks = globalThis.navigator?.locks;
+  return locks ? locks.request('applyzen-approved-answers', () => saveAnswer(...args)) : saveAnswer(...args);
+}
+async function saveAnswer(
   field: DetectedField,
   value: string,
   url: string,
@@ -88,7 +93,7 @@ export async function remember(
   }
   const state = await load();
   const k = state.knowledge!;
-  const scalar: Record<string, string> = { fullName: 'name', email: 'email', phone: 'phone' };
+  const scalar: Record<string, string> = { firstName: 'firstName', middleName: 'middleName', lastName: 'lastName', fullName: 'name', email: 'email', phone: 'phone' };
   const location: Record<string, string> = {
     city: 'city',
     state: 'state',
@@ -113,12 +118,13 @@ export async function remember(
   let old = '',
     set: (() => void) | undefined;
   if (scalar[canonical]) {
-    const key = scalar[canonical] as 'name' | 'email' | 'phone';
+    const key = scalar[canonical] as 'name' | 'firstName' | 'middleName' | 'lastName' | 'email' | 'phone';
     if (key === 'email' && value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value))
       throw new LearningValidationError('Enter a valid email.');
-    old = k[key];
+    old = k[key] || '';
     set = () => {
       k[key] = value;
+      if (key === 'name' || key === 'email' || key === 'phone') state.profile[key] = value;
       k.provenance[key] = { origin: 'user-provided' };
     };
   } else if (linkTypes[canonical]) {
@@ -147,7 +153,7 @@ export async function remember(
     old = k.location[key];
     set = () => {
       k.location[key] = value;
-      k.provenance.location = { origin: 'user-provided' };
+      k.provenance['location.' + key] = { origin: 'user-provided' };
     };
   } else if (canonical === 'location' && !field.options?.length) {
     old =
@@ -172,7 +178,7 @@ export async function remember(
       k.provenance.preferences = { origin: 'user-provided' };
     };
   }
-  if (set && (!reuse || reuse.scope === 'application')) {
+  if (set && (!reuse || (replace && reuse.scope === 'global-factual' && !!old))) {
     if (
       old &&
       answersEquivalent(old, value, {
@@ -187,6 +193,7 @@ export async function remember(
     await save({ ...state, knowledge: k });
     return true;
   }
+  const stored = (await chrome.storage.local.get('approvedAnswers')).approvedAnswers;
   const answers = await approvedAnswers();
   const memory = reuse
     ? createMemory(field.label, state, reuse.app, reuse.scope, reuse.project, reuse.expiresAt)
@@ -233,6 +240,14 @@ export async function remember(
   if (old && old !== value && !replace) return false;
   if (target !== key && replace) delete answers[target];
   answers[key] = { question: field.label, scope: key, value, memory, savedAt: new Date().toISOString() };
-  await chrome.storage.local.set({ approvedAnswers: answers });
+  // Preserve legacy records outside the current schema. Verify the exact
+  // write before removing the pending review row, including on retry.
+  const next = { ...(stored as Record<string, unknown>), ...answers };
+  if (target !== key && replace) delete next[target];
+  await chrome.storage.local.set({ approvedAnswers: next });
+  const verified = (await approvedAnswers())[key];
+  if (!verified || verified.value !== value || verified.savedAt !== answers[key].savedAt ||
+      verified.memory?.context !== memory?.context || verified.memory?.reuseScope !== memory?.reuseScope)
+    throw Error('The saved answer could not be verified. Please retry.');
   return true;
 }

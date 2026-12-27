@@ -1,3 +1,4 @@
+import { localizedContact } from '../questions/localized-contact';
 import type { State } from '../../features/profile/candidate-model';
 import { knowledgeEntries, prepareAnswerContext, retrieve, type ReuseScope } from './retrieval';
 
@@ -59,7 +60,7 @@ export const scopes: ReuseScope[] = [
   'company'
 ];
 export function inferDefaultScope(question: string, canonical?: string): ReuseScope {
-  if (questionMeaning(question) === 'resume-url') return 'global-factual';
+  if (contactMeaning(question) || questionMeaning(question) === 'resume-url') return 'global-factual';
   if (canonical === 'availability' || canonical === 'noticePeriod' || canonical === 'expectedCompensation')
     return 'preference';
   if (
@@ -67,6 +68,7 @@ export function inferDefaultScope(question: string, canonical?: string): ReuseSc
     [
       'fullName',
       'firstName',
+      'middleName',
       'lastName',
       'email',
       'phone',
@@ -104,7 +106,26 @@ export function inferDefaultScope(question: string, canonical?: string): ReuseSc
     return 'company';
   return 'application';
 }
+// Deliberately anchored. Qualifiers such as work, emergency contact, alternate,
+// preferred and referee identify different people or facts.
+export function contactMeaning(q: string) {
+  const label = q.toLowerCase().trim().replace(/[?!.'’:*]/g, '').replace(/\s+/g, ' ')
+    .replace(/\s*\((?:optional|required)\)$/, '')
+    .replace(/^(?:(?:what is|whats|please provide|provide|enter) )?(?:your |applicant |candidate )?/, '');
+  const local = localizedContact(label);
+  if (local) return { firstName: 'first-name', lastName: 'last-name', fullName: 'full-name', email: 'email-address' }[local];
+  if (/^(?:first name|given name|forename)$/.test(label)) return 'first-name';
+  if (/^(?:last name|family name|surname)$/.test(label)) return 'last-name';
+  if (/^(?:middle name|additional name)$/.test(label)) return 'middle-name';
+  if (/^(?:full name|name)$/.test(label)) return 'full-name';
+  if (/^(?:e-?mail)(?: address| id)?$/.test(label)) return 'email-address';
+  if (/^(?:(?:mobile|cell)(?: phone)?|telephone|phone|tel)(?: number| no)?$|^contact number$/.test(label))
+    return 'phone-number';
+  if (/^whats\s*app(?: (?:phone |mobile )?(?:number|no))?$/.test(label)) return 'whatsapp-number';
+}
 export function questionMeaning(q: string) {
+  const contact = contactMeaning(q);
+  if (contact) return contact;
   const text = q
     .toLowerCase()
     .trim()
@@ -167,7 +188,10 @@ export function createMemory(
     throw new LearningValidationError('Preferences require a future review date.');
   if (expiresAt && (!Number.isFinite(Date.parse(expiresAt)) || Date.parse(expiresAt) <= Date.now()))
     throw new LearningValidationError('Choose a future review date.');
-  const sources = Object.fromEntries(
+  // Manual contact values have no narrative dependencies. Avoid persisting
+  // another entire copy of the profile for every learned name or number.
+  const independent = scope === 'global-factual' && !!contactMeaning(question);
+  const sources = independent ? {} : Object.fromEntries(
     retrieve(question, knowledgeEntries(state, state.documents.find((d) => d.hash === app.resumeHash)?.id))
       .filter((e) => e.approved)
       .map((e) => [e.id, e.text])
@@ -180,7 +204,7 @@ export function createMemory(
     approvedAt: new Date().toISOString(),
     expiresAt,
     sources,
-    snapshot: snapshot(state),
+    snapshot: independent ? 'contact-v1' : snapshot(state),
     origin: 'user-provided'
   };
 }
@@ -206,6 +230,8 @@ export function staleReason(a: StoredAnswer, state: State): string | undefined {
   if (!m.approvedAt) return 'Approval required';
   if (m.expiresAt && (!Number.isFinite(Date.parse(m.expiresAt)) || Date.parse(m.expiresAt) <= Date.now()))
     return 'Review date reached';
+  if (m.reuseScope === 'global-factual' && contactMeaning(a.question) && m.snapshot === 'contact-v1' &&
+      !Object.keys(m.sources).length) return undefined;
   const entries = knowledgeEntries(state);
   if (
     Object.entries(m.sources).some(

@@ -66,7 +66,7 @@ test.describe('ai byok', () => {
       await panel.getByText('name · Jayendra Patel', { exact: true }).locator('..').getByRole('button').click();
       await panel.locator('#learn-profile').click();
       await panel.getByRole('button', { name: 'Confirm and continue' }).click();
-      await expect(panel.locator('#ready-section')).toBeVisible();
+      await expect(panel.locator('#start-scan-btn')).toBeVisible();
       const saved = await candidate();
       expect(saved.documents).toHaveLength(1);
       expect(saved.knowledge.education).toHaveLength(1);
@@ -863,8 +863,8 @@ test.describe('Page assistance', () => {
       await expect(panel.locator('#status')).toContainText('Review the extracted facts');
       await panel.locator('#learn-profile').click();
       await expect(panel.getByRole('dialog')).toContainText('Review your extracted profile');
-      await expect(panel.getByRole('dialog')).toContainText('remain marked as inferred');
-      await expect(panel.getByRole('dialog').locator('input[type="checkbox"]')).toHaveCount(0);
+      await expect(panel.getByRole('dialog')).toContainText('RareToolX');
+      await expect(panel.getByRole('dialog').locator('[data-path="skills.0"]')).toBeChecked();
       await panel.getByRole('button', { name: 'Go back and edit' }).click();
       await panel.locator('#save-profile-btn').click();
       await expect(panel.getByRole('status')).toContainText('Profile saved locally');

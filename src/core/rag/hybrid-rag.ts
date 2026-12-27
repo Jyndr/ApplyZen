@@ -11,7 +11,7 @@ import {
   embedText,
   tokenizeText
 } from './local-embeddings';
-import { sanitizeUntrustedPageText } from '../../ai/security';
+import { DIRECT_PII_RE, HARD_SENSITIVE_RE, RESTRICTED_PERSONAL_RE, sanitizeUntrustedPageText } from '../../ai/security';
 import { evidenceValues, isFitQuestion, withoutLinks } from '../../ai/answer-context';
 
 export type RetrievalChannel = 'structured' | 'keyword' | 'semantic';
@@ -107,6 +107,10 @@ function itemEligibleForContext(
   if (opts.includeAiInferred === false && item.verificationStatus === 'ai-inferred') return false;
   if (opts.includeUnreviewed === false && item.verificationStatus === 'unreviewed') return false;
   if (opts.excludePersonalPii && item.kind === 'personal') return false;
+  if (opts.excludePersonalPii && item.kind === 'approved-answer' &&
+      (DIRECT_PII_RE.test(item.questionText || '') || HARD_SENSITIVE_RE.test(item.questionText || '') ||
+       RESTRICTED_PERSONAL_RE.test(item.questionText || '') ||
+       /^(?:name|address|contact number)$/i.test(item.questionText || ''))) return false;
   // 4. Optional kind filter.
   if (opts.allowedKinds?.length && !opts.allowedKinds.includes(item.kind)) return false;
   // 5. Strict resume/company/role scope isolation on learned/approved answers.
@@ -291,7 +295,10 @@ export function retrieveHybrid(
   const includeLinks = opts.includeLinks === true;
   const minSemantic = opts.minSemanticScore ?? 0.30;
 
-  const eligible = kb.items.filter((item) => itemEligibleForContext(item, targetProfileId, opts, now));
+  const eligible = kb.items.filter((item) => itemEligibleForContext(item, targetProfileId, opts, now) &&
+    (item.profileScope.reuseScope !== 'project' ||
+      (!!item.profileScope.context && questionMeaning(question).includes(item.profileScope.context) &&
+        questionMeaning(question) === questionMeaning(item.questionText || ''))));
   const excludedForeignOrStale = kb.items.length - eligible.length;
 
   const indexDocs = eligible.map((item) => ({

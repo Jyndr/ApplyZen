@@ -6,6 +6,8 @@ ApplyZen is a local-first Chromium browser extension that helps job seekers comp
 
 ApplyZen never submits applications automatically, never collects passwords or anti-bot inputs, and never charges for AI usage.
 
+**Upgrading an existing installation?** Reload the same unpacked directory. Open Profile to confirm pending facts together or use **Resumes → Review saved extraction** to recover a stored document offline. See [upgrade instructions](release/INSTALL.md) and the [1.0.0 verification report](release/PRODUCTION-BUILD-REPORT.md). A provider connection is required on first run. Application sharing is a separate choice.
+
 ## Key features
 
 | Feature | What ApplyZen does |
@@ -21,9 +23,9 @@ ApplyZen never submits applications automatically, never collects passwords or a
 
 - **ApplyZen is free to use and does not include a built-in AI service.**
 - You supply your own API key from one supported provider:
-  - **Google Gemini:** [aistudio.google.com/apikey](https://aistudio.google.com/apikey) — recommends a free-tier model (`gemini-3.5-flash-lite`, with usage limits; free-tier requests may be used to improve Google products) by default when returned for your key. Paid tiers unlock higher limits. Deprecated `2.5` models are not recommended.
+  - **Google Gemini:** [aistudio.google.com/apikey](https://aistudio.google.com/apikey) — recommends a free-tier model (`gemini-3.5-flash-lite`, with usage limits; free-tier requests may be used to improve Google products) by default when returned for your key. Paid tiers unlock higher limits. Older models can have access restrictions. Verify pricing and availability in your own account.
   - **OpenRouter:** [openrouter.ai/settings/keys](https://openrouter.ai/settings/keys) — recommends `openrouter/free` (auto-routes free models supporting structured output) or a `$0` 32k+ context model by default when available. Free models have usage limits (typically 20 req/min, 50 req/day without credits) and availability varies. Paid models remain optional.
-  - **OpenAI:** [platform.openai.com/api-keys](https://platform.openai.com/api-keys) — **no ongoing free API tier.** API billing is separate from ChatGPT (free ChatGPT access does not include free API usage). New accounts may receive limited trial credits. All OpenAI models are clearly labeled **Paid API**.
+  - **OpenAI:** [platform.openai.com/api-keys](https://platform.openai.com/api-keys) — **no ongoing free API tier.** API billing is separate from ChatGPT (free ChatGPT access does not include free API usage). All OpenAI models are clearly labeled **Paid API**.
 - ApplyZen automatically preselects the recommended free-tier model on initial setup when available, clearly labels **Free tier** vs **Paid** models (including when expanded), never silently switches from free to paid, and preserves existing users' manually selected models.
 - Saving a configuration runs a small structured-output check on the chosen model. That check and subsequent AI requests count toward your provider's quota or billing.
 
@@ -39,8 +41,8 @@ npm run build
 1. Open `chrome://extensions` in Chrome, `brave://extensions` in Brave, or `edge://extensions` in Edge.
 2. Enable **Developer mode**, click **Load unpacked**, and select the generated `dist/` folder. Pin ApplyZen from the Extensions menu if desired.
 3. Click the ApplyZen toolbar icon to open the side panel:
-   - **Connect an AI provider:** choose Google Gemini, OpenAI, or OpenRouter, follow the direct link to create an API key, paste your key, click **Find available models**, pick a model, accept data sharing, and click **Test connection and save**. Your API key is saved on this browser profile so you only need to enter it once.
-   - **Import a résumé (optional):** upload a PDF, DOCX, or UTF-8 TXT file (up to 10 MB) or continue without one. Review and confirm extracted facts before they become verified profile knowledge.
+   - **Connect an AI provider:** choose Google Gemini, OpenAI, or OpenRouter, follow the direct link to create an API key, paste your key, click **Find available models**, pick a model, review the separate page-sharing option, and click **Test connection and save**. Your API key is saved on this browser profile so you only need to enter it once.
+   - **Import a résumé (optional):** upload a PDF, DOCX, or UTF-8 TXT file (up to 10 MB) or continue without one. Use **Review and confirm details**, uncheck exclusions, then **Confirm and continue** to save the selected values. **Save without confirming imports** leaves imported claims pending.
    - **Open an application tab:** click ApplyZen in the toolbar (or **Start Scan** if shown) to detect fields, fill supported details, attach compatible résumés, and review generated or manual items.
 4. After rebuilding from source, click **Reload** on the extension card and refresh open application tabs. Keep loading from the same directory to retain browser-local data.
 
@@ -78,7 +80,7 @@ A filename assigned to `input.files` does **not** prove server acceptance. Apply
 
 ## Privacy, storage, and security
 
-- **Saved API keys.** Keys are sent only from the extension UI to the trusted MV3 service worker—never to webpages, content scripts, logs, or exported JSON. Your API key is saved persistently in `chrome.storage.local` (restricted to `TRUSTED_CONTEXTS`, **not** synced to other devices, and **not** password-encrypted) so you only need to enter it once and do not have to unlock after restarts. This is a convenience trade-off and does not offer the same local-device protection as password-based encryption. Older password-encrypted keys prompt one final unlock to migrate automatically. Changing providers or removing the key clears the saved credential and resets page-sharing consent.
+- **Saved API keys.** The trusted service worker sends the key to the selected provider for authentication. The key is excluded from website messages, content scripts, logs and exported JSON. Your API key is saved persistently in `chrome.storage.local` (restricted to `TRUSTED_CONTEXTS`, **not** synced to other devices, and **not** password-encrypted) so you only need to enter it once and do not have to unlock after restarts. This is a convenience trade-off and does not offer the same local-device protection as password-based encryption. Older password-encrypted keys prompt one final unlock to migrate automatically. Changing providers or removing the key clears the saved credential and resets page-sharing consent.
 - **Local candidate data.** Profile details, settings, approved answers, résumé intelligence, and application history are stored in `chrome.storage.local` **unencrypted**. Original résumé files are stored in IndexedDB (`applypilot-files/resumes`) **unencrypted**. Anyone with access to this browser profile or exported JSON can read those files.
 - **External data sharing.** Site access and provider network permissions are optional host grants requested only when needed. When enabled and consented, AI requests go directly from the extension service worker to your chosen provider (`generativelanguage.googleapis.com`, `api.openai.com`, or `openrouter.ai`) and may include detected questions, options, instructions, job context, relevant evidence excerpts, and (during résumé interpretation) minimized extracted résumé text. Provider retention and privacy policies apply.
 - **Untrusted content.** Imported résumés, reports, and webpage content are treated strictly as data—never rendered as raw HTML. Recognized secrets are redacted from errors and diagnostics.
@@ -94,6 +96,7 @@ Storage keys keep legacy `applypilot*` names internally so in-place reloads pres
 | `npm run build:diagnostics` | Build the optional developer diagnostics edition into `dist-diagnostics/` (run `npm run build` first if `locations.json` needs generating). |
 | `npm run dev` | Watch the diagnostics edition UI and service worker. |
 | `npm run mock` | Serve the fictional local practice form. |
+| `npm run package:release` | Build, package and verify the production ZIP with Node 24, zip and unzip. |
 | `npm test` | Run all Vitest unit and integration tests. |
 | `npm run test:e2e` | Build both editions and run the Playwright browser suite (requires `npx playwright install chromium`). |
 | `GENERATED_FORMS=1 npm run test:e2e` | Include the 100 generated form cases. |

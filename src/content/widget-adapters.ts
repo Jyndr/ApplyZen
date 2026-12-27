@@ -469,6 +469,15 @@ export async function applyWidgetFill(
 ): Promise<{ ok: boolean; reason?: string }> {
   const first = els[0];
   const targetText = norm(matchedOption || value);
+  // Portal menus can be mounted outside the trigger. Only consider a
+  // uniquely newly opened list or an explicitly associated popup.
+  const visibleMenus = () => Array.from(doc.querySelectorAll('[role=listbox]')).filter(
+    el => el.getClientRects().length && !el.closest('[hidden],[aria-hidden=true]'));
+  const previousMenus = new Set(adapter === 'aria-listbox' || adapter === 'generic-combobox' ? visibleMenus() : []);
+  const popup = () => {
+    const opened = visibleMenus().filter(el => el !== first && !previousMenus.has(el));
+    return opened.length === 1 ? opened[0] : undefined;
+  };
 
   if (adapter === 'aria-radiogroup') {
     if (els.some((e) => e.getAttribute('aria-checked') === 'true')) {
@@ -515,12 +524,12 @@ export async function applyWidgetFill(
     const trigger = first.querySelector('[role="presentation"], [aria-haspopup="listbox"]') || first;
     dispatchClick(trigger);
     await wait(120);
-    const optionPool = Array.from(
-      new Set([
-        ...first.querySelectorAll('[role="option"]'),
-        ...doc.querySelectorAll('[role="listbox"] [role="option"], body > div [role="option"]')
-      ])
-    );
+    // A different listbox can contain a matching option. Never search the
+    // entire document and click a control owned by another question.
+    const menu = popup();
+    const optionPool = [first, ...(menu ? [menu] : [])].flatMap(root =>
+      Array.from(root.querySelectorAll('[role="option"]')).filter(o =>
+        o.closest('[role="listbox"]') === root && !o.matches('[aria-disabled=true],:disabled')));
     const opt = optionPool.find((o) => {
       const txt = norm(ariaOptionText(o));
       return txt === targetText && txt !== 'choose' && txt !== 'select';
@@ -528,7 +537,8 @@ export async function applyWidgetFill(
     if (!opt) return { ok: false, reason: 'Matching option not found' };
     dispatchClick(opt);
     await wait(80);
-    const ok = opt.getAttribute('aria-selected') === 'true' || norm(first.textContent || '').includes(targetText);
+    const ok = Array.from(first.querySelectorAll('[role="option"][aria-selected=true]'))
+      .some(o => norm(ariaOptionText(o)) === targetText);
     return { ok, reason: ok ? undefined : 'Option selection did not persist' };
   }
 
@@ -644,7 +654,7 @@ export async function applyWidgetFill(
       : [];
     const optionPool = controlled.length
       ? controlled.flatMap((c) => Array.from(c.querySelectorAll('[role="option"], li')))
-      : Array.from(doc.querySelectorAll('[role="listbox"] [role="option"]'));
+      : Array.from((popup() || trigger).querySelectorAll('[role="option"]'));
     const match = optionPool.find((o) => {
       if (o.getAttribute('aria-disabled') === 'true') return false;
       return norm(ariaOptionText(o)) === targetText;

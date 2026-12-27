@@ -236,7 +236,10 @@ export async function initSettings(refreshAccess: () => Promise<void>, onConnect
       option.textContent = [entry.name, choice === shortlist[0] && choice ? 'Recommended' : '', tier].filter(Boolean).join(' · ');
       model.append(option);
     }
-    model.value = items.some((m) => m.id === selected) ? selected : shortlist[0]?.model.id || '';
+    const recommendation = shortlist[0];
+    const initial = activeProvider === 'openai' || recommendation?.label.startsWith('Free tier')
+      ? recommendation?.model.id : '';
+    model.value = items.some((m) => m.id === selected) ? selected : selected ? '' : initial || '';
   };
 
   const refreshStatus = async () => {
@@ -305,7 +308,8 @@ export async function initSettings(refreshAccess: () => Promise<void>, onConnect
         throw Error('Enter a provider API key or unlock your previously saved key first.');
       if (!(await requestAccess(providerOrigin(choice)))) throw Error('Provider network access was not granted.');
       const found = await aiModels(choice, key.value.trim() || undefined);
-      setModels(found);
+      const current = await aiStatus();
+      setModels(found, model.value || (choice === current.provider ? current.model : ''));
       connection.dataset.state = found.length ? 'ready' : 'idle';
       connection.textContent = found.length
         ? 'Connection accepted. Choose a model and save below.'

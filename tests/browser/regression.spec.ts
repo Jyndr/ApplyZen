@@ -731,3 +731,22 @@ test('UI-01,04,13 settings spacing, keyboard controls and expanded minimize hand
     await expect(panel.locator('#settings-section')).toBeVisible();
   });
 });
+
+test('a reused DOM node never receives the previous question’s queued answer', async () => {
+  await fixture('<form><label>Full name<input id="reused"></label></form>', async (site, w) => {
+    const first = (await scan(w)).questions[0];
+    await site.evaluate(() => {
+      const input = document.querySelector('input')!;
+      input.parentElement!.firstChild!.textContent = 'Email address';
+      input.type = 'email';
+      input.oninput = () => { input.dataset.observed = input.value; };
+    });
+    expect.soft((await fill(w,first.controlKey,'Alex Example')).ok).toBe(false);
+    await expect.soft(site.locator('#reused')).toHaveValue('',{timeout:300});
+    expect.soft(await site.locator('#reused').getAttribute('data-observed')).toBeNull();
+    const second = (await scan(w)).questions[0];
+    expect(second.controlKey).not.toBe(first.controlKey);
+    expect((await fill(w,second.controlKey,'alex@example.test','email')).ok).toBe(true);
+    await expect(site.locator('#reused')).toHaveValue('alex@example.test');
+  });
+});

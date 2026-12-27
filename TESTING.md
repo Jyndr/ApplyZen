@@ -17,6 +17,33 @@ Vitest runs grouped domain suites. Provider tests use mocked responses. Vault te
 
 The unit entry point is `tests/unit.test.ts`. Resolution, AI, isolated credential mocks and benchmarks have dedicated suites. Browser tests start in `tests/browser/browser.spec.ts`. The other suites cover application transitions and uploads, controls, questions, providers, and the generated and curated matrix. Use the existing group for new regressions.
 
+## Version 1.0.0 release checks
+
+The [current report](release/PRODUCTION-BUILD-REPORT.md) supersedes historical counts below. Run `npm run test:stress` separately. Its million-case loop uses a 60-second runner timeout and overwrites `benchmark-results/deterministic.json`. Retain the result before running the 10,000-case benchmark again.
+
+For a real prior-package upgrade, save a copy of the previous ZIP outside the checkout **before** packaging. Set `APPLYZEN_PREVIOUS_ZIP` to that absolute path. Use only trusted local builds. If omitted, the upgrade case constructs inconsistent metadata in a same-version installation.
+
+```sh
+npm run package:release
+export APPLYZEN_PREVIOUS_ZIP="/absolute/path/to/previous.zip"
+export APPLYZEN_ZIP="$PWD/release/ApplyZen-1.0.0-chrome-web-store.zip"
+for target in chromium chrome brave
+do
+  APPLYZEN_BROWSER="$target" ./node_modules/.bin/playwright test tests/browser/release.spec.ts --reporter=line
+done
+```
+
+The release harness extracts the ZIP in a temporary directory, loads the unmodified manifest via CDP, triggers the toolbar action for a routed loopback page and exercises the packaged panel document in an extension tab. A separate native case uses the browser-owned side panel with no other extension view. It checks the button hit target, dispatches one pointer press and release and verifies the dashboard and stored answer after 1.2 seconds. It runs headless, closes and restarts browser processes with the same isolated user data, and deletes that temporary directory after each case. It never opens the developer's login profile. Brave uses the macOS application executable. The release harness fails if the requested browser is unavailable. Provider I/O uses synthetic worker responses. The separate provider tests exercise the configuration UI. The quota test actually fills extension storage, then removes its own padding to test retry.
+
+The additional compatibility run exercises first-run setup, model choice, credential isolation, migration, confirmation in an active form and framework inputs. It uses temporary copies with fixture origins where required.
+
+~~~sh
+for target in chrome brave
+do
+  APPLYZEN_BROWSER="$target" ./node_modules/.bin/playwright test tests/browser/providers.spec.ts tests/browser/regression.spec.ts -g "first run validates a provider|website content cannot invoke|migrates a legacy|auto-preselects free-tier|one profile confirmation|framework state and rendered values|a reused DOM node|verified contact and college" --workers=1
+done
+~~~
+
 ## StackCart answer regression
 
 Run `npm test -- tests/ai.test.ts tests/resolution.test.ts` and, after building, `npx playwright test tests/browser/providers.spec.ts -g StackCart`. The local form uses synthetic facts. The extension runs in Chromium with a simulated provider response. This verifies the adapter, worker, panel and website interactions. It does not measure live model behavior.

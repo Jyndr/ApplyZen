@@ -18,7 +18,7 @@ export interface FixtureStorage {
   applypilotHistory: ApplicationHistoryEntry[];
   applypilotApplicationSessions: ApplicationSessionRecord[];
   applypilotSettings: ApplyZenSettings;
-  applypilotAiVault: { provider: string; model: string };
+  applypilotAiVault: { provider: string; model: string; apiKey?: string };
   applypilotAiMetrics: Record<string, { calls: number; inputTokens: number; provider: string }>;
   applypilotResumeIntelligence: Record<string, ResumeIntelligenceRecord>;
   applyzenProviderUsage: Record<string, ProviderUsage>;

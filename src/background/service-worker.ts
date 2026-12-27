@@ -1,5 +1,5 @@
 import './ai-messages';
-import { readTabSession, saveTabSession, tabKey } from '../storage/tab-session';
+import { completedKey, readTabSession, saveTabSession, tabKey } from '../storage/tab-session';
 // Minimal MV3 service worker: stays completely inactive during normal browsing.
 // Clicking the toolbar icon IS the explicit user authorization to open the side panel
 // and immediately scan the clicked tab. Zero automatic background detection.
@@ -92,7 +92,7 @@ configureSidePanel();
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   pendingNavByTab.delete(tabId);
-  void chrome.storage.session.remove(tabKey(tabId));
+  void chrome.storage.session.remove([tabKey(tabId), completedKey(tabId)]);
   clearBadge(tabId);
 });
 
